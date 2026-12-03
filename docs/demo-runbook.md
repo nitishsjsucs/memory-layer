@@ -58,6 +58,8 @@ Talk through the steps as they print:
 0. **Ingest:** 17 moments stored. 1Password was never stored, and the webhook secret and card number were masked before storage.
 1. **Cursor, coding help:** 5 short snippets from the terminal, editor, GitHub and Stack Overflow. The Slack message, the Stripe dashboard, the bank page and Mom's text all matched but were withheld; Cursor gets only one fixed note saying so.
    - 1b. The `.env` secret comes back as `[API_KEY]`.
+   - 1c. "My payment callback kept getting rejected" shares no words with the error, yet semantic search finds it,
+     still inside the coding scope.
 2. **Claude Desktop asks the same thing:** it has no standing grant, so it gets **consent pending**. Nothing was searched.
 3. **The user approves "once":**
    - 3b. Claude Desktop gets the narrower consent scope: terminal and editor only, `.env` windows hidden, 3 snippets.
@@ -115,7 +117,8 @@ answer takes 20–40 s.
 ## 5. Evidence (2 min)
 
 ```bash
-uv run pytest -q                       # 79 tests
+uv run pytest -q                       # 106 tests
+uv run memoryd eval                    # 5 systems x 56 queries: leaks, recall, latency (docs/eval/report.md)
 uv run pytest tests/test_scope.py -v   # SQL scope = Python oracle on 300 random grants; the crowding case
 uv run memoryd demo --retrieval capture  # the same demo on the Phase 0 post-filter baseline
 ```
