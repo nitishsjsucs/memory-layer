@@ -61,6 +61,12 @@ CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
   INSERT INTO chunks_fts(chunks_fts, rowid, text, meta) VALUES ('delete', old.id, old.text, old.meta);
 END;
 
+CREATE TABLE IF NOT EXISTS chunk_vecs(
+  chunk_id  INTEGER PRIMARY KEY REFERENCES chunks(id) ON DELETE CASCADE,
+  model     TEXT NOT NULL,
+  embedding BLOB NOT NULL                    -- float32 little-endian, read with sqlite-vec's vec_distance_cosine
+);
+
 CREATE TABLE IF NOT EXISTS cursors(
   content_type TEXT PRIMARY KEY,
   last_ts      INTEGER NOT NULL,
@@ -148,9 +154,23 @@ def _row_to_stored(r) -> Stored:
 _MOMENT_COLS = "m.id, m.ref, m.ts, m.source, m.app, m.window, m.url, m.domain, m.speaker, m.text_source, m.text"
 
 
+def _load_vec(conn) -> None:
+    try:
+        import sqlite_vec
+
+        conn.enable_load_extension(True)
+        sqlite_vec.load(conn)
+        conn.enable_load_extension(False)
+    except Exception:  # vector search is optional; keyword search keeps working
+        pass
+
+
+VECTOR_MAX_DISTANCE = 0.42  # cosine distance; above this a chunk is not considered related (tuned on bge-small)
+
+
 class MemoryIndex:
     def __init__(self, path):
-        self.db = Database(path, SCHEMA)
+        self.db = Database(path, SCHEMA, on_connect=_load_vec)
 
     # ------------------------------------------------------------------ writes
     def add(self, moments: list[Moment], now: datetime | None = None) -> tuple[int, int]:
@@ -186,6 +206,7 @@ class MemoryIndex:
             ids = [r[0] for r in c.execute(f"SELECT m.id FROM moments m WHERE NOT ({clause.sql})", clause.params)]
             for i in range(0, len(ids), 500):
                 part = ids[i: i + 500]
+                c.execute(f"DELETE FROM chunk_vecs WHERE chunk_id IN (SELECT id FROM chunks WHERE moment_id IN ({','.join('?' * len(part))}))", part)
                 c.execute(f"DELETE FROM chunks WHERE moment_id IN ({','.join('?' * len(part))})", part)
                 c.execute(f"DELETE FROM moments WHERE id IN ({','.join('?' * len(part))})", part)
         return len(ids)
@@ -236,6 +257,42 @@ class MemoryIndex:
             )
             rows = c.execute(sql, [*scope.params, limit]).fetchall()
         return [Hit(_row_to_stored(r), r["chunk_id"], r["chunk_text"], r["score"]) for r in rows]
+
+    # ------------------------------------------------------------------ vectors
+    def embed_pending(self, embedder, batch: int = 64, max_batches: int = 1000) -> int:
+        """Embed chunks that have no vector for this embedder's model yet. Returns how many were embedded."""
+        from .embed import pack
+
+        done = 0
+        for _ in range(max_batches):
+            rows = self.db.conn().execute(
+                "SELECT c.id, c.text FROM chunks c LEFT JOIN chunk_vecs v ON v.chunk_id = c.id AND v.model = ? "
+                "WHERE v.chunk_id IS NULL ORDER BY c.id LIMIT ?", (embedder.model, batch)).fetchall()
+            if not rows:
+                break
+            vecs = embedder.embed_passages([r[1] for r in rows])
+            with self.db.tx() as c:
+                c.executemany("INSERT OR REPLACE INTO chunk_vecs(chunk_id, model, embedding) VALUES (?,?,?)",
+                              [(r[0], embedder.model, pack(v)) for r, v in zip(rows, vecs)])
+            done += len(rows)
+        return done
+
+    def vector_search(self, scope: CompiledScope, qvec, model: str, limit: int, max_distance: float = VECTOR_MAX_DISTANCE) -> list[Hit]:
+        """Nearest chunks inside the scope, by cosine distance. The scope is in the WHERE clause, so it applies before
+        ranking, exactly as for keyword search. An exact scan over in-scope chunks (fast enough for one person's memory)."""
+        from .embed import pack
+
+        sql = (
+            f"SELECT c.id AS chunk_id, c.text AS chunk_text, vec_distance_cosine(v.embedding, ?) AS score, {_MOMENT_COLS} "
+            "FROM chunk_vecs v JOIN chunks c ON c.id = v.chunk_id JOIN moments m ON m.id = c.moment_id "
+            f"WHERE v.model = ? AND {scope.where} AND vec_distance_cosine(v.embedding, ?) <= ? ORDER BY score, m.ts DESC LIMIT ?"
+        )
+        q = pack(qvec)
+        rows = self.db.conn().execute(sql, [q, model, *scope.params, q, max_distance, limit]).fetchall()
+        return [Hit(_row_to_stored(r), r["chunk_id"], r["chunk_text"], r["score"]) for r in rows]
+
+    def vector_count(self, model: str) -> int:
+        return self.db.conn().execute("SELECT count(*) FROM chunk_vecs WHERE model = ?", (model,)).fetchone()[0]
 
     def withheld(self, scope: CompiledScope, fts: str) -> Counter:
         """For the owner's receipt only: how many *matching* moments were outside the scope, by first failed rule.

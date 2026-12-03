@@ -11,6 +11,8 @@ dependencies = [
     "uvicorn>=0.30",
     "starlette>=0.40",
     "psutil>=5.9",
+    "sqlite-vec>=0.1.6",
+    "fastembed>=0.4",
 ]
 
 [project.scripts]

@@ -76,6 +76,7 @@ def register_control(mcp, rt, console_token: str) -> None:
         return {
             **rt.ledger.pause.status(now),
             "retrieval": s.retrieval,
+            "search": gate.retriever.mode if hasattr(gate.retriever, "mode") else s.retrieval,
             "policy": {"version": pol.version, "sha256": pol.sha256[:12]},
             "index": {k: v for k, v in rt.index.stats().items() if k != "cursors"},
             "capture": {"ok": rt.capture_error is None and rt.capture_control_error is None, "url": s.capture_url,

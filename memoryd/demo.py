@@ -146,20 +146,28 @@ def run_demo(keep: bool = False, retrieval: str = "index") -> int:
     stack = _Stack(home, _free_port(), retrieval, ingest_interval="0")  # the demo runs ingest itself, step 0
     try:
         stack.start()
-        mode = "own index, scope compiled into SQL" if retrieval == "index" else "Phase 0 baseline: capture search + post-filter"
+        search = stack.control("GET", "/v1/status").get("search", "")
+        mode = (f"own index, scope compiled into SQL, {'hybrid keyword + semantic' if search == 'index_hybrid' else 'keyword'} search"
+                if retrieval == "index" else "Phase 0 baseline: capture search + post-filter")
         print(f"{BOLD}Memory Layer · Phase 1 demo{RESET}  {DIM}({mode}; sample capture day; data folder {home}){RESET}")
 
         if retrieval == "index":
             rep = stack.control("POST", "/v1/ingest")
             masked = ", ".join(f"{k} {v}" for k, v in rep["masked"].items()) or "none"
             print(f"\n{BOLD}0. Ingest{RESET} {DIM}(capture service → memory.sqlite, one time cursor per content type){RESET}")
-            print(f"  stored {rep['added']} moments · {rep['excluded']} never stored (excluded app: 1Password) · masked before storage: {masked}")
+            emb = f" · {rep['embedded']} chunks embedded for semantic search" if rep.get("embedded") else ""
+            print(f"  stored {rep['added']} moments · {rep['excluded']} never stored (excluded app: 1Password) · masked before storage: {masked}{emb}")
 
         q = "why did the webhook deploy fail? signature error"
         cd = "claude_desktop"
         _show("1. Cursor asks for coding help", "Cursor", "coding_help", q, stack.call(tokens["cursor"], "search_memory", {"query": q, "purpose": "coding_help", "time_range": "last_7d"}))
         a = {"query": "staging webhook secret env", "purpose": "coding_help", "limit": 2}
         _show("1b. Cursor asks where the webhook secret is set (the secret was masked " + ("before storage)" if retrieval == "index" else "on release)"), "Cursor", "coding_help", a["query"], stack.call(tokens["cursor"], "search_memory", a))
+
+        if retrieval == "index":
+            a = {"query": "my payment callback kept getting rejected", "purpose": "coding_help"}
+            _show("1c. Cursor asks in different words (semantic search: no shared keywords)", "Cursor", "coding_help", a["query"],
+                  stack.call(tokens["cursor"], "search_memory", a))
 
         out = stack.call(tokens[cd], "search_memory", {"query": q, "purpose": "coding_help", "time_range": "last_7d"})
         _show("2. Claude Desktop asks the same thing (no standing grant, but coding_help is requestable)", "Claude Desktop", "coding_help", q, out)

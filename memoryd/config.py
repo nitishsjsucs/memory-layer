@@ -18,6 +18,7 @@ class Settings:
     capture_url: str
     capture_key: str | None
     retrieval: str = "index"  # index (Phase 1) | capture (Phase 0 post-filter baseline)
+    search: str = "keyword"  # hybrid (keyword + local embeddings, the default via env) | keyword
     ingest_interval: float = 10.0  # seconds between ingest passes while serving; 0 turns the loop off
     backfill_hours: int = 168  # how far back the first ingest pass reaches
     notify: bool = True  # macOS notification when an agent asks for consent
@@ -70,6 +71,7 @@ def load_settings() -> Settings:
         capture_url=os.environ.get("MEMORYLAYER_CAPTURE_URL", "http://127.0.0.1:3030").rstrip("/"),
         capture_key=os.environ.get("MEMORYLAYER_CAPTURE_KEY") or _key_file(home / "capture.key"),
         retrieval=retrieval,
+        search=os.environ.get("MEMORYLAYER_SEARCH", "hybrid"),
         ingest_interval=float(os.environ.get("MEMORYLAYER_INGEST_INTERVAL", "10")),
         backfill_hours=int(os.environ.get("MEMORYLAYER_BACKFILL_HOURS", "168")),
         notify=os.environ.get("MEMORYLAYER_NOTIFY", "1") == "1" and sys.platform == "darwin",

@@ -28,8 +28,9 @@ def iso(dt: datetime | None) -> str | None:
 
 
 class Database:
-    def __init__(self, path: Path | str, schema: str):
+    def __init__(self, path: Path | str, schema: str, on_connect=None):
         self.path = str(path)
+        self._on_connect = on_connect
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._local = threading.local()
@@ -46,6 +47,8 @@ class Database:
             c.execute("PRAGMA foreign_keys=ON")
             c.execute("PRAGMA busy_timeout=10000")
             c.execute("PRAGMA synchronous=NORMAL")
+            if self._on_connect:
+                self._on_connect(c)
             self._local.conn = c
             with self._lock:
                 self._conns.append(c)

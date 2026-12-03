@@ -69,7 +69,10 @@ Settings, all optional:
 2. **Decide.** Unknown agent → deny. Paused → deny. Unknown purpose → deny. Standing grant in `policy.yaml` → allow.
    Approved, unexpired consent → allow with the scope you approved. Denied in the last hour → deny. Requestable
    purpose → `consent_pending` with a retry hint. Otherwise → deny.
-3. **Scope, in the query.** `memoryd/scope.py` compiles the grant (sources, apps, sites, window-title rules,
+3. **Scope, in the query.** Search is hybrid: FTS5 keywords plus local embeddings (bge-small, ONNX on the CPU, nothing
+   leaves the machine), fused by reciprocal rank. Both rankings carry the grant in their WHERE clause, and vectors
+   farther than a cosine distance of 0.42 are dropped, so unrelated questions get nothing rather than filler.
+   `MEMORYLAYER_SEARCH=keyword` turns embeddings off. `memoryd/scope.py` compiles the grant (sources, apps, sites, window-title rules,
    look-back) and the global exclusions into the SQL WHERE clause of the FTS5 search. A Python oracle with the
    same rules checks it on random grants in the tests.
 4. **Minimise.** The grant caps snippets (`max_items`) and characters (`max_chars`). Each snippet is one chunk of

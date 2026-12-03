@@ -42,30 +42,64 @@ class RetrievalError(RuntimeError):
         self.reason = reason
 
 
-class IndexRetriever:
-    mode = "index"
+RRF_K = 60  # reciprocal-rank fusion constant
 
-    def __init__(self, index: MemoryIndex):
+
+class IndexRetriever:
+    """Keyword (FTS5) search, plus vector search when an embedder is given, fused by reciprocal rank.
+
+    Both rankings run with the grant in their WHERE clause, so out-of-scope moments never take part in either one.
+    """
+
+    def __init__(self, index: MemoryIndex, embedder=None, max_distance: float | None = None):
         self.index = index
+        self.embedder = embedder
+        self.max_distance = max_distance
+
+    @property
+    def mode(self) -> str:
+        return "index_hybrid" if self.embedder is not None else "index"
 
     def retrieve(self, g: Grant, query: str, start: datetime, end: datetime, exclusions: Exclusions | None, want: int) -> Retrieved:
         import sqlite3
 
+        from .index import VECTOR_MAX_DISTANCE
+
         scope = compile_scope(g, start, end, exclusions)
         fts = fts_query(query)
+        pool = want * 4 + 10
         try:
-            hits = self.index.scoped_search(scope, fts, limit=want * 4 + 10)
+            kw = self.index.scoped_search(scope, fts, limit=pool) if fts else []
+            vec = []
+            if self.embedder is not None and query.strip():
+                try:
+                    qv = self.embedder.embed_query(query)
+                    vec = self.index.vector_search(scope, qv, self.embedder.model, pool, self.max_distance or VECTOR_MAX_DISTANCE)
+                except sqlite3.Error:
+                    raise
+                except Exception:  # the model failed at query time: keyword results still stand
+                    vec = []
+            if not kw and not vec and not fts:
+                kw = self.index.scoped_search(scope, None, limit=pool)  # no usable words: most recent in scope
             withheld = self.index.withheld(scope, fts) if fts else Counter()
         except sqlite3.Error as e:
             raise RetrievalError("memory_unavailable", f"index error: {e}") from e
-        out, seen = [], set()
-        for h in hits:
-            if h.stored.id in seen:
-                continue
-            seen.add(h.stored.id)
-            out.append(Candidate(h.stored.moment, h.text, -h.score, h.stored.id))
-            if len(out) >= want:
-                break
+
+        scores: dict[int, float] = {}
+        best: dict[int, object] = {}
+        for hits in (kw, vec):
+            seen: set[int] = set()
+            rank = 0
+            for h in hits:
+                mid = h.stored.id
+                if mid in seen:
+                    continue
+                seen.add(mid)
+                rank += 1
+                scores[mid] = scores.get(mid, 0.0) + 1.0 / (RRF_K + rank)
+                best.setdefault(mid, h)
+        order = sorted(scores, key=lambda m: (-scores[m], -best[m].stored.moment.ts.timestamp()))
+        out = [Candidate(best[m].stored.moment, best[m].text, scores[m], m) for m in order[:want]]
         return Retrieved(out, withheld, self.mode)
 
 

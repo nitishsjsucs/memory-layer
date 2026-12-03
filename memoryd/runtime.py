@@ -141,10 +141,13 @@ def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capt
     index = MemoryIndex(settings.index_path)
     ledger = Ledger(settings.ledger_path)
     capture = capture or CaptureClient(settings.capture_url, settings.capture_key)
-    retriever = IndexRetriever(index) if settings.retrieval == "index" else CapturePostFilter(capture)
+    from .embed import load_embedder
+
+    embedder = load_embedder(getattr(settings, "search", "keyword")) if settings.retrieval == "index" else None
+    retriever = IndexRetriever(index, embedder) if settings.retrieval == "index" else CapturePostFilter(capture)
     want_notify = settings.notify if notify is None else notify
     gate = Gate(policy=policy, clients=clients, retriever=retriever, ledger=ledger, clock=clock,
                 index=index if settings.retrieval == "index" else None,
                 on_consent_request=macos_notifier(clients, policy) if want_notify and sys.platform == "darwin" else None)
-    ingestor = Ingestor(capture, index, policy, clock=clock, backfill_hours=settings.backfill_hours)
+    ingestor = Ingestor(capture, index, policy, clock=clock, backfill_hours=settings.backfill_hours, embedder=embedder)
     return Runtime(settings, policy, clients, index, ledger, capture, ingestor, gate, Sampler.for_settings(settings.capture_url), clock)

@@ -34,6 +34,7 @@ class IngestReport:
     duplicates: int = 0
     excluded: int = 0
     purged: int = 0
+    embedded: int = 0
     masked: Counter = field(default_factory=Counter)
     per_type: dict = field(default_factory=dict)
     errors: list = field(default_factory=list)
@@ -42,7 +43,7 @@ class IngestReport:
     def to_dict(self) -> dict:
         return {
             "fetched": self.fetched, "added": self.added, "duplicates": self.duplicates, "excluded": self.excluded,
-            "purged": self.purged, "masked": dict(self.masked), "per_type": self.per_type, "errors": self.errors,
+            "purged": self.purged, "embedded": self.embedded, "masked": dict(self.masked), "per_type": self.per_type, "errors": self.errors,
             "seconds": round(self.seconds, 3),
         }
 
@@ -50,8 +51,9 @@ class IngestReport:
 class Ingestor:
     def __init__(self, capture: CaptureClient, index: MemoryIndex, policy: Callable[[], Policy],
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
-                 backfill_hours: int = 168, page_size: int = 200, max_pages: int = 50):
+                 backfill_hours: int = 168, page_size: int = 200, max_pages: int = 50, embedder=None):
         self.capture, self.index, self.policy, self.clock = capture, index, policy, clock
+        self.embedder = embedder
         self.backfill = timedelta(hours=backfill_hours)
         self.page_size, self.max_pages = page_size, max_pages
 
@@ -100,5 +102,10 @@ class Ingestor:
             if not failed:
                 self.index.set_cursor(ct, min(newest, now), now, added)
         self.index.add_excluded(rep.excluded)
+        if self.embedder is not None:
+            try:
+                rep.embedded = self.index.embed_pending(self.embedder)
+            except Exception as e:  # keyword search keeps working without vectors
+                rep.errors.append(f"embeddings: {e}")
         rep.seconds = time.perf_counter() - t0
         return rep
