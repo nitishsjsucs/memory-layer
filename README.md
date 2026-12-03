@@ -47,6 +47,7 @@ Without capture running, serve the sample day on the real contract: `uv run memo
 | Command | What it does |
 | --- | --- |
 | `memoryd ingest` | one ingest pass now |
+| `memoryd compact` | merge near-duplicate moments already in the index (the same rule ingest now applies) |
 | `memoryd search "webhook"` | search your own memory (you are the owner; unscoped) |
 | `memoryd lens cursor coding_help "webhook"` | what an agent would get, as a dry run with no receipt |
 | `memoryd consent list` / `approve <id> --for 1h` / `deny <id>` / `revoke <id>` | answer agents' requests (`once`, `1h`, `today`, `7d`) |
@@ -92,6 +93,13 @@ ocr, accessibility, audio and input. Apps, windows and sites in `ingest.exclude`
 are never recorded, because `capture/run.sh` passes them to the capture service. Ingest re-checks them anyway and drops any match.
 They are purged if a new rule matches what is already stored. Keys and card numbers (`ingest.redact`) are
 masked before storage.
+
+The capture service grabs a window every few seconds, so most grabs repeat the last one. A grab that shares at least
+90% of its words (`ingest.merge_similarity`) with the same app and window's moment from the previous 10 minutes is
+merged into it. Only its new lines are added, as their own small chunk, and the moment's span (`last_ts`) grows.
+Forget deletes every moment whose span overlaps the range. App and window names lose invisible direction marks
+(for example U+200E before "WhatsApp"), so rules that name an app match. On a first real day this halved the index:
+634 moments became 332, and 11,133 chunks became 5,627.
 
 MCP tools:
 - `search_memory(query, purpose, time_range?, limit?)`: answer a question.

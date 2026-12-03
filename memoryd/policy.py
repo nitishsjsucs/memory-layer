@@ -110,6 +110,7 @@ class IngestRules:
     redact: tuple[str, ...] = ("API_KEY", "CARD")
     exclude: Exclusions = Exclusions()
     retention_days: int | None = None  # moments older than this are deleted from memory.sqlite; None keeps them
+    merge_similarity: float | None = 0.9  # merge near-identical grabs of one window (word overlap); None stores every grab
 
 
 @dataclass(frozen=True)
@@ -260,8 +261,11 @@ def grant_from_dict(purpose: str, raw: dict) -> Grant:
 
 def _ingest(raw) -> IngestRules:
     raw = raw or {}
-    if not isinstance(raw, dict) or set(raw) - {"redact", "exclude", "retention_days"}:
-        raise PolicyError("ingest may only contain redact, exclude and retention_days")
+    if not isinstance(raw, dict) or set(raw) - {"redact", "exclude", "retention_days", "merge_similarity"}:
+        raise PolicyError("ingest may only contain redact, exclude, retention_days and merge_similarity")
+    merge = raw.get("merge_similarity", 0.9)
+    if merge is not None and (not isinstance(merge, (int, float)) or not 0.5 <= merge <= 1.0):
+        raise PolicyError("ingest.merge_similarity must be between 0.5 and 1.0, or null to store every grab")
     retention = raw.get("retention_days")
     if retention is not None and (not isinstance(retention, int) or not 1 <= retention <= 3650):
         raise PolicyError("ingest.retention_days must be a whole number of days from 1 to 3650")
@@ -273,6 +277,7 @@ def _ingest(raw) -> IngestRules:
         raise PolicyError("ingest.exclude may only contain apps, window_globs and url_domains")
     return IngestRules(
         retention_days=retention,
+        merge_similarity=float(merge) if merge is not None else None,
         redact=redact_types,
         exclude=Exclusions(
             apps=_as_set(ex.get("apps") or [], "ingest.exclude.apps", lower=True) or frozenset(),

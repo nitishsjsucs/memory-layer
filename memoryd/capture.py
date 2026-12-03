@@ -30,6 +30,15 @@ class Moment:
 
 
 _FRACTION = re.compile(r"(\.\d{6})\d+")
+_INVISIBLE = re.compile("[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+
+
+def clean_name(value: str | None) -> str | None:
+    """App and window names sometimes carry invisible direction marks (e.g. U+200E before "WhatsApp")."""
+    if not value:
+        return None
+    v = _INVISIBLE.sub("", value).strip()
+    return v or None
 
 
 def parse_ts(value: str) -> datetime:
@@ -51,8 +60,8 @@ def parse_hit(hit: dict) -> Moment | None:
                 ts=parse_ts(c["timestamp"]),
                 source="screen",
                 text=c.get("text") or "",
-                app=c.get("app_name") or None,
-                window=c.get("window_name") or None,
+                app=clean_name(c.get("app_name")),
+                window=clean_name(c.get("window_name")),
                 url=c.get("browser_url") or None,
                 text_source=text_source,
             )
@@ -77,8 +86,8 @@ def parse_hit(hit: dict) -> Moment | None:
                 ts=parse_ts(c["timestamp"]),
                 source="input",
                 text=text,
-                app=c.get("app_name") or None,
-                window=c.get("window_title") or None,
+                app=clean_name(c.get("app_name")),
+                window=clean_name(c.get("window_title")),
                 url=c.get("browser_url") or None,
                 text_source="input",
             )

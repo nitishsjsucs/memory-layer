@@ -35,6 +35,7 @@ class IngestReport:
     excluded: int = 0
     purged: int = 0
     expired: int = 0
+    merged: int = 0
     forgotten_skipped: int = 0
     embedded: int = 0
     masked: Counter = field(default_factory=Counter)
@@ -45,7 +46,7 @@ class IngestReport:
     def to_dict(self) -> dict:
         return {
             "fetched": self.fetched, "added": self.added, "duplicates": self.duplicates, "excluded": self.excluded,
-            "purged": self.purged, "expired": self.expired, "forgotten_skipped": self.forgotten_skipped, "embedded": self.embedded, "masked": dict(self.masked), "per_type": self.per_type, "errors": self.errors,
+            "purged": self.purged, "expired": self.expired, "merged": self.merged, "forgotten_skipped": self.forgotten_skipped, "embedded": self.embedded, "masked": dict(self.masked), "per_type": self.per_type, "errors": self.errors,
             "seconds": round(self.seconds, 3),
         }
 
@@ -101,9 +102,10 @@ class Ingestor:
                     if fresh:
                         rep.masked.update(r.counts)
                     keep.append(replace(m, text=r.text) if r.counts else m)
-                a, d = self.index.add(keep, now)
+                a, d, mg = self.index.add(keep, now, merge_similarity=rules.merge_similarity)
                 added += a
                 rep.duplicates += d
+                rep.merged += mg
                 if len(batch) < self.page_size:
                     break
             rep.fetched += got

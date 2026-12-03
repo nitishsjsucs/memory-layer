@@ -2,7 +2,7 @@
 
 Daemon:   serve, dev, demo, try, fixture-capture
 Agents:   connect, revoke
-Memory:   ingest, search, lens
+Memory:   ingest, search, lens, compact
 User:     consent, pause, resume, forget
 Audit:    receipts, doctor, stats, eval
 Install:  service (start at login), bridge (stdio MCP for Claude Desktop), capture-args
@@ -242,6 +242,21 @@ def cmd_ingest(args) -> int:
     return 1 if rep["errors"] else 0
 
 
+def cmd_compact(args) -> int:
+    from .index import MemoryIndex
+
+    s = load_settings()
+    sim = args.similarity
+    if sim is None:
+        from .policy import load_policy
+
+        sim = load_policy(s.policy_path).ingest.merge_similarity or 0.9
+    out = MemoryIndex(s.index_path).compact(sim)
+    print(f"Merged {out['merged']} near-duplicate moments: {out['moments_before']} → {out['moments_after']} moments, "
+          f"{out['chunks_before']} → {out['chunks_after']} chunks. New lines were kept; vectors for them are added on the next ingest.")
+    return 0
+
+
 def cmd_search(args) -> int:
     from .db import iso
 
@@ -428,6 +443,9 @@ def main(argv: list[str] | None = None) -> int:
     sp.set_defaults(fn=cmd_capture_args)
     sp = sub.add_parser("ingest", help="pull new moments from the capture service into memory.sqlite once")
     sp.set_defaults(fn=cmd_ingest)
+    sp = sub.add_parser("compact", help="merge near-duplicate moments already in the index (same rule as at ingest)")
+    sp.add_argument("--similarity", type=float, help="word overlap needed to merge (default: policy's ingest.merge_similarity)")
+    sp.set_defaults(fn=cmd_compact)
     sp = sub.add_parser("search", help="search your own memory (unscoped; you are the owner)")
     sp.add_argument("query", nargs="?")
     sp.add_argument("--source", choices=["screen", "audio", "input"])

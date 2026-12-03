@@ -37,9 +37,12 @@ CREATE TABLE IF NOT EXISTS moments(
   speaker     TEXT,
   text_source TEXT,
   text        TEXT NOT NULL,
-  ingested_at INTEGER NOT NULL
+  ingested_at INTEGER NOT NULL,
+  last_ts     INTEGER,                       -- last time a near-identical grab of this window was merged in
+  merged      INTEGER NOT NULL DEFAULT 0     -- how many grabs were merged into this moment
 );
 CREATE INDEX IF NOT EXISTS moments_ts ON moments(ts);
+CREATE TABLE IF NOT EXISTS merged_refs(ref TEXT PRIMARY KEY, moment_id INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS moments_source_ts ON moments(source, ts);
 CREATE INDEX IF NOT EXISTS moments_app_ts ON moments(app_lc, ts);
 
@@ -169,34 +172,133 @@ def _load_vec(conn) -> None:
 VECTOR_MAX_DISTANCE = 0.42  # cosine distance; above this a chunk is not considered related (tuned on bge-small)
 
 
+MERGE_SPAN_US = 10 * 60 * 1_000_000  # a merged moment covers at most 10 minutes from its first grab
+MAX_MERGED_CHARS = 60_000  # past this, a new grab starts a new moment
+_TOKEN = re.compile(r"\w{2,}")
+
+
+def _tokens(text: str) -> set[str]:
+    return set(_TOKEN.findall(text.lower()))
+
+
+def similarity(a: str, b: str) -> float:
+    """Jaccard similarity of the two texts' word sets (1.0 = the same words)."""
+    ta, tb = _tokens(a), _tokens(b)
+    return len(ta & tb) / len(ta | tb) if (ta or tb) else 1.0
+
+
+def new_lines(old: str, new: str) -> list[str]:
+    """Lines of `new` that `old` does not have, in order, without repeats."""
+    seen = {line.strip() for line in old.splitlines()}
+    out: list[str] = []
+    for line in new.splitlines():
+        t = line.strip()
+        if t and t not in seen:
+            seen.add(t)
+            out.append(t)
+    return out
+
+
 class MemoryIndex:
     def __init__(self, path):
         self.db = Database(path, SCHEMA, on_connect=_load_vec)
+        cols = {r[1] for r in self.db.conn().execute("PRAGMA table_info(moments)")}
+        if "last_ts" not in cols:  # indexes created before merging existed
+            self.db.conn().execute("ALTER TABLE moments ADD COLUMN last_ts INTEGER")
+            self.db.conn().execute("ALTER TABLE moments ADD COLUMN merged INTEGER NOT NULL DEFAULT 0")
+        self.db.conn().execute("CREATE INDEX IF NOT EXISTS moments_window_ts ON moments(source, app_lc, window_lc, ts)")
+
+    def _append_lines(self, c, mid: int, text: str, lines: list[str], meta: str) -> str:
+        """Append new lines to a stored moment as extra chunks (indexed and embedded like any chunk)."""
+        if not lines:
+            return text
+        extra = "\n".join(lines)
+        seq = c.execute("SELECT coalesce(max(seq), -1) + 1 FROM chunks WHERE moment_id = ?", (mid,)).fetchone()[0]
+        for i, piece in enumerate(chunk_text(extra)):
+            c.execute("INSERT INTO chunks(moment_id, seq, text, meta) VALUES (?,?,?,?)", (mid, seq + i, piece, meta))
+        text = text + "\n" + extra
+        c.execute("UPDATE moments SET text = ? WHERE id = ?", (text, mid))
+        return text
 
     # ------------------------------------------------------------------ writes
-    def add(self, moments: list[Moment], now: datetime | None = None) -> tuple[int, int]:
-        """Insert moments (already redacted and exclusion-checked). Returns (added, duplicates)."""
+    def add(self, moments: list[Moment], now: datetime | None = None, merge_similarity: float | None = None) -> tuple[int, int, int]:
+        """Insert moments (already redacted and exclusion-checked). Returns (added, duplicates, merged).
+
+        With `merge_similarity`, a screen or input moment whose words overlap at least that much (Jaccard) with the
+        latest moment of the same app and window from the previous 10 minutes is merged into it: only its new lines
+        are appended, and the span (last_ts) is extended. Its ref is remembered, so re-reads stay duplicates.
+        """
         now_us = to_us(now or datetime.now(timezone.utc))
-        added = dup = 0
+        added = dup = merged = 0
         with self.db.tx() as c:
             for m in moments:
                 if not m.text.strip():
                     continue
-                cur = c.execute(
-                    "INSERT OR IGNORE INTO moments(ref, ts, source, app, app_lc, window, window_lc, url, domain, speaker, text_source, text, ingested_at)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (m.ref, to_us(m.ts), m.source, m.app, (m.app or "").lower(), m.window, (m.window or "").lower(),
-                     m.url, domain_of(m.url), m.speaker, m.text_source, m.text, now_us),
-                )
-                if cur.rowcount == 0:
+                if c.execute("SELECT 1 FROM moments WHERE ref = ? UNION ALL SELECT 1 FROM merged_refs WHERE ref = ? LIMIT 1", (m.ref, m.ref)).fetchone():
                     dup += 1
                     continue
-                mid = cur.lastrowid
+                ts, app_lc, win_lc = to_us(m.ts), (m.app or "").lower(), (m.window or "").lower()
                 meta = " ".join(v for v in (m.app, m.window, domain_of(m.url), m.speaker) if v)
+                if merge_similarity is not None and m.source in ("screen", "input"):
+                    prev = c.execute(
+                        "SELECT id, text, coalesce(last_ts, ts) FROM moments WHERE source = ? AND app_lc = ? AND window_lc = ? "
+                        "AND ts BETWEEN ? AND ? ORDER BY ts DESC LIMIT 1",
+                        (m.source, app_lc, win_lc, ts - MERGE_SPAN_US, ts)).fetchone()
+                    if prev is not None and similarity(prev[1], m.text) >= merge_similarity:
+                        lines = new_lines(prev[1], m.text)
+                        if len(prev[1]) + sum(len(x) + 1 for x in lines) <= MAX_MERGED_CHARS:
+                            self._append_lines(c, prev[0], prev[1], lines, meta)
+                            c.execute("UPDATE moments SET last_ts = ?, merged = merged + 1 WHERE id = ?", (max(prev[2], ts), prev[0]))
+                            c.execute("INSERT OR IGNORE INTO merged_refs(ref, moment_id) VALUES (?, ?)", (m.ref, prev[0]))
+                            merged += 1
+                            continue
+                cur = c.execute(
+                    "INSERT INTO moments(ref, ts, source, app, app_lc, window, window_lc, url, domain, speaker, text_source, text, ingested_at)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (m.ref, ts, m.source, m.app, app_lc, m.window, win_lc, m.url, domain_of(m.url), m.speaker, m.text_source, m.text, now_us),
+                )
+                mid = cur.lastrowid
                 for i, piece in enumerate(chunk_text(m.text)):
                     c.execute("INSERT INTO chunks(moment_id, seq, text, meta) VALUES (?,?,?,?)", (mid, i, piece, meta))
                 added += 1
-        return added, dup
+        return added, dup, merged
+
+    def compact(self, merge_similarity: float = 0.9) -> dict:
+        """Merge near-duplicate moments that are already stored (same rule as at ingest). Returns counts."""
+        from .capture import clean_name
+
+        before_m = self.db.conn().execute("SELECT count(*) FROM moments").fetchone()[0]
+        before_c = self.db.conn().execute("SELECT count(*) FROM chunks").fetchone()[0]
+        removed = 0
+        with self.db.tx(immediate=True) as c:
+            for mid, app, window in c.execute("SELECT id, app, window FROM moments").fetchall():  # names stored before cleaning
+                ca, cw = clean_name(app), clean_name(window)
+                if (ca, cw) != (app, window):
+                    c.execute("UPDATE moments SET app = ?, app_lc = ?, window = ?, window_lc = ? WHERE id = ?",
+                              (ca, (ca or "").lower(), cw, (cw or "").lower(), mid))
+            rows = c.execute("SELECT id, ts, source, app_lc, window_lc, app, window, url, speaker, text, coalesce(last_ts, ts), merged "
+                             "FROM moments WHERE source IN ('screen','input') ORDER BY source, app_lc, window_lc, ts").fetchall()
+            anchor = None  # [id, ts, key, text, last_ts, meta]
+            for r in rows:
+                key = (r[2], r[3], r[4])
+                meta = " ".join(v for v in (r[5], r[6], domain_of(r[7]), r[8]) if v)
+                if (anchor is not None and anchor[2] == key and r[1] - anchor[1] <= MERGE_SPAN_US
+                        and similarity(anchor[3], r[9]) >= merge_similarity):
+                    lines = new_lines(anchor[3], r[9])
+                    if len(anchor[3]) + sum(len(x) + 1 for x in lines) <= MAX_MERGED_CHARS:
+                        anchor[3] = self._append_lines(c, anchor[0], anchor[3], lines, anchor[5])
+                        anchor[4] = max(anchor[4], r[10])
+                        c.execute("UPDATE moments SET last_ts = ?, merged = merged + ? WHERE id = ?", (anchor[4], 1 + r[11], anchor[0]))
+                        ref = c.execute("SELECT ref FROM moments WHERE id = ?", (r[0],)).fetchone()[0]
+                        c.execute("UPDATE merged_refs SET moment_id = ? WHERE moment_id = ?", (anchor[0], r[0]))
+                        c.execute("INSERT OR IGNORE INTO merged_refs(ref, moment_id) VALUES (?, ?)", (ref, anchor[0]))
+                        self._delete_ids(c, [r[0]], keep_refs=True)
+                        removed += 1
+                        continue
+                anchor = [r[0], r[1], key, r[9], r[10], meta]
+        after_c = self.db.conn().execute("SELECT count(*) FROM chunks").fetchone()[0]
+        return {"moments_before": before_m, "moments_after": before_m - removed, "merged": removed,
+                "chunks_before": before_c, "chunks_after": after_c}
 
     def purge_excluded(self, ex: Exclusions) -> int:
         """Delete stored moments that match the exclusions (run when the exclusion rules change)."""
@@ -205,17 +307,15 @@ class MemoryIndex:
             return 0
         with self.db.tx() as c:
             ids = [r[0] for r in c.execute(f"SELECT m.id FROM moments m WHERE NOT ({clause.sql})", clause.params)]
-            for i in range(0, len(ids), 500):
-                part = ids[i: i + 500]
-                c.execute(f"DELETE FROM chunk_vecs WHERE chunk_id IN (SELECT id FROM chunks WHERE moment_id IN ({','.join('?' * len(part))}))", part)
-                c.execute(f"DELETE FROM chunks WHERE moment_id IN ({','.join('?' * len(part))})", part)
-                c.execute(f"DELETE FROM moments WHERE id IN ({','.join('?' * len(part))})", part)
+            self._delete_ids(c, ids)
         return len(ids)
 
-    def _delete_ids(self, c, ids: list[int]) -> None:
+    def _delete_ids(self, c, ids: list[int], keep_refs: bool = False) -> None:
         for i in range(0, len(ids), 500):
             part = ids[i: i + 500]
             qs = ",".join("?" * len(part))
+            if not keep_refs:
+                c.execute(f"DELETE FROM merged_refs WHERE moment_id IN ({qs})", part)
             c.execute(f"DELETE FROM chunk_vecs WHERE chunk_id IN (SELECT id FROM chunks WHERE moment_id IN ({qs}))", part)
             c.execute(f"DELETE FROM chunks WHERE moment_id IN ({qs})", part)
             c.execute(f"DELETE FROM moments WHERE id IN ({qs})", part)
@@ -224,7 +324,8 @@ class MemoryIndex:
         """Delete every moment in [start, end] (with its chunks and vectors) and remember the range as forgotten,
         so ingest never brings it back even if the capture service still holds a copy."""
         with self.db.tx(immediate=True) as c:
-            rows = c.execute("SELECT id, source FROM moments WHERE ts BETWEEN ? AND ?", (to_us(start), to_us(end))).fetchall()
+            rows = c.execute("SELECT id, source FROM moments WHERE ts <= ? AND coalesce(last_ts, ts) >= ?",
+                             (to_us(end), to_us(start))).fetchall()  # any moment whose span overlaps the range
             self._delete_ids(c, [r[0] for r in rows])
             ranges = self.forgotten()
             ranges.append((to_us(start), to_us(end)))
@@ -411,6 +512,7 @@ class MemoryIndex:
             "last_ingest": last_ingest,
             "cursors": cursors,
             "excluded_total": int(self.get_meta("excluded_total") or 0),
+            "merged_total": c.execute("SELECT coalesce(sum(merged), 0) FROM moments").fetchone()[0],
         }
 
     def add_excluded(self, n: int) -> None:

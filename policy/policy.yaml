@@ -14,6 +14,7 @@ default: deny
 ingest:
   redact: [API_KEY, CARD]
   retention_days: 30          # the index keeps 30 days of text (the capture service keeps raw media 14 days)
+  merge_similarity: 0.9       # a grab sharing 90% of its words with the same window's moment from the last 10 min only adds its new lines
   # Never recorded and never stored. capture/run.sh starts the capture service with these rules
   # (`memoryd capture-args`), and memoryd re-checks them at ingest and purges matches when they change.
   # The banks and webmail below are a starting list: add yours.
