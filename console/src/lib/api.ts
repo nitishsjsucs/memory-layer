@@ -183,6 +183,8 @@ export interface Consent {
   expires_at: string | null
   uses_left: number | null
   scope: string[]
+  /** The agent's own one-line reason (untrusted text, shown as a quote). */
+  reason?: string | null
 }
 
 export interface Moment {

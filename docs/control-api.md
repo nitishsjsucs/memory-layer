@@ -122,11 +122,14 @@ the agent retries.
    "purpose": "coding_help", "purpose_description": "Help with code, terminals and developer docs",
    "status": "pending", "requested_at": "…Z", "request_expires_at": "…Z", "requests": 2,
    "decided_at": null, "duration": null, "expires_at": null, "uses_left": null,
-   "scope": ["Screen text only", "Apps: Code, Cursor, Terminal, iTerm2", "Last 24 hours", "Up to 3 snippets, 800 characters", "Masks emails, phone numbers, keys and card numbers"]}
+   "scope": ["Screen text only", "Apps: Code, Cursor, Terminal, iTerm2", "Last 24 hours", "Up to 3 snippets, 800 characters", "Masks emails, phone numbers, keys and card numbers"],
+   "reason": "I need your terminal output to debug the failing deploy"}
 ]}
 ```
 
-`status` is one of `pending`, `approved`, `denied`, `expired`, `revoked` or `used`.
+`status` is one of `pending`, `approved`, `denied`, `expired`, `revoked` or `used`. `reason` is the agent's own
+one-line reason from `request_access` (at most 200 characters, control characters removed), or `null`. It is
+untrusted text: show it as a quote.
 
 `POST /v1/consent/{id}/approve` body `{"duration": "once" | "1h" | "today" | "7d"}` → the updated consent.
 - `once` allows one search, and expires after an hour if unused.

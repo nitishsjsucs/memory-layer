@@ -145,15 +145,23 @@ def cmd_try(args) -> int:
     token = tokens.get(args.agent, "ml_not-a-real-token")
     names = {"cursor": "Cursor", "claude_desktop": "Claude Desktop"}
     url = f"http://127.0.0.1:{args.port}/mcp"
-    if args.purpose == "access":
-        out = asyncio.run(_call(url, token, "my_access", {}))
-        print(json.dumps(out, indent=2))
+    who = names.get(args.agent, args.agent)
+    if args.purpose == "access" or args.tool == "access":
+        print(json.dumps(asyncio.run(_call(url, token, "my_access", {})), indent=2))
         return 0
-    call = {"query": args.query, "purpose": args.purpose}
+    if args.tool == "request":
+        out = asyncio.run(_call(url, token, "request_access", {"purpose": args.purpose, "reason": args.query}))
+        _show(f"{who} requests access", who, args.purpose, args.query, out)
+        return 0
+    call = {"purpose": args.purpose}
     if args.time_range:
         call["time_range"] = args.time_range
-    out = asyncio.run(_call(url, token, "search_memory", call))
-    _show(f"{names.get(args.agent, args.agent)} asks", names.get(args.agent, args.agent), args.purpose, args.query, out)
+    if args.tool == "recent":
+        out = asyncio.run(_call(url, token, "recent_activity", call))
+        _show(f"{who} asks what you were just doing", who, args.purpose, "(recent activity)", out)
+        return 0
+    out = asyncio.run(_call(url, token, "search_memory", {**call, "query": args.query}))
+    _show(f"{who} asks", who, args.purpose, args.query, out)
     return 0
 
 
@@ -288,6 +296,8 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("purpose", help="e.g. coding_help or meeting_recap; `access` calls my_access instead")
     sp.add_argument("query", nargs="?", default="why did the webhook deploy fail? signature error")
     sp.add_argument("--time-range", choices=["last_hour", "today", "last_24h", "last_7d"])
+    sp.add_argument("--tool", choices=["search", "recent", "request", "access"], default="search",
+                    help="search_memory (default), recent_activity, request_access (the query is the reason) or my_access")
     sp.add_argument("--home", default="~/.memorylayer-dev")
     sp.add_argument("--port", type=int, default=7341)
     sp.set_defaults(fn=cmd_try)

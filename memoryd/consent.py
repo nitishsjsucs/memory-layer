@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS consents(
   duration           TEXT,
   expires_at         INTEGER,
   uses_left          INTEGER,
-  grant_json         TEXT NOT NULL
+  grant_json         TEXT NOT NULL,
+  reason             TEXT                    -- the agent's own one-line reason (untrusted text, shown as a quote)
 );
 CREATE INDEX IF NOT EXISTS consents_lookup ON consents(client_id, purpose, status);
 """
@@ -55,9 +56,23 @@ def approval_expiry(duration: str, now: datetime) -> datetime:
     raise ConsentError(f"duration must be one of {', '.join(DURATIONS)}")
 
 
+REASON_MAX = 200
+
+
+def clean_reason(reason: str | None) -> str | None:
+    if not reason:
+        return None
+    text = "".join(ch if ch.isprintable() else " " for ch in reason).strip()
+    text = " ".join(text.split())
+    return (text[: REASON_MAX - 1] + "…") if len(text) > REASON_MAX else (text or None)
+
+
 class ConsentQueue:
     def __init__(self, db: Database):
         self.db = db
+        cols = {r[1] for r in db.conn().execute("PRAGMA table_info(consents)")}
+        if "reason" not in cols:  # ledgers created before agents could give a reason
+            db.conn().execute("ALTER TABLE consents ADD COLUMN reason TEXT")
 
     @staticmethod
     def _out(r) -> dict | None:
@@ -68,7 +83,7 @@ class ConsentQueue:
             "requested_at": iso(from_us(r["requested_at"])), "request_expires_at": iso(from_us(r["request_expires_at"])),
             "requests": r["requests"], "decided_at": iso(from_us(r["decided_at"])) if r["decided_at"] else None,
             "duration": r["duration"], "expires_at": iso(from_us(r["expires_at"])) if r["expires_at"] else None,
-            "uses_left": r["uses_left"], "grant": json.loads(r["grant_json"]),
+            "uses_left": r["uses_left"], "grant": json.loads(r["grant_json"]), "reason": r["reason"],
         }
 
     def _expire(self, c, now: datetime) -> None:
@@ -110,19 +125,20 @@ class ConsentQueue:
         ).fetchone()
         return self._out(r)
 
-    def request(self, client_id: str, purpose: str, grant: Grant, now: datetime) -> tuple[dict, bool]:
-        """File (or re-use) a pending request. Returns (consent, created)."""
+    def request(self, client_id: str, purpose: str, grant: Grant, now: datetime, reason: str | None = None) -> tuple[dict, bool]:
+        """File (or re-use) a pending request, with the agent's optional reason. Returns (consent, created)."""
+        reason = clean_reason(reason)
         with self.db.tx(immediate=True) as c:
             self._expire(c, now)
             r = c.execute("SELECT * FROM consents WHERE client_id = ? AND purpose = ? AND status = 'pending'", (client_id, purpose)).fetchone()
             if r is not None:
-                c.execute("UPDATE consents SET requests = requests + 1 WHERE id = ?", (r["id"],))
+                c.execute("UPDATE consents SET requests = requests + 1, reason = coalesce(?, reason) WHERE id = ?", (reason, r["id"]))
                 created, cid = False, r["id"]
             else:
                 cid = "c_" + secrets.token_urlsafe(6)
                 c.execute(
-                    "INSERT INTO consents(id, client_id, purpose, status, requested_at, request_expires_at, grant_json) VALUES (?,?,?,?,?,?,?)",
-                    (cid, client_id, purpose, "pending", to_us(now), to_us(now + REQUEST_TTL), json.dumps(grant.to_dict(), sort_keys=True)),
+                    "INSERT INTO consents(id, client_id, purpose, status, requested_at, request_expires_at, grant_json, reason) VALUES (?,?,?,?,?,?,?,?)",
+                    (cid, client_id, purpose, "pending", to_us(now), to_us(now + REQUEST_TTL), json.dumps(grant.to_dict(), sort_keys=True), reason),
                 )
                 created = True
             out = self._out(c.execute("SELECT * FROM consents WHERE id = ?", (cid,)).fetchone())

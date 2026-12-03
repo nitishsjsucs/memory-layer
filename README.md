@@ -89,7 +89,11 @@ are never recorded, because `capture/run.sh` passes them to the capture service.
 They are purged if a new rule matches what is already stored. Keys and card numbers (`ingest.redact`) are
 masked before storage.
 
-MCP tools: `search_memory(query, purpose, time_range?, limit?)` and `my_access()`. The console's Control API is
+MCP tools:
+- `search_memory(query, purpose, time_range?, limit?)`: answer a question.
+- `recent_activity(purpose, time_range?, limit?)`: "what was I just doing", oldest first.
+- `request_access(purpose, reason?)`: ask the user up front; the reason appears on the consent card as the agent's words.
+- `my_access()`: what the agent holds and can request. The console's Control API is
 specified in [docs/control-api.md](docs/control-api.md); it uses a per-start token in `run/console.token`.
 
 ## Layout

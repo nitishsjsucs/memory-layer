@@ -38,6 +38,12 @@ export function ConsentCard({ consent, compact = false }: { consent: Consent; co
             <b className="font-semibold">{purposeLabel(consent.purpose)}</b>
           </p>
           <p className="text-xs text-muted-foreground">{consent.purpose_description}</p>
+          {consent.reason && (
+            <p className="mt-1 text-xs leading-snug">
+              <span className="text-muted-foreground">It says: </span>
+              <q className="italic">{consent.reason}</q>
+            </p>
+          )}
           <p className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
             <span className="inline-flex items-center gap-1">
               <Clock className="size-3" /> asked {fmtAgo(consent.requested_at, now)}
