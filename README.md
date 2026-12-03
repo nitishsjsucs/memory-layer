@@ -54,6 +54,7 @@ Without capture running, serve the sample day on the real contract: `uv run memo
 | `memoryd pause [--minutes 15]` / `memoryd resume` | deny every agent request, stop ingest, and stop the capture service's recording |
 | `memoryd receipts [--tail N] [--verify] [--export f.jsonl]` | read, verify or export the receipt chain |
 | `memoryd service install` / `uninstall` / `status` | start `memoryd` and the capture service at login (macOS LaunchAgents, logs in `~/.memorylayer/logs`); `--dry-run` shows the files |
+| `memoryd eval [--out docs/eval]` | the Phase 3 evaluation: 5 systems × 56 queries on a seeded corpus (leaks, recall, latency); see [docs/eval/report.md](docs/eval/report.md) |
 | `memoryd stats --seconds 30` | CPU and memory of memoryd and the capture service |
 | `memoryd revoke <agent>` | revoke an agent's token |
 

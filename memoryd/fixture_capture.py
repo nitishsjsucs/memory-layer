@@ -61,8 +61,9 @@ def _hit(m: dict) -> dict:
 _TYPES = {"all": {"OCR", "Audio", "Input"}, "ocr": {"OCR"}, "accessibility": {"OCR"}, "audio": {"Audio"}, "input": {"Input"}}
 
 
-def build_fixture_app(api_key: str, fixture: Path = DEFAULT_FIXTURE, now: datetime | None = None) -> Starlette:
-    moments = _place(json.loads(fixture.read_text(encoding="utf-8"))["moments"], now or datetime.now(timezone.utc))
+def build_fixture_app(api_key: str, fixture: Path = DEFAULT_FIXTURE, now: datetime | None = None, placed: list[dict] | None = None) -> Starlette:
+    """`placed`: moments that already carry an absolute "ts" (and "id"), e.g. the evaluation corpus; else the sample day."""
+    moments = list(placed) if placed is not None else _place(json.loads(fixture.read_text(encoding="utf-8"))["moments"], now or datetime.now(timezone.utc))
 
     def authorized(request: Request) -> bool:
         value = request.headers.get("authorization", "")

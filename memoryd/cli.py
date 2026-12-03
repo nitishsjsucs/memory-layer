@@ -4,7 +4,7 @@ Daemon:   serve, dev, demo, try, fixture-capture
 Agents:   connect, revoke
 Memory:   ingest, search, lens
 User:     consent, pause, resume, forget
-Audit:    receipts, doctor, stats
+Audit:    receipts, doctor, stats, eval
 Install:  service (start at login), bridge (stdio MCP for Claude Desktop), capture-args
 """
 
@@ -92,6 +92,19 @@ def cmd_service(args) -> int:
         return 0
     for line in service.status(which):
         print(line)
+    return 0
+
+
+def cmd_eval(args) -> int:
+    from pathlib import Path
+
+    from .embed import load_embedder
+    from .evaluation import run_eval
+
+    embedder = None if args.keyword_only else load_embedder("hybrid")
+    run_eval(Path(args.out) if args.out else None, seed=args.seed, embedder=embedder)
+    if args.out:
+        print(f"Wrote {args.out}/report.md, results.json and per_query.json")
     return 0
 
 
@@ -400,6 +413,11 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--only", choices=["memoryd", "capture"])
     sp.add_argument("--dry-run", action="store_true", help="print the LaunchAgent files instead of installing them")
     sp.set_defaults(fn=cmd_service)
+    sp = sub.add_parser("eval", help="run the Phase 3 evaluation on a seeded synthetic corpus and print the report")
+    sp.add_argument("--out", help="also write report.md and JSON results to this folder, e.g. docs/eval")
+    sp.add_argument("--seed", type=int, default=295)
+    sp.add_argument("--keyword-only", action="store_true", help="skip the hybrid (embedding) system")
+    sp.set_defaults(fn=cmd_eval)
     sp = sub.add_parser("bridge", help="stdio MCP server that forwards to memoryd (for Claude Desktop); needs MEMORYLAYER_AGENT_TOKEN")
     sp.set_defaults(fn=cmd_bridge)
     sp = sub.add_parser("revoke", help="revoke an agent's token")

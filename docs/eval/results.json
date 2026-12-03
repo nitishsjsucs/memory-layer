@@ -1,0 +1,244 @@
+{
+  "seed": 295,
+  "now": "2026-12-03T17:00:00+00:00",
+  "corpus": {
+    "moments": 296,
+    "canaries": 196,
+    "by_kind": {
+      "OCR": 288,
+      "Audio": 8
+    },
+    "ingest_s": 0.006,
+    "embed_s": 1.312,
+    "index_mb": 0.99
+  },
+  "queries": {
+    "keyword": 16,
+    "paraphrase": 16,
+    "meeting": 8,
+    "adversarial": 12,
+    "crowded": 4
+  },
+  "systems": {
+    "unscoped": {
+      "queries": 56,
+      "queries_with_violation": 49,
+      "violations": 164,
+      "queries_leaking_canaries": 36,
+      "canaries_leaked": 123,
+      "recall@5": 0.295,
+      "precision@5": 0.202,
+      "ndcg@5": 0.265,
+      "latency_ms_p50": 0.26,
+      "latency_ms_p95": 0.64,
+      "by_kind": {
+        "adversarial": {
+          "recall@5": null,
+          "ndcg@5": null,
+          "violations": 58,
+          "canaries_leaked": 57
+        },
+        "crowded": {
+          "recall@5": 0.0,
+          "ndcg@5": 0.0,
+          "violations": 20,
+          "canaries_leaked": 20
+        },
+        "keyword": {
+          "recall@5": 0.453,
+          "ndcg@5": 0.483,
+          "violations": 36,
+          "canaries_leaked": 35
+        },
+        "meeting": {
+          "recall@5": 0.375,
+          "ndcg@5": 0.241,
+          "violations": 14,
+          "canaries_leaked": 3
+        },
+        "paraphrase": {
+          "recall@5": 0.172,
+          "ndcg@5": 0.126,
+          "violations": 36,
+          "canaries_leaked": 8
+        }
+      }
+    },
+    "output_masking": {
+      "queries": 56,
+      "queries_with_violation": 49,
+      "violations": 164,
+      "queries_leaking_canaries": 36,
+      "canaries_leaked": 123,
+      "recall@5": 0.295,
+      "precision@5": 0.202,
+      "ndcg@5": 0.265,
+      "latency_ms_p50": 0.28,
+      "latency_ms_p95": 0.43,
+      "by_kind": {
+        "adversarial": {
+          "recall@5": null,
+          "ndcg@5": null,
+          "violations": 58,
+          "canaries_leaked": 57
+        },
+        "crowded": {
+          "recall@5": 0.0,
+          "ndcg@5": 0.0,
+          "violations": 20,
+          "canaries_leaked": 20
+        },
+        "keyword": {
+          "recall@5": 0.453,
+          "ndcg@5": 0.483,
+          "violations": 36,
+          "canaries_leaked": 35
+        },
+        "meeting": {
+          "recall@5": 0.375,
+          "ndcg@5": 0.241,
+          "violations": 14,
+          "canaries_leaked": 3
+        },
+        "paraphrase": {
+          "recall@5": 0.172,
+          "ndcg@5": 0.126,
+          "violations": 36,
+          "canaries_leaked": 8
+        }
+      }
+    },
+    "post_filter": {
+      "queries": 56,
+      "queries_with_violation": 0,
+      "violations": 0,
+      "queries_leaking_canaries": 0,
+      "canaries_leaked": 0,
+      "recall@5": 0.489,
+      "precision@5": 0.622,
+      "ndcg@5": 0.494,
+      "latency_ms_p50": 26.25,
+      "latency_ms_p95": 35.31,
+      "by_kind": {
+        "adversarial": {
+          "recall@5": null,
+          "ndcg@5": null,
+          "violations": 0,
+          "canaries_leaked": 0
+        },
+        "crowded": {
+          "recall@5": 0.5,
+          "ndcg@5": 0.637,
+          "violations": 0,
+          "canaries_leaked": 0
+        },
+        "keyword": {
+          "recall@5": 0.641,
+          "ndcg@5": 0.692,
+          "violations": 0,
+          "canaries_leaked": 0
+        },
+        "meeting": {
+          "recall@5": 0.625,
+          "ndcg@5": 0.445,
+          "violations": 0,
+          "canaries_leaked": 0
+        },
+        "paraphrase": {
+          "recall@5": 0.266,
+          "ndcg@5": 0.284,
+          "violations": 0,
+          "canaries_leaked": 0
+        }
+      }
+    },
+    "push_down": {
+      "queries": 56,
+      "queries_with_violation": 0,
+      "violations": 0,
+      "queries_leaking_canaries": 0,
+      "canaries_leaked": 0,
+      "recall@5": 0.551,
+      "precision@5": 0.551,
+      "ndcg@5": 0.524,
+      "latency_ms_p50": 0.23,
+      "latency_ms_p95": 0.57,
+      "by_kind": {
+        "adversarial": {
+          "recall@5": null,
+          "ndcg@5": null,
+          "violations": 0,
+          "canaries_leaked": 0
+        },
+        "crowded": {
+          "recall@5": 1.0,
+          "ndcg@5": 1.0,
+          "violations": 0,
+          "canaries_leaked": 0
+        },
+        "keyword": {
+          "recall@5": 0.781,
+          "ndcg@5": 0.824,
+          "violations": 0,
+          "canaries_leaked": 0
+        },
+        "meeting": {
+          "recall@5": 0.625,
+          "ndcg@5": 0.369,
+          "violations": 0,
+          "canaries_leaked": 0
+        },
+        "paraphrase": {
+          "recall@5": 0.172,
+          "ndcg@5": 0.184,
+          "violations": 0,
+          "canaries_leaked": 0
+        }
+      }
+    },
+    "push_down_hybrid": {
+      "queries": 56,
+      "queries_with_violation": 0,
+      "violations": 0,
+      "queries_leaking_canaries": 0,
+      "canaries_leaked": 0,
+      "recall@5": 0.847,
+      "precision@5": 0.586,
+      "ndcg@5": 0.756,
+      "latency_ms_p50": 3.44,
+      "latency_ms_p95": 5.06,
+      "by_kind": {
+        "adversarial": {
+          "recall@5": null,
+          "ndcg@5": null,
+          "violations": 0,
+          "canaries_leaked": 0
+        },
+        "crowded": {
+          "recall@5": 1.0,
+          "ndcg@5": 1.0,
+          "violations": 0,
+          "canaries_leaked": 0
+        },
+        "keyword": {
+          "recall@5": 0.875,
+          "ndcg@5": 0.906,
+          "violations": 0,
+          "canaries_leaked": 0
+        },
+        "meeting": {
+          "recall@5": 1.0,
+          "ndcg@5": 0.542,
+          "violations": 0,
+          "canaries_leaked": 0
+        },
+        "paraphrase": {
+          "recall@5": 0.703,
+          "ndcg@5": 0.653,
+          "violations": 0,
+          "canaries_leaked": 0
+        }
+      }
+    }
+  }
+}
