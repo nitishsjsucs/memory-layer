@@ -1,0 +1,121 @@
+# Memory Layer
+
+A local-first memory layer for AI agents. The capture service records what you see and hear on your Mac;
+`memoryd` keeps its own index of that memory and is the purpose-aware privacy gate that is the only way agents
+(Claude Code, Cursor, Claude Desktop) reach it, over MCP. The console is where you approve, pause and audit.
+Everything binds to 127.0.0.1. This repository is private.
+
+**Status: Phase 1 (own index and console v0).** Agents call `search_memory` with a declared purpose. The gate
+checks the agent's token, its standing grant or an approved consent, and the pause switch. It then searches
+`memory.sqlite` with the grant compiled into the SQL query, so out-of-scope moments never reach ranking. Finally it
+minimises and masks the result and writes a hash-chained receipt before answering. An agent that asks for a
+purpose it does not hold, but may request, gets `consent_pending`; you decide in the console, and it retries.
+
+## Quick start
+
+```bash
+uv sync
+uv run memoryd demo                       # the advisor demo: ingest, two agents, consent, pause, lens, receipts
+uv run memoryd demo --retrieval capture   # the same demo on the Phase 0 post-filter baseline
+uv run pytest -q                          # scope oracle, crowding, consent, pause, lens, ingest, receipts, Control API
+```
+
+Console development (see `console/README.md`):
+
+```bash
+uv run memoryd dev                                        # sample day + memoryd on :7341 with seeded requests
+cd console && MEMORYLAYER_HOME=~/.memorylayer-dev pnpm dev  # http://localhost:5173/#/ and /#/popover
+```
+
+## Run against the capture service
+
+```bash
+export MEMORYLAYER_CAPTURE_URL=http://127.0.0.1:3030
+export MEMORYLAYER_CAPTURE_KEY=<capture API key>   # the capture API must require a key
+uv run memoryd doctor                               # capture keyed, policy valid, index and receipts, no agent reaches capture directly
+uv run memoryd connect cursor --name Cursor         # prints the MCP config to paste; the token is shown once
+uv run memoryd serve                                # MCP at /mcp, console API at /v1, ingest every 10 s
+```
+
+Without capture running, serve the sample day on the real contract: `uv run memoryd fixture-capture --port 3030 --key <key>`.
+
+| Command | What it does |
+| --- | --- |
+| `memoryd ingest` | one ingest pass now |
+| `memoryd search "webhook"` | search your own memory (you are the owner; unscoped) |
+| `memoryd lens cursor coding_help "webhook"` | what an agent would get, as a dry run with no receipt |
+| `memoryd consent list` / `approve <id> --for 1h` / `deny <id>` / `revoke <id>` | answer agents' requests (`once`, `1h`, `today`, `7d`) |
+| `memoryd pause [--minutes 15]` / `memoryd resume` | deny every agent request and stop ingest |
+| `memoryd receipts [--tail N] [--verify] [--export f.jsonl]` | read, verify or export the receipt chain |
+| `memoryd stats --seconds 30` | CPU and memory of memoryd and the capture service |
+| `memoryd revoke <agent>` | revoke an agent's token |
+
+Settings, all optional:
+- `MEMORYLAYER_HOME`: data folder, default `~/.memorylayer`.
+- `MEMORYLAYER_PORT`: default 7341.
+- `MEMORYLAYER_RETRIEVAL`: `index`, or `capture` for the Phase 0 baseline.
+- `MEMORYLAYER_INGEST_INTERVAL`: default 10 s.
+- `MEMORYLAYER_BACKFILL_HOURS`: default 168.
+- `MEMORYLAYER_NOTIFY`: macOS notification on a consent request, default 1.
+- `MEMORYLAYER_POLICY`: path to the policy file.
+
+## How a request flows
+
+1. **Authenticate.** Each agent sends its own bearer token. Only SHA-256 hashes are stored (`clients.json`).
+2. **Decide.** Unknown agent → deny. Paused → deny. Unknown purpose → deny. Standing grant in `policy.yaml` → allow.
+   Approved, unexpired consent → allow with the scope you approved. Denied in the last hour → deny. Requestable
+   purpose → `consent_pending` with a retry hint. Otherwise → deny.
+3. **Scope, in the query.** `memoryd/scope.py` compiles the grant (sources, apps, sites, window-title rules,
+   look-back) and the global exclusions into the SQL WHERE clause of the FTS5 search. A Python oracle with the
+   same rules checks it on random grants in the tests.
+4. **Minimise.** The grant caps snippets (`max_items`) and characters (`max_chars`). Each snippet is one chunk of
+   at most 600 characters. Only the grant's `fields` leave the gate. Release-time masking follows the grant's
+   `redact` list.
+5. **Receipt.** One hash-chained row per call in `ledger.sqlite`, written before the answer leaves. It stores
+   references, counts, the grant used and a hash of the query, never the query or the released text.
+6. **Answer.** Snippets, `consent_pending`, or a reasoned denial. When matches were withheld, the agent gets one
+   fixed line, never how many or where.
+
+Ingest (`memoryd/ingest.py`) pulls from the capture service's search API with one time cursor per content type:
+ocr, accessibility, audio and input. Apps, windows and sites in `ingest.exclude` are dropped and never stored.
+They are purged if a new rule matches what is already stored. Keys and card numbers (`ingest.redact`) are
+masked before storage.
+
+MCP tools: `search_memory(query, purpose, time_range?, limit?)` and `my_access()`. The console's Control API is
+specified in [docs/control-api.md](docs/control-api.md); it uses a per-start token in `run/console.token`.
+
+## Layout
+
+```
+memoryd/
+  capture.py      capture service search client (the pinned contract)
+  ingest.py       time cursors, exclusion re-check, redaction before storage
+  index.py        memory.sqlite: moments, chunks, FTS5; scoped and owner search; lens overlay
+  scope.py        grant → SQL WHERE (and the Python oracle)
+  retrieval.py    IndexRetriever (Phase 1) and CapturePostFilter (Phase 0 baseline)
+  gate.py         decisions, minimisation, receipts, my_access, lens
+  consent.py      consent queue: pending → approved/denied, expiry, once, revoke
+  receipts.py     hash-chained receipts table
+  ledger.py       ledger.sqlite (receipts, consent, pause)
+  control.py      Control API v1 for the console
+  server.py       MCP + Control API app (loopback, CORS for the console only)
+  runtime.py      wiring, background ingest, notifications
+  sampler.py      CPU and memory sampler
+  cli.py, demo.py, doctor.py, policy.py, redact.py, clients.py, connect.py, config.py, db.py
+policy/           policy.yaml (ingest rules, purposes with consent scopes, standing grants)
+console/          console v0: React + shadcn, Tauri 2 menu-bar shell
+docs/             control-api.md
+fixtures/         sample capture day for development, tests and the demo
+tests/            pytest suite
+```
+
+Still to come: `capture/` (the Rust capture service, with Yashwanth). After 295A: embeddings with sqlite-vec
+and RRF behind a flag, retention and delete-range, packaging, and Windows. The evaluation in Phase 3 compares
+push-down against the post-filter baseline kept here (`--retrieval capture`).
+
+## Phase 1 owners
+
+- Yashwanth: ingestor (time cursors, exclusion re-check), CPU and memory sampler, capture service set-up.
+- Nitish: `memory.sqlite` (moments, chunks, FTS5), the scope compiler, keyword search for agents and console, the lens.
+- Shilpa: consent queue (`consent_pending` + retry), receipts table with chain verify, Control API.
+- All: console v0 (menu-bar popover with pause, consent card, receipts list, search with the lens).

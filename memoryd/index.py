@@ -1,0 +1,327 @@
+"""memory.sqlite: our own index of captured moments (moments, chunks, FTS5), with scope compiled into every query.
+
+Moments carry Pensieve-style metadata columns (source, ts, app, window, url, domain, speaker) so the
+scope compiler can express a grant as plain SQL predicates. Text is split into chunks of at most
+CHUNK_CHARS characters; the chunk is the unit agents receive, which bounds every snippet.
+Text is stored after ingest-time redaction, and excluded moments are never stored.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from .capture import Moment
+from .db import Database, from_us, iso, to_us
+from .policy import Exclusions, domain_of
+from .scope import CompiledScope, exclusion_clause
+
+CHUNK_CHARS = 600
+BM25_WEIGHTS = (1.0, 0.35)  # text, then meta (app, window title, site)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS moments(
+  id          INTEGER PRIMARY KEY,
+  ref         TEXT NOT NULL UNIQUE,
+  ts          INTEGER NOT NULL,              -- microseconds since the epoch, UTC
+  source      TEXT NOT NULL CHECK (source IN ('screen','audio','input')),
+  app         TEXT,
+  app_lc      TEXT NOT NULL DEFAULT '',
+  window      TEXT,
+  window_lc   TEXT NOT NULL DEFAULT '',
+  url         TEXT,
+  domain      TEXT,
+  speaker     TEXT,
+  text_source TEXT,
+  text        TEXT NOT NULL,
+  ingested_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS moments_ts ON moments(ts);
+CREATE INDEX IF NOT EXISTS moments_source_ts ON moments(source, ts);
+CREATE INDEX IF NOT EXISTS moments_app_ts ON moments(app_lc, ts);
+
+CREATE TABLE IF NOT EXISTS chunks(
+  id        INTEGER PRIMARY KEY,
+  moment_id INTEGER NOT NULL REFERENCES moments(id) ON DELETE CASCADE,
+  seq       INTEGER NOT NULL,
+  text      TEXT NOT NULL,
+  meta      TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS chunks_moment ON chunks(moment_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+  text, meta, content='chunks', content_rowid='id', tokenize='porter unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
+  INSERT INTO chunks_fts(rowid, text, meta) VALUES (new.id, new.text, new.meta);
+END;
+CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
+  INSERT INTO chunks_fts(chunks_fts, rowid, text, meta) VALUES ('delete', old.id, old.text, old.meta);
+END;
+
+CREATE TABLE IF NOT EXISTS cursors(
+  content_type TEXT PRIMARY KEY,
+  last_ts      INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL,
+  last_added   INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+
+STOPWORDS = set(
+    "a an and are as at be but by can could did do does for from had has have how i if in into is it its "
+    "me my of on or our so than that the their them then there these this those to was we were what when "
+    "where which who why will with you your about after before just any all again why's what's".split()
+)
+MAX_KEYWORDS = 6
+
+
+def keywords(query: str) -> list[str]:
+    words = [w for w in re.findall(r"[A-Za-z0-9_.:/-]{2,}", query.lower()) if w not in STOPWORDS]
+    seen: list[str] = []
+    for w in words:
+        if w not in seen:
+            seen.append(w)
+    return seen[:MAX_KEYWORDS]
+
+
+def fts_query(query: str) -> str | None:
+    """OR of quoted keywords. Quoting stops FTS5 syntax in user or agent input from being interpreted."""
+    kws = keywords(query)
+    if not kws:
+        kws = [w for w in re.findall(r"\w{2,}", query.lower())][:MAX_KEYWORDS]
+    if not kws:
+        return None
+    return " OR ".join('"' + k.replace('"', '""') + '"' for k in kws)
+
+
+def chunk_text(text: str, size: int = CHUNK_CHARS) -> list[str]:
+    text = text.strip()
+    if len(text) <= size:
+        return [text] if text else []
+    chunks, cur = [], ""
+    for word in re.split(r"(\s+)", text):
+        if len(cur) + len(word) > size and cur.strip():
+            chunks.append(cur.strip())
+            cur = ""
+        while len(word) > size:  # a single very long token
+            chunks.append(word[:size])
+            word = word[size:]
+        cur += word
+    if cur.strip():
+        chunks.append(cur.strip())
+    return chunks
+
+
+@dataclass(frozen=True)
+class Stored:
+    """A moment as stored in the index."""
+
+    id: int
+    moment: Moment
+    domain: str | None
+
+
+@dataclass(frozen=True)
+class Hit:
+    """One ranked chunk inside the scope."""
+
+    stored: Stored
+    chunk_id: int
+    text: str
+    score: float
+
+
+def _row_to_stored(r) -> Stored:
+    return Stored(
+        id=r["id"],
+        domain=r["domain"],
+        moment=Moment(
+            ref=r["ref"], ts=from_us(r["ts"]), source=r["source"], text=r["text"], app=r["app"],
+            window=r["window"], url=r["url"], speaker=r["speaker"], text_source=r["text_source"],
+        ),
+    )
+
+
+_MOMENT_COLS = "m.id, m.ref, m.ts, m.source, m.app, m.window, m.url, m.domain, m.speaker, m.text_source, m.text"
+
+
+class MemoryIndex:
+    def __init__(self, path):
+        self.db = Database(path, SCHEMA)
+
+    # ------------------------------------------------------------------ writes
+    def add(self, moments: list[Moment], now: datetime | None = None) -> tuple[int, int]:
+        """Insert moments (already redacted and exclusion-checked). Returns (added, duplicates)."""
+        now_us = to_us(now or datetime.now(timezone.utc))
+        added = dup = 0
+        with self.db.tx() as c:
+            for m in moments:
+                if not m.text.strip():
+                    continue
+                cur = c.execute(
+                    "INSERT OR IGNORE INTO moments(ref, ts, source, app, app_lc, window, window_lc, url, domain, speaker, text_source, text, ingested_at)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (m.ref, to_us(m.ts), m.source, m.app, (m.app or "").lower(), m.window, (m.window or "").lower(),
+                     m.url, domain_of(m.url), m.speaker, m.text_source, m.text, now_us),
+                )
+                if cur.rowcount == 0:
+                    dup += 1
+                    continue
+                mid = cur.lastrowid
+                meta = " ".join(v for v in (m.app, m.window, domain_of(m.url), m.speaker) if v)
+                for i, piece in enumerate(chunk_text(m.text)):
+                    c.execute("INSERT INTO chunks(moment_id, seq, text, meta) VALUES (?,?,?,?)", (mid, i, piece, meta))
+                added += 1
+        return added, dup
+
+    def purge_excluded(self, ex: Exclusions) -> int:
+        """Delete stored moments that match the exclusions (run when the exclusion rules change)."""
+        clause = exclusion_clause(ex)
+        if clause is None:
+            return 0
+        with self.db.tx() as c:
+            ids = [r[0] for r in c.execute(f"SELECT m.id FROM moments m WHERE NOT ({clause.sql})", clause.params)]
+            for i in range(0, len(ids), 500):
+                part = ids[i: i + 500]
+                c.execute(f"DELETE FROM chunks WHERE moment_id IN ({','.join('?' * len(part))})", part)
+                c.execute(f"DELETE FROM moments WHERE id IN ({','.join('?' * len(part))})", part)
+        return len(ids)
+
+    def sync_exclusions(self, ex: Exclusions) -> int:
+        """Purge once per change of the exclusion rules. Returns how many stored moments were removed."""
+        digest = ex.sha256()
+        if self.get_meta("exclusions_sha256") == digest:
+            return 0
+        n = self.purge_excluded(ex)
+        self.set_meta("exclusions_sha256", digest)
+        return n
+
+    def get_meta(self, key: str) -> str | None:
+        r = self.db.conn().execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return r[0] if r else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        self.db.conn().execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
+
+    def cursor(self, content_type: str) -> datetime | None:
+        r = self.db.conn().execute("SELECT last_ts FROM cursors WHERE content_type = ?", (content_type,)).fetchone()
+        return from_us(r[0]) if r else None
+
+    def set_cursor(self, content_type: str, last: datetime, now: datetime, added: int) -> None:
+        self.db.conn().execute(
+            "INSERT INTO cursors(content_type, last_ts, updated_at, last_added) VALUES (?,?,?,?) "
+            "ON CONFLICT(content_type) DO UPDATE SET last_ts = excluded.last_ts, updated_at = excluded.updated_at, last_added = excluded.last_added",
+            (content_type, to_us(last), to_us(now), added),
+        )
+
+    # ------------------------------------------------------------------ scoped reads (agents, lens)
+    def scoped_search(self, scope: CompiledScope, fts: str | None, limit: int) -> list[Hit]:
+        """Best chunks inside the scope. The scope is part of the WHERE clause, so it applies before ranking and LIMIT."""
+        c = self.db.conn()
+        if fts:
+            sql = (
+                f"SELECT c.id AS chunk_id, c.text AS chunk_text, bm25(chunks_fts, {BM25_WEIGHTS[0]}, {BM25_WEIGHTS[1]}) AS score, {_MOMENT_COLS} "
+                "FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid JOIN moments m ON m.id = c.moment_id "
+                f"WHERE chunks_fts MATCH ? AND {scope.where} ORDER BY score, m.ts DESC LIMIT ?"
+            )
+            rows = c.execute(sql, [fts, *scope.params, limit]).fetchall()
+        else:  # no usable keywords: most recent moments in scope
+            sql = (
+                f"SELECT c.id AS chunk_id, c.text AS chunk_text, 0.0 AS score, {_MOMENT_COLS} "
+                "FROM moments m JOIN chunks c ON c.moment_id = m.id AND c.seq = 0 "
+                f"WHERE {scope.where} ORDER BY m.ts DESC LIMIT ?"
+            )
+            rows = c.execute(sql, [*scope.params, limit]).fetchall()
+        return [Hit(_row_to_stored(r), r["chunk_id"], r["chunk_text"], r["score"]) for r in rows]
+
+    def withheld(self, scope: CompiledScope, fts: str) -> Counter:
+        """For the owner's receipt only: how many *matching* moments were outside the scope, by first failed rule.
+
+        This is an audit count. Agents never see it; they get one fixed note when it is non-zero.
+        """
+        case_sql, case_params = scope.reason_case()
+        sql = (
+            "SELECT reason, count(*) FROM ("
+            f"  SELECT DISTINCT m.id, {case_sql} AS reason "
+            "  FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid JOIN moments m ON m.id = c.moment_id "
+            "  WHERE chunks_fts MATCH ?"
+            ") WHERE reason IS NOT NULL GROUP BY reason"
+        )
+        return Counter({r[0]: r[1] for r in self.db.conn().execute(sql, [*case_params, fts])})
+
+    def scope_ids(self, scope: CompiledScope) -> set[int]:
+        return {r[0] for r in self.db.conn().execute(f"SELECT m.id FROM moments m WHERE {scope.where}", scope.params)}
+
+    def classify(self, scope: CompiledScope, start: datetime, end: datetime, limit: int = 5000) -> list[dict]:
+        """Every stored moment in [start, end] with visible/hidden and the first failed rule (the lens overlay)."""
+        case_sql, case_params = scope.reason_case()
+        rows = self.db.conn().execute(
+            f"SELECT m.id, {case_sql} AS reason FROM moments m WHERE m.ts BETWEEN ? AND ? ORDER BY m.ts LIMIT ?",
+            [*case_params, to_us(start), to_us(end), limit],
+        )
+        return [{"id": r[0], "visible": r[1] is None, "reason": r[1]} for r in rows]
+
+    # ------------------------------------------------------------------ owner reads (console)
+    def owner_search(self, q: str | None, *, source: str | None = None, app: str | None = None,
+                     start: datetime | None = None, end: datetime | None = None, limit: int = 50, offset: int = 0) -> tuple[int, list[Stored]]:
+        where, params = [], []
+        if source:
+            where.append("m.source = ?")
+            params.append(source)
+        if app:
+            where.append("m.app_lc = ?")
+            params.append(app.lower())
+        if start:
+            where.append("m.ts >= ?")
+            params.append(to_us(start))
+        if end:
+            where.append("m.ts <= ?")
+            params.append(to_us(end))
+        c = self.db.conn()
+        fts = fts_query(q) if q else None
+        cond = (" AND " + " AND ".join(where)) if where else ""
+        if fts:
+            # bm25() cannot sit inside an aggregate, so rank chunks in a materialised CTE first, then keep each moment's best chunk.
+            base = (
+                "WITH hits AS MATERIALIZED (SELECT c.moment_id AS mid, "
+                f"bm25(chunks_fts, {BM25_WEIGHTS[0]}, {BM25_WEIGHTS[1]}) AS score "
+                "FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid WHERE chunks_fts MATCH ?), "
+                "best AS (SELECT mid, min(score) AS score FROM hits GROUP BY mid) "
+                "SELECT {cols} FROM moments m JOIN best h ON h.mid = m.id "
+                f"WHERE 1{cond}"
+            )
+            total = c.execute(base.format(cols="count(*)"), [fts, *params]).fetchone()[0]
+            rows = c.execute(base.format(cols=_MOMENT_COLS) + " ORDER BY h.score, m.ts DESC LIMIT ? OFFSET ?", [fts, *params, limit, offset]).fetchall()
+        else:
+            base = f"FROM moments m WHERE 1{cond}"
+            total = c.execute(f"SELECT count(*) {base}", params).fetchone()[0]
+            rows = c.execute(f"SELECT {_MOMENT_COLS} {base} ORDER BY m.ts DESC LIMIT ? OFFSET ?", [*params, limit, offset]).fetchall()
+        return total, [_row_to_stored(r) for r in rows]
+
+    def stats(self) -> dict:
+        c = self.db.conn()
+        by_source = {r[0]: r[1] for r in c.execute("SELECT source, count(*) FROM moments GROUP BY source")}
+        first, last = c.execute("SELECT min(ts), max(ts) FROM moments").fetchone()
+        cursors = {r[0]: {"last": iso(from_us(r[1])), "updated": iso(from_us(r[2])), "last_added": r[3]}
+                   for r in c.execute("SELECT content_type, last_ts, updated_at, last_added FROM cursors")}
+        last_ingest = max((v["updated"] for v in cursors.values()), default=None)
+        return {
+            "moments": sum(by_source.values()),
+            "by_source": by_source,
+            "first": iso(from_us(first)) if first is not None else None,
+            "last": iso(from_us(last)) if last is not None else None,
+            "last_ingest": last_ingest,
+            "cursors": cursors,
+            "excluded_total": int(self.get_meta("excluded_total") or 0),
+        }
+
+    def add_excluded(self, n: int) -> None:
+        if n:
+            self.set_meta("excluded_total", str(int(self.get_meta("excluded_total") or 0) + n))
+
+    def raw_dump(self) -> str:
+        """Everything stored, as SQL text (tests use it to prove what never reached the index)."""
+        return "\n".join(self.db.conn().iterdump())

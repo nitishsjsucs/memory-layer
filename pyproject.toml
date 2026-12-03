@@ -1,0 +1,30 @@
+[project]
+name = "memory-layer"
+version = "0.0.1"
+description = "Local-first memory layer for AI agents: a purpose-aware privacy gate in front of the capture service."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "mcp>=1.20",
+    "httpx>=0.27",
+    "pyyaml>=6.0",
+    "uvicorn>=0.30",
+    "starlette>=0.40",
+    "psutil>=5.9",
+]
+
+[project.scripts]
+memoryd = "memoryd.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["memoryd"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

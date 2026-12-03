@@ -1,0 +1,23 @@
+{
+  "description": "Sample day for development and the Phase 0 demo. Times are local wall-clock times; the fixture server places them on the most recent day on which they are all in the past. Contains deliberate PII, a secret and out-of-scope moments (Slack, Stripe dashboard, Messages, a bank page, Notion, Figma) so scope and masking have something to do. The 1Password moment is excluded at ingest and is never stored.",
+  "moments": [
+    {"type": "OCR", "time": "09:12:04", "app": "Slack", "window": "#orbit-eng — Orbit", "text_source": "accessibility", "text": "Marco: webhooks started failing in staging after last night's secret rotation"},
+    {"type": "OCR", "time": "09:31:40", "app": "Google Chrome", "window": "Webhooks — Stripe Dashboard", "url": "https://dashboard.stripe.com/webhooks", "text_source": "accessibility", "text": "Webhook endpoint · 38 failed deliveries · Last error: 400 Bad Request · signature verification failed"},
+    {"type": "OCR", "time": "09:47:22", "app": "Code", "window": "stripe.py — orbit-api", "text_source": "accessibility", "text": "event = stripe.Webhook.construct_event(payload, sig_header, endpoint_secret)  # webhook signature check"},
+    {"type": "OCR", "time": "09:48:12", "app": "Terminal", "window": "zsh — orbit-api", "text_source": "ocr", "text": "stripe.error.SignatureVerificationError: No signatures found matching the expected signature for payload (webhook deploy failed)"},
+    {"type": "Audio", "time": "10:04:10", "speaker": "Priya Shah", "text": "Let's not ship the refunds flow until the webhook fix is in staging."},
+    {"type": "Audio", "time": "10:11:31", "speaker": "You", "text": "I think staging still has the old signing secret for the webhook. I'll check the env."},
+    {"type": "Audio", "time": "10:19:05", "speaker": "Marco Ruiz", "text": "Can you send the refunds runbook to marco.ruiz@orbitpay.dev after the call? Or ring me on (415) 555-0134."},
+    {"type": "OCR", "time": "10:36:02", "app": "1Password", "window": "Private vault — 1Password", "text_source": "accessibility", "text": "Stripe staging webhook signing secret · login devops@orbitpay.dev · password Tr0ub4dor&3-staging"},
+    {"type": "OCR", "time": "10:42:50", "app": "Code", "window": ".env.staging — orbit-api", "text_source": "accessibility", "text": "STRIPE_WEBHOOK_SECRET=whsec_9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c  # rotated webhook signing secret"},
+    {"type": "OCR", "time": "11:05:18", "app": "Google Chrome", "window": "python - Stripe webhook signature check fails - Stack Overflow", "url": "https://stackoverflow.com/questions/58142034/stripe-webhook-signature", "text_source": "accessibility", "text": "Stripe webhook signature check fails when the raw body is parsed as JSON first — ask devops@orbitpay.dev for the staging logs"},
+    {"type": "OCR", "time": "11:20:33", "app": "Google Chrome", "window": "Use raw request body for webhook signature check #318", "url": "https://github.com/orbit/orbit-api/pull/318", "text_source": "accessibility", "text": "Use raw request body for webhook signature check #318 — fixes the deploy failure in staging"},
+    {"type": "OCR", "time": "11:26:02", "app": "Terminal", "window": "zsh — orbit-api", "text_source": "ocr", "text": "pytest tests/test_webhooks.py — 12 passed in 1.84s (webhook signature tests)"},
+    {"type": "OCR", "time": "12:40:15", "app": "Notion", "window": "Q1 roadmap draft", "text_source": "accessibility", "text": "Refunds v2: target Jan 15, depends on webhook reliability work"},
+    {"type": "OCR", "time": "13:41:09", "app": "Google Chrome", "window": "Statements — Bank of the West", "url": "https://secure.bankofthewest.example/statements", "text_source": "accessibility", "text": "Card 4242 4242 4242 4242 · statement balance $1,284.10 · deploy of autopay failed"},
+    {"type": "OCR", "time": "14:02:44", "app": "Messages", "window": "Mom", "text_source": "accessibility", "text": "Mom: call me when you're free, and did the deploy go ok?"},
+    {"type": "OCR", "time": "14:30:27", "app": "Figma", "window": "Checkout redesign", "text_source": "ocr", "text": "Refund confirmation · v3 · webhook state badge"},
+    {"type": "Input", "time": "14:58:01", "app": "Code", "window": "stripe.py — orbit-api", "event_type": "clipboard", "text": "payload = await request.body()  # raw bytes for the webhook signature check"},
+    {"type": "OCR", "time": "15:01:09", "app": "Terminal", "window": "zsh — orbit-api", "text_source": "ocr", "text": "curl -X POST localhost:8000/webhooks/stripe → 200 OK (signature verified)"}
+  ]
+}

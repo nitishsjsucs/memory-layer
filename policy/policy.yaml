@@ -1,0 +1,67 @@
+# Memory Layer policy, version 2. Anything not listed here is denied.
+#
+# ingest            what is masked before anything is stored, and what is never stored at all.
+# purposes          the purpose catalogue. A purpose with a consent_grant is *requestable*: an agent without a
+#                   standing grant gets consent_pending, and the user may approve that narrower scope for a while.
+# clients.*.grants  standing grants, keyed by agent id (as registered with `memoryd connect <id>`) and purpose.
+#
+# allow_apps applies to screen and input moments; audio moments have no app and are limited by sources and
+# look-back. allow_url_domains applies whenever a moment carries a URL (subdomains match). Window globs use
+# * and ? only and are case-insensitive.
+version: 2
+default: deny
+
+ingest:
+  redact: [API_KEY, CARD]
+  exclude:
+    apps: [1Password, Keychain Access, Bitwarden]
+    window_globs: ["*incognito*", "*private browsing*"]
+    url_domains: []
+
+purposes:
+  coding_help:
+    description: "Help with code, terminals and developer docs"
+    consent_grant:
+      sources: [screen]
+      allow_apps: [Code, Cursor, Terminal, iTerm2]
+      deny_window_globs: ["*.env*", "*secret*"]
+      max_lookback_hours: 24
+      fields: [time, app, text]
+      max_items: 3
+      max_chars: 800
+      redact: [EMAIL, PHONE, API_KEY, CARD]
+  meeting_recap:
+    description: "Summarise recent meetings"
+    consent_grant:
+      sources: [audio]
+      max_lookback_hours: 24
+      fields: [time, speaker, text]
+      max_items: 5
+      max_chars: 1500
+      redact: [EMAIL, PHONE, API_KEY, CARD]
+  writing_help:
+    description: "Help drafting documents and messages"
+
+clients:
+  cursor:
+    grants:
+      coding_help:
+        sources: [screen]
+        allow_apps: [Code, Cursor, Terminal, iTerm2, Google Chrome]
+        allow_url_domains: [github.com, stackoverflow.com, docs.python.org]
+        deny_window_globs: ["*gmail*", "*bank*", "*1password*", "*private*", "*incognito*"]
+        max_lookback_hours: 168
+        fields: [time, app, text]
+        max_items: 5
+        max_chars: 1200
+        redact: [EMAIL, PHONE, API_KEY, CARD]
+
+  claude_desktop:
+    grants:
+      meeting_recap:
+        sources: [audio]
+        max_lookback_hours: 24
+        fields: [time, speaker, text]
+        max_items: 8
+        max_chars: 2000
+        redact: [EMAIL, PHONE]

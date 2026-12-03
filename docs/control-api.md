@@ -1,0 +1,188 @@
+# Control API v1 (console ↔ memoryd)
+
+The console (Tauri menu-bar app, or the browser during development) talks to `memoryd` over HTTP on loopback.
+Agents never use this API; they use MCP at `/mcp`.
+
+- **Base URL:** `http://127.0.0.1:7341` (`MEMORYLAYER_PORT` changes the port).
+- **Auth:** `Authorization: Bearer <console token>`. The token is rewritten to `~/.memorylayer/run/console.token`
+  (mode 0600) every time `memoryd serve` starts. The Tauri shell reads that file; the Vite dev server proxies `/v1`
+  and adds the header itself, so the browser never sees the token.
+- **CORS:** allowed only for `http://localhost:*`, `http://127.0.0.1:*`, `tauri://localhost` and `http://tauri.localhost`.
+- **Times** are ISO 8601 UTC strings ending in `Z`. **Errors** are `{"error": "<message>"}` with a 4xx status.
+- `401` for a missing or wrong token. `404` for an unknown id. `400` for a bad body.
+
+## Status and pause
+
+`GET /v1/status`
+
+```json
+{
+  "paused": false, "paused_until": null,
+  "retrieval": "index",
+  "policy": {"version": 1, "sha256": "3f9a1c2b7d10"},
+  "index": {"moments": 16, "by_source": {"screen": 12, "audio": 3, "input": 1},
+            "first": "2026-12-02T17:12:04Z", "last": "2026-12-02T23:01:09Z",
+            "last_ingest": "2026-12-02T23:30:00Z", "excluded_total": 1},
+  "capture": {"ok": true, "url": "http://127.0.0.1:3030", "error": null},
+  "consent_pending": 1, "agents": 2, "receipts": 9,
+  "resources": {"memoryd": {"cpu_pct": 0.4, "cpu_pct_machine": 0.05, "rss_mb": 61.2},
+                "capture": {"cpu_pct": 7.9, "cpu_pct_machine": 0.99, "rss_mb": 410.0}}
+}
+```
+
+`resources.capture` is `null` when the capture process cannot be found.
+
+`POST /v1/pause` body `{"minutes": 15}` (or `{"minutes": null}` = until resumed) → `{"paused": true, "paused_until": "…Z" | null}`.
+While paused, every agent request is denied with reason `paused` (nothing is searched) and ingestion stops.
+
+`POST /v1/resume` → `{"paused": false, "paused_until": null}`
+
+`POST /v1/ingest` → runs one ingest pass now:
+`{"fetched": 17, "added": 16, "duplicates": 0, "excluded": 1, "masked": {"API_KEY": 1, "CARD": 1}, "purged": 0, "errors": [], "seconds": 0.05}`
+
+## Agents
+
+`GET /v1/agents` (revoked agents are listed too, with `"status": "revoked"`)
+
+```json
+{"agents": [
+  {"id": "cursor", "name": "Cursor", "status": "active", "created_at": "…Z",
+   "grants": ["coding_help"],
+   "temporary": [{"consent_id": "c_x1y2", "purpose": "coding_help", "expires_at": "…Z", "uses_left": null}],
+   "last_request": {"seq": 7, "ts": "…Z", "decision": "allow", "purpose": "coding_help"}}
+]}
+```
+
+`POST /v1/agents` body `{"id": "claude_code", "name": "Claude Code"}` (id: lowercase letters, digits and `_`, starting with a letter, 2–41 characters) → `{"id", "name", "token", "snippets": {"claude_code": "<shell command>", "cursor": {…json…}, "claude_desktop": {…json…}}}`.
+The token is returned once. Calling it again for an existing id rotates the token.
+
+`DELETE /v1/agents/{id}` → `{"revoked": true}`
+
+## Policy (read-only in v0)
+
+`GET /v1/policy`
+
+```json
+{"version": 1, "sha256": "3f9a1c2b7d10", "path": "/…/policy.yaml",
+ "purposes": [{"id": "coding_help", "description": "…", "requestable": true, "consent_scope": ["Screen text only", "…"]}],
+ "grants": {"cursor": [{"purpose": "coding_help", "sources": ["screen"], "apps": ["Code", "…"], "sites": ["github.com"],
+                        "lookback_hours": 168, "fields": ["time", "app", "text"], "max_items": 5, "max_chars": 1200,
+                        "masked": ["EMAIL", "PHONE", "API_KEY", "CARD"], "scope": ["Screen text only", "…"]}]},
+ "ingest": {"redact": ["API_KEY", "CARD"], "exclude": {"apps": ["1Password"], "window_globs": ["*incognito*"], "url_domains": []}}}
+```
+
+`scope` is a list of plain-English lines describing the grant. Show these lines to people instead of the raw fields.
+
+## Receipts
+
+`GET /v1/receipts?limit=100&agent=cursor&decision=allow` → `{"receipts": [ … newest first … ]}`
+
+A receipt:
+
+```json
+{"seq": 3, "ts": "2026-12-02T23:31:05Z", "tool": "search_memory", "client_id": "cursor", "purpose": "coding_help",
+ "decision": "allow", "reason": "granted", "grant": "policy", "retrieval": "index",
+ "scope": {"from": "…Z", "to": "…Z"},
+ "released": [{"ref": "frame:3", "ts": "…Z", "chars": 112}],
+ "masked": {"EMAIL": 1}, "withheld": {"count": 4, "by_reason": {"app_not_allowed": 3, "site_not_allowed": 1}},
+ "budget": {"items": "5/5", "chars": "640/1200"}, "latency_ms": 3.1,
+ "query_sha256": "…", "policy_version": 1, "policy_sha256": "3f9a1c2b7d10",
+ "prev_hash": "…", "record_hash": "…"}
+```
+
+- `decision` is `allow`, `deny`, `pending` (consent requested) or `error`.
+- `grant` is `policy` (a standing grant) or `consent:<id>` (a temporary grant the user approved).
+- `reason` on an `allow` is `granted` (standing grant) or `consented` (approved consent).
+- `pending` receipts carry `consent_id`.
+- Only `allow` receipts carry `grant`, `retrieval`, `scope`, `masked`, `withheld` and `budget`. On `deny`, `pending`, `error` and `my_access` receipts these fields are absent: treat them as empty.
+- `released[].ref` is the same `ref` that `/v1/search` returns for that moment (e.g. `frame:12`, `ax:3`, `audio:7`).
+- `my_access` calls leave receipts too: `tool` is `my_access` and `released` is empty.
+- Receipts never contain the query text or the released text.
+
+`GET /v1/receipts/verify` → `{"ok": true, "count": 9, "first_bad_seq": null, "detail": "", "head": "<record_hash of the last receipt>"}`
+
+## Consent
+
+An agent that asks for a purpose it has no standing grant for gets `consent_pending` instead of a flat denial, but only if
+the purpose is *requestable* (it has a `consent_grant` template in policy.yaml). The user approves or denies in the console;
+the agent retries.
+
+`GET /v1/consent?status=pending` (or `status=all`, default `pending`) →
+
+```json
+{"consent": [
+  {"id": "c_x1y2", "client_id": "claude_desktop", "agent_name": "Claude Desktop",
+   "purpose": "coding_help", "purpose_description": "Help with code, terminals and developer docs",
+   "status": "pending", "requested_at": "…Z", "request_expires_at": "…Z", "requests": 2,
+   "decided_at": null, "duration": null, "expires_at": null, "uses_left": null,
+   "scope": ["Screen text only", "Apps: Code, Cursor, Terminal, iTerm2", "Last 24 hours", "Up to 3 snippets, 800 characters", "Masks emails, phone numbers, keys and card numbers"]}
+]}
+```
+
+`status` is one of `pending`, `approved`, `denied`, `expired`, `revoked` or `used`.
+
+`POST /v1/consent/{id}/approve` body `{"duration": "once" | "1h" | "today" | "7d"}` → the updated consent.
+- `once` allows one search, and expires after an hour if unused.
+- `today` lasts until local midnight.
+
+`POST /v1/consent/{id}/deny` → the updated consent. The agent is told `consent_denied` for the next hour.
+
+`POST /v1/consent/{id}/revoke` → ends an approved consent early.
+
+`GET /v1/consent/{id}/preview?q=webhook%20deploy` → a lens result (below) for the scope the user is being asked to approve.
+
+## Search (the owner's own memory)
+
+`GET /v1/search?q=webhook&source=screen&app=Code&from=…Z&to=…Z&limit=50&offset=0` (`limit` up to 2000)
+
+```json
+{"total": 7, "results": [
+  {"id": 3, "ref": "ax:3", "ts": "…Z", "source": "screen", "app": "Code", "window": "stripe.py — orbit-api",
+   "url": null, "domain": null, "speaker": null, "text_source": "accessibility", "text": "event = stripe.Webhook…"}
+]}
+```
+
+- With `q`, any of its words can match (stop words are dropped, at most six words) and results are ranked by relevance.
+- Without `q`, results are moments in the time range, newest first. Use this for the timeline.
+- The text is shown as stored: secrets and card numbers are already masked at ingest, and excluded apps are never stored.
+
+## Lens: see as an agent (dry run, no receipt)
+
+`POST /v1/lens` body
+`{"agent": "cursor", "purpose": "coding_help", "q": "webhook deploy", "time_range": null, "from": "…Z", "to": "…Z"}`
+
+- `q` is optional.
+- `from` and `to` are the timeline's view window. They are optional and default to the scope's own window.
+- `time_range` is what the agent would pass: `last_hour`, `today`, `last_24h` or `last_7d`.
+
+```json
+{"decision": "allow", "reason": "granted", "grant_source": "policy",
+ "scope": {"lines": ["Screen text only", "Apps: Code, Cursor, Google Chrome, iTerm2, Terminal", "Sites: github.com, …",
+                     "Hides windows matching *gmail*, *bank*, …", "Last 7 days", "Up to 5 snippets, 1200 characters",
+                     "Releases time, app, text", "Masks emails, phone numbers, keys and card numbers"],
+           "from": "…Z", "to": "…Z", "fields": ["time", "app", "text"], "max_items": 5, "max_chars": 1200,
+           "masked": ["EMAIL", "PHONE", "API_KEY", "CARD"]},
+ "items": [{"time": "…Z", "app": "Terminal", "text": "stripe.error.SignatureVerificationError: …"}],
+ "note": "More moments matched, but they are outside your access for this purpose.",
+ "counts": {"visible": 9, "hidden": 7, "hidden_by_reason": {"app_not_allowed": 5, "source_not_allowed": 2}},
+ "moments": [{"id": 1, "visible": false, "reason": "app_not_allowed"}, {"id": 3, "visible": true, "reason": null}]}
+```
+
+- `items` and `note` are exactly what the agent would receive for `q`. Both are empty or `null` without `q`.
+- `moments` covers every stored moment in the view window. Each is marked visible or hidden, with the reason, for the timeline overlay.
+- `decision` is `allow`, `would_ask` or `deny`. With `would_ask` (reason `consent_required`, `grant_source` `consent_template`), the agent has no grant but could request one; the preview then uses the scope it would be asked for.
+- `deny` returns `{"decision": "deny", "reason": "...", "message": "..."}` only.
+
+- An unknown or revoked agent returns `200` with `{"decision": "deny", "reason": "unknown_client"}`.
+- Other `deny` reasons: `purpose_unknown`, `purpose_not_granted`, `consent_denied`.
+- The lens ignores pause: it shows what the agent would get once you resume.
+- `grant_source` is `policy`, `consent:<id>` (an approved consent, or the request being previewed) or `consent_template`.
+- A preview without `q` returns no `items`. Use `counts` and `moments` to show what is visible.
+
+Hidden reasons (`excluded` only shows for a moment stored before a new exclusion rule, until the next ingest pass purges it):
+- `excluded`
+- `source_not_allowed`
+- `outside_time_window`
+- `app_not_allowed`
+- `site_not_allowed`
+- `window_denied`

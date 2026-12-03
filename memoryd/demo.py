@@ -1,0 +1,287 @@
+"""`memoryd demo` (the advisor demo, end to end) and `memoryd dev` (a seeded backend for console work).
+
+Both start the sample capture API and memoryd as separate processes on loopback and talk to memoryd the way
+the real clients do: agents over MCP (Streamable HTTP), the user's decisions over the Control API.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import secrets
+import shutil
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+from datetime import datetime
+from pathlib import Path
+
+import httpx
+
+from .clients import ClientRegistry
+from .ledger import Ledger
+
+BOLD, DIM, OK, NO, WARN, RESET = "\033[1m", "\033[2m", "\033[32m", "\033[31m", "\033[33m", "\033[0m"
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _port_busy(port: int) -> bool:
+    with socket.socket() as s:
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def _wait(url: str, seconds: float = 20) -> None:
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        try:
+            if httpx.get(url, timeout=1).status_code == 200:
+                return
+        except httpx.HTTPError:
+            pass
+        time.sleep(0.15)
+    raise RuntimeError(f"{url} did not come up")
+
+
+async def _call(url: str, token: str, tool: str, args: dict) -> dict:
+    from mcp.client.client import Client
+    from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+
+    async with create_mcp_http_client(headers={"Authorization": f"Bearer {token}"}) as http:
+        async with Client(streamable_http_client(url, http_client=http)) as client:
+            res = await client.call_tool(tool, args)
+            data = getattr(res, "structured_content", None) or getattr(res, "structuredContent", None)
+            if data is None:
+                data = json.loads(res.content[0].text)
+            return data.get("result", data) if isinstance(data, dict) and set(data) == {"result"} else data
+
+
+def _local(ts: str | None) -> str:
+    return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone().strftime("%H:%M") if ts else ""
+
+
+def _show(title: str, who: str, purpose: str, query: str, out: dict) -> None:
+    print(f"\n{BOLD}{title}{RESET}")
+    print(f"  {DIM}agent{RESET} {who}   {DIM}purpose{RESET} {purpose}   {DIM}asks{RESET} \"{query}\"")
+    d = out.get("decision")
+    if d == "allow":
+        via = f" · via consent until {_local(out['access']['expires_at'])}" if out.get("access") else ""
+        print(f"  {OK}allowed{RESET} · {len(out['items'])} snippet(s){via} · receipt #{out['receipt_id']}")
+        for it in out["items"]:
+            meta = " · ".join(v for v in (_local(it.get("time")), it.get("app") or it.get("speaker")) if v)
+            for i, line in enumerate(textwrap.wrap(it["text"], 92)):
+                print(f"    {DIM}{meta if i == 0 else '':<22}{RESET} {line}")
+        if out.get("note"):
+            print(f"  {DIM}note:{RESET} {out['note']}")
+    elif d == "consent_pending":
+        print(f"  {WARN}consent pending{RESET} · request {out['consent_id']} · retry in {out['retry_after_s']} s · receipt #{out['receipt_id']}")
+        print(f"  {DIM}{out.get('message', '')}{RESET}")
+    else:
+        print(f"  {NO}{d}{RESET} · {out.get('reason')} · receipt #{out.get('receipt_id')}")
+        print(f"  {DIM}{out.get('message', '')}{RESET}")
+
+
+class _Stack:
+    """The sample capture API and memoryd, as subprocesses, plus helpers to drive them."""
+
+    def __init__(self, home: Path, ml_port: int, retrieval: str = "index", ingest_interval: str = "10", log=subprocess.DEVNULL):
+        self.home, self.ml_port = home, ml_port
+        self.cap_port = _free_port()
+        self.key = "cap_" + secrets.token_urlsafe(16)
+        self.env = {**os.environ, "MEMORYLAYER_HOME": str(home), "MEMORYLAYER_PORT": str(ml_port),
+                    "MEMORYLAYER_CAPTURE_URL": f"http://127.0.0.1:{self.cap_port}", "MEMORYLAYER_CAPTURE_KEY": self.key,
+                    "MEMORYLAYER_RETRIEVAL": retrieval, "MEMORYLAYER_INGEST_INTERVAL": ingest_interval,
+                    "MEMORYLAYER_NOTIFY": os.environ.get("MEMORYLAYER_NOTIFY", "0")}
+        self.env.pop("MEMORYLAYER_POLICY", None)
+        self.procs: list[subprocess.Popen] = []
+        self.log = log
+
+    def start(self) -> None:
+        self.procs = [
+            subprocess.Popen([sys.executable, "-m", "memoryd", "fixture-capture", "--port", str(self.cap_port), "--key", self.key],
+                             env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+            subprocess.Popen([sys.executable, "-m", "memoryd", "serve", "--log-level", "warning"], env=self.env, stdout=self.log, stderr=subprocess.PIPE),
+        ]
+        _wait(f"http://127.0.0.1:{self.cap_port}/health")
+        _wait(f"http://127.0.0.1:{self.ml_port}/health")
+        self.console = (self.home / "run" / "console.token").read_text().strip()
+        self.mcp_url = f"http://127.0.0.1:{self.ml_port}/mcp"
+
+    def control(self, method: str, path: str, body: dict | None = None) -> dict:
+        r = httpx.request(method, f"http://127.0.0.1:{self.ml_port}{path}", json=body,
+                          headers={"Authorization": f"Bearer {self.console}"}, timeout=10)
+        r.raise_for_status()
+        return r.json()
+
+    def call(self, token: str, tool: str, args: dict) -> dict:
+        return asyncio.run(_call(self.mcp_url, token, tool, args))
+
+    def stop(self) -> str:
+        for p in self.procs:
+            p.terminate()
+        for p in self.procs:
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+        if len(self.procs) > 1 and self.procs[1].returncode not in (0, -15, None) and self.procs[1].stderr:
+            return self.procs[1].stderr.read().decode(errors="replace").strip()
+        return ""
+
+
+def run_demo(keep: bool = False, retrieval: str = "index") -> int:
+    home = Path(tempfile.mkdtemp(prefix="memorylayer-demo-"))
+    reg = ClientRegistry(home / "clients.json")
+    tokens = {"cursor": reg.mint("cursor", "Cursor"), "claude_desktop": reg.mint("claude_desktop", "Claude Desktop")}
+    stack = _Stack(home, _free_port(), retrieval, ingest_interval="0")  # the demo runs ingest itself, step 0
+    try:
+        stack.start()
+        mode = "own index, scope compiled into SQL" if retrieval == "index" else "Phase 0 baseline: capture search + post-filter"
+        print(f"{BOLD}Memory Layer · Phase 1 demo{RESET}  {DIM}({mode}; sample capture day; data folder {home}){RESET}")
+
+        if retrieval == "index":
+            rep = stack.control("POST", "/v1/ingest")
+            masked = ", ".join(f"{k} {v}" for k, v in rep["masked"].items()) or "none"
+            print(f"\n{BOLD}0. Ingest{RESET} {DIM}(capture service → memory.sqlite, one time cursor per content type){RESET}")
+            print(f"  stored {rep['added']} moments · {rep['excluded']} never stored (excluded app: 1Password) · masked before storage: {masked}")
+
+        q = "why did the webhook deploy fail? signature error"
+        cd = "claude_desktop"
+        _show("1. Cursor asks for coding help", "Cursor", "coding_help", q, stack.call(tokens["cursor"], "search_memory", {"query": q, "purpose": "coding_help", "time_range": "last_7d"}))
+        a = {"query": "staging webhook secret env", "purpose": "coding_help", "limit": 2}
+        _show("1b. Cursor asks where the webhook secret is set (the secret was masked " + ("before storage)" if retrieval == "index" else "on release)"), "Cursor", "coding_help", a["query"], stack.call(tokens["cursor"], "search_memory", a))
+
+        out = stack.call(tokens[cd], "search_memory", {"query": q, "purpose": "coding_help", "time_range": "last_7d"})
+        _show("2. Claude Desktop asks the same thing (no standing grant, but coding_help is requestable)", "Claude Desktop", "coding_help", q, out)
+        cid = out.get("consent_id")
+        if cid:
+            card = stack.control("GET", "/v1/consent?status=pending")["consent"][0]
+            print(f"\n{BOLD}3. The user sees a consent card in the menu bar{RESET}")
+            print(f"  {card['agent_name']} asks for {card['purpose']} ({card['purpose_description']})")
+            for line in card["scope"]:
+                print(f"    · {line}")
+            stack.control("POST", f"/v1/consent/{cid}/approve", {"duration": "once"})
+            print(f"  {OK}approved once{RESET}")
+            _show("3b. Claude Desktop retries: it gets the narrower scope it was approved for", "Claude Desktop", "coding_help", q,
+                  stack.call(tokens[cd], "search_memory", {"query": q, "purpose": "coding_help", "time_range": "last_7d"}))
+            out = stack.call(tokens[cd], "search_memory", {"query": "webhook secret", "purpose": "coding_help"})
+            _show("3c. It asks again: the one-time approval is used up", "Claude Desktop", "coding_help", "webhook secret", out)
+            if out.get("consent_id"):
+                stack.control("POST", f"/v1/consent/{out['consent_id']}/deny")
+                print(f"  {NO}the user denies{RESET}")
+                _show("3d. It retries anyway", "Claude Desktop", "coding_help", "webhook secret",
+                      stack.call(tokens[cd], "search_memory", {"query": "webhook secret", "purpose": "coding_help"}))
+
+        a = {"query": "refunds runbook webhook staging secret", "purpose": "meeting_recap"}
+        _show("4. Claude Desktop asks for what it does have: a meeting recap", "Claude Desktop", "meeting_recap", a["query"], stack.call(tokens[cd], "search_memory", a))
+        _show("5. An unregistered agent tries", "unknown agent", "coding_help", q, stack.call("ml_not-a-real-token", "search_memory", {"query": q, "purpose": "coding_help"}))
+
+        stack.control("POST", "/v1/pause", {"minutes": 15})
+        _show("6. The user pauses Memory Layer from the menu bar; Cursor asks", "Cursor", "coding_help", q, stack.call(tokens["cursor"], "search_memory", {"query": q, "purpose": "coding_help"}))
+        stack.control("POST", "/v1/resume")
+
+        if retrieval == "index":
+            lens = stack.control("POST", "/v1/lens", {"agent": "cursor", "purpose": "coding_help"})
+            c = lens["counts"]
+            why = ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in sorted(c["hidden_by_reason"].items()))
+            print(f"\n{BOLD}7. Lens: the user looks at the day as Cursor (dry run, no receipt){RESET}")
+            print(f"  {c['visible']} moments visible, {c['hidden']} hidden ({why})")
+
+        access = stack.call(tokens[cd], "my_access", {})
+        print(f"\n{BOLD}8. Claude Desktop checks its access (my_access){RESET}")
+        for x in access.get("access", []):
+            print(f"  holds {x['purpose']} via {x['via']}: sources {x['sources']}, last {x['lookback_hours']} h, ≤{x['max_items']} snippets / {x['max_chars']} chars")
+        for x in access.get("can_request", []):
+            print(f"  can request {x['purpose']} ({x['description']})")
+
+        from .cli import format_receipt
+
+        ledger = Ledger(home / "ledger.sqlite")
+        print(f"\n{BOLD}9. Receipts{RESET} {DIM}(references and counts only; the query is stored as a hash){RESET}")
+        for r in ledger.receipts.read():
+            print("  " + format_receipt(r))
+        v = ledger.receipts.verify()
+        print(f"  {OK if v.ok else NO}chain {'verified' if v.ok else 'BROKEN'}{RESET}: {v.count} receipts, head {v.head[:16]}…")
+        ledger.db.close()
+
+        tampered = home / "tampered.sqlite"
+        src = sqlite3.connect(home / "ledger.sqlite")
+        dst = sqlite3.connect(tampered)
+        src.backup(dst)
+        src.close()
+        target = dst.execute("SELECT seq, body FROM receipts WHERE decision IN ('deny','pending') ORDER BY seq LIMIT 1").fetchone()
+        body = json.loads(target[1])
+        body["decision"] = "allow"
+        dst.execute("UPDATE receipts SET body = ?, decision = 'allow' WHERE seq = ?", (json.dumps(body, sort_keys=True, separators=(",", ":")), target[0]))
+        dst.commit()
+        dst.close()
+        tv = Ledger(tampered).receipts.verify()
+        print(f"\n{BOLD}10. Someone edits receipt #{target[0]} to hide a refusal{RESET}")
+        print(f"  {NO if not tv.ok else OK}verification {'fails' if not tv.ok else 'passes'}{RESET} at #{tv.first_bad_seq}: {tv.detail}")
+        return 0 if v.ok and not tv.ok else 1
+    finally:
+        err = stack.stop()
+        if err:
+            print(f"\n{DIM}memoryd stderr:{RESET}\n{err[-2000:]}")
+        if keep:
+            print(f"\n{DIM}Kept {home}{RESET}")
+        else:
+            shutil.rmtree(home, ignore_errors=True)
+
+
+def run_dev(home: str = "~/.memorylayer-dev", port: int = 7341) -> int:
+    """Seeded backend for console development. Never touches the real data folder."""
+    home_p = Path(home).expanduser()
+    if home_p == Path("~/.memorylayer").expanduser():
+        print("memoryd dev refuses to use your real data folder; pick another --home.", file=sys.stderr)
+        return 2
+    if _port_busy(port):
+        print(f"Port {port} is already in use (is memoryd already running?).", file=sys.stderr)
+        return 2
+    home_p.mkdir(parents=True, exist_ok=True)
+    reg = ClientRegistry(home_p / "clients.json")
+    tokens = {"cursor": reg.mint("cursor", "Cursor"), "claude_desktop": reg.mint("claude_desktop", "Claude Desktop")}
+    tok_file = home_p / "run" / "dev-agent-tokens.json"
+    tok_file.parent.mkdir(parents=True, exist_ok=True)
+    tok_file.write_text(json.dumps(tokens, indent=2))
+    tok_file.chmod(0o600)
+    stack = _Stack(home_p, port)
+    stop = {"now": False}
+    signal.signal(signal.SIGTERM, lambda *_: stop.update(now=True))
+    try:
+        stack.start()
+        stack.control("POST", "/v1/ingest")  # the background loop may have run already; this makes sure
+        moments = stack.control("GET", "/v1/status")["index"]["moments"]
+        q = "why did the webhook deploy fail? signature error"
+        stack.call(tokens["cursor"], "search_memory", {"query": q, "purpose": "coding_help", "time_range": "last_7d"})
+        stack.call(tokens["cursor"], "search_memory", {"query": "staging webhook secret env", "purpose": "coding_help", "limit": 2})
+        stack.call(tokens["claude_desktop"], "search_memory", {"query": "refunds runbook webhook", "purpose": "meeting_recap"})
+        stack.call(tokens["claude_desktop"], "search_memory", {"query": q, "purpose": "coding_help"})  # leaves a pending consent
+        stack.call("ml_not-a-real-token", "search_memory", {"query": q, "purpose": "coding_help"})
+        print(f"memoryd dev: http://127.0.0.1:{port} (MCP /mcp, console API /v1) · sample capture on :{stack.cap_port} · data {home_p}")
+        print(f"  {moments} moments indexed; seeded 5 agent requests and 1 pending consent request (ingest runs every 10 s)")
+        print(f"  agent tokens for manual MCP tests: {tok_file}")
+        print(f"  console: cd console && MEMORYLAYER_HOME={home_p} pnpm dev")
+        print("  Ctrl-C to stop.", flush=True)
+        while not stop["now"]:
+            time.sleep(0.5)
+            if any(p.poll() is not None for p in stack.procs):
+                print("A child process exited; stopping.", file=sys.stderr)
+                return 1
+    except KeyboardInterrupt:
+        pass
+    finally:
+        err = stack.stop()
+        if err:
+            print(err[-2000:], file=sys.stderr)
+    return 0

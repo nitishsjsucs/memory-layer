@@ -1,0 +1,18 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+# local runtime data never belongs in the repo
+.memorylayer/
+receipts.jsonl
+clients.json
+*.token
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+# console
+console/node_modules/
+console/dist/
+console/src-tauri/target/
+console/src-tauri/gen/

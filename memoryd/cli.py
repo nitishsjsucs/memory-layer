@@ -1,0 +1,305 @@
+"""memoryd command line.
+
+Daemon:   serve, dev, demo, fixture-capture
+Agents:   connect, revoke
+Memory:   ingest, search, lens
+User:     consent, pause, resume
+Audit:    receipts, doctor, stats
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+
+from .config import load_settings
+
+
+def _rt(settings=None, **kw):
+    from .runtime import build_runtime
+
+    return build_runtime(settings or load_settings(), notify=False, **kw)
+
+
+def cmd_serve(args) -> int:
+    import uvicorn
+
+    from .runtime import build_runtime
+    from .server import build_app, new_console_token
+
+    s = load_settings()
+    rt = build_runtime(s)
+    token = new_console_token()
+    s.console_token_path.parent.mkdir(parents=True, exist_ok=True)
+    s.console_token_path.write_text(token)
+    s.console_token_path.chmod(0o600)
+    rt.start_background()
+    print(f"memoryd on http://{s.host}:{s.port}  (MCP at /mcp, console API at /v1)  retrieval={s.retrieval}  "
+          f"policy={s.policy_path}  capture={s.capture_url}  data={s.home}", flush=True)
+    try:
+        uvicorn.run(build_app(rt, token, s.host), host=s.host, port=s.port, log_level=args.log_level)
+    finally:
+        rt.stop()
+    return 0
+
+
+def cmd_connect(args) -> int:
+    from .clients import ClientRegistry
+    from .connect import connect_text
+
+    s = load_settings()
+    token = ClientRegistry(s.clients_path).mint(args.client_id, args.name)
+    print(connect_text(args.client_id, token, s.host, s.port))
+    return 0
+
+
+def cmd_revoke(args) -> int:
+    from .clients import ClientRegistry
+
+    ok = ClientRegistry(load_settings().clients_path).revoke(args.client_id)
+    print(f"Revoked '{args.client_id}'. Its next request will be denied." if ok else f"No agent called '{args.client_id}'.")
+    return 0 if ok else 1
+
+
+def format_receipt(r: dict) -> str:
+    rel = len(r.get("released", []))
+    wh = (r.get("withheld") or {}).get("count", 0)
+    masked = ", ".join(f"{k} {v}" for k, v in (r.get("masked") or {}).items()) or "none"
+    if r.get("tool") == "my_access":
+        tail = "listed its access" if r.get("decision") == "allow" else r.get("reason", "")
+    elif r.get("decision") == "allow":
+        via = f" · via {r['grant']}" if str(r.get("grant", "")).startswith("consent:") else ""
+        tail = f"shared {rel} · masked {masked} · withheld {wh}{via}"
+    elif r.get("decision") == "pending":
+        tail = f"asked the user ({r.get('consent_id')})"
+    else:
+        tail = r.get("reason", "")
+    return (f"#{r['seq']:<4} {r.get('ts', '')[:19]}  {r.get('client_id', ''):<15} {r.get('tool', ''):<14} {r.get('purpose', '-'):<14} "
+            f"{r.get('decision', ''):<8} {tail}  ({r.get('latency_ms', 0)} ms)")
+
+
+def cmd_receipts(args) -> int:
+    from .ledger import Ledger
+    from pathlib import Path
+
+    store = Ledger(load_settings().ledger_path).receipts
+    if args.verify:
+        v = store.verify()
+        print(f"Receipt chain verified: {v.count} receipts. Head {v.head[:16]}…" if v.ok else f"Receipt chain BROKEN at #{v.first_bad_seq}: {v.detail}")
+        return 0 if v.ok else 1
+    if args.export:
+        n = store.export_jsonl(Path(args.export))
+        print(f"Wrote {n} receipts to {args.export}")
+        return 0
+    for r in store.read(args.tail):
+        print(format_receipt(r))
+    return 0
+
+
+def cmd_doctor(args) -> int:
+    from .doctor import run_doctor
+
+    return run_doctor(load_settings())
+
+
+def cmd_fixture_capture(args) -> int:
+    import uvicorn
+
+    from .fixture_capture import build_fixture_app
+
+    key = args.key or os.environ.get("MEMORYLAYER_CAPTURE_KEY")
+    if not key:
+        print("Set --key or MEMORYLAYER_CAPTURE_KEY (the fixture requires a bearer key, like the real API).", file=sys.stderr)
+        return 2
+    uvicorn.run(build_fixture_app(key), host="127.0.0.1", port=args.port, log_level="warning")
+    return 0
+
+
+def cmd_demo(args) -> int:
+    from .demo import run_demo
+
+    return run_demo(keep=args.keep, retrieval=args.retrieval)
+
+
+def cmd_dev(args) -> int:
+    from .demo import run_dev
+
+    return run_dev(home=args.home, port=args.port)
+
+
+def cmd_ingest(args) -> int:
+    rt = _rt()
+    rep = rt.ingest_now()
+    print(json.dumps(rep, indent=2))
+    return 1 if rep["errors"] else 0
+
+
+def cmd_search(args) -> int:
+    from .db import iso
+
+    rt = _rt()
+    total, rows = rt.index.owner_search(args.query, source=args.source, limit=args.limit)
+    print(f"{total} moment(s)")
+    for r in rows:
+        m = r.moment
+        who = m.app or m.speaker or ""
+        print(f"  #{r.id:<5} {iso(m.ts)}  {m.source:<6} {who[:18]:<18} {m.text[:110]}")
+    return 0
+
+
+def cmd_lens(args) -> int:
+    rt = _rt()
+    out = rt.gate.lens(args.agent, args.purpose, q=args.query, time_range=args.time_range)
+    out.pop("moments", None)
+    print(json.dumps(out, indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_consent(args) -> int:
+    from .consent import ConsentError
+    from .policy import scope_lines
+
+    rt = _rt()
+    q, now = rt.ledger.consent, rt.clock()
+    try:
+        if args.action == "list":
+            rows = q.list(args.status, now)
+            if not rows:
+                print(f"No {args.status} consent requests." if args.status != "all" else "No consent requests.")
+            for c in rows:
+                print(f"{c['id']}  {c['status']:<8} {c['client_id']:<15} {c['purpose']:<14} asked {c['requested_at']} ×{c['requests']}"
+                      + (f"  until {c['expires_at']}" if c["expires_at"] else ""))
+                for line in scope_lines(q.grant_of(c)):
+                    print(f"      {line}")
+            return 0
+        if not args.id:
+            print("Give a consent id (see `memoryd consent list`).", file=sys.stderr)
+            return 2
+        if args.action == "approve":
+            c = q.approve(args.id, args.duration, now)
+        elif args.action == "deny":
+            c = q.deny(args.id, now)
+        else:
+            c = q.revoke(args.id, now)
+    except KeyError:
+        print(f"No consent request {args.id}.", file=sys.stderr)
+        return 1
+    except ConsentError as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    print(f"{c['id']} is now {c['status']}" + (f" until {c['expires_at']}" if c["status"] == "approved" else ""))
+    return 0
+
+
+def cmd_pause(args) -> int:
+    rt = _rt()
+    st = rt.ledger.pause.pause(rt.clock(), args.minutes)
+    print("Paused until you resume." if st["paused_until"] is None else f"Paused until {st['paused_until']}.")
+    return 0
+
+
+def cmd_resume(args) -> int:
+    _rt().ledger.pause.resume()
+    print("Resumed.")
+    return 0
+
+
+def cmd_stats(args) -> int:
+    import threading
+    import time
+
+    from .sampler import Sampler, pid_listening_on
+
+    s = load_settings()
+    ml_pid = pid_listening_on(s.port)
+    smp = Sampler.for_settings(s.capture_url)
+    smp.targets["memoryd"] = lambda: ml_pid
+    smp.sample()
+    stop = threading.Event()
+    print(f"Sampling memoryd (pid {ml_pid or 'not running'}) and the capture service for {args.seconds} s…", flush=True)
+    end = time.time() + args.seconds
+    while time.time() < end and not stop.wait(args.interval):
+        smp.sample()
+    for name, summ in smp.summary().items():
+        if summ is None:
+            print(f"  {name:<8} not running")
+        else:
+            print(f"  {name:<8} CPU mean {summ['cpu_pct_mean']}% of a core (p95 {summ['cpu_pct_p95']}%, {summ['cpu_pct_machine_mean']}% of the machine)"
+                  f" · memory max {summ['rss_mb_max']} MB · {summ['samples']} samples")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="memoryd", description="Memory Layer daemon: the purpose-aware privacy gate.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sp = sub.add_parser("serve", help="run the gate (MCP + console API) on 127.0.0.1, with background ingest")
+    sp.add_argument("--log-level", default="info")
+    sp.set_defaults(fn=cmd_serve)
+    sp = sub.add_parser("dev", help="sample capture day + memoryd on 7341 with seeded agents, receipts and a pending consent (for the console)")
+    sp.add_argument("--home", default="~/.memorylayer-dev", help="data folder (default ~/.memorylayer-dev; never your real one)")
+    sp.add_argument("--port", type=int, default=7341)
+    sp.set_defaults(fn=cmd_dev)
+    sp = sub.add_parser("demo", help="run the advisor demo end to end against the sample capture day")
+    sp.add_argument("--keep", action="store_true", help="keep the demo's temporary data folder")
+    sp.add_argument("--retrieval", choices=["index", "capture"], default="index", help="index (Phase 1) or capture (Phase 0 post-filter baseline)")
+    sp.set_defaults(fn=cmd_demo)
+    sp = sub.add_parser("fixture-capture", help="serve the sample capture day on the capture API contract")
+    sp.add_argument("--port", type=int, default=3030)
+    sp.add_argument("--key")
+    sp.set_defaults(fn=cmd_fixture_capture)
+
+    sp = sub.add_parser("connect", help="register an agent and print its MCP config")
+    sp.add_argument("client_id", help="agent id used in policy.yaml, e.g. cursor or claude_desktop")
+    sp.add_argument("--name", help="display name")
+    sp.set_defaults(fn=cmd_connect)
+    sp = sub.add_parser("revoke", help="revoke an agent's token")
+    sp.add_argument("client_id")
+    sp.set_defaults(fn=cmd_revoke)
+
+    sp = sub.add_parser("ingest", help="pull new moments from the capture service into memory.sqlite once")
+    sp.set_defaults(fn=cmd_ingest)
+    sp = sub.add_parser("search", help="search your own memory (unscoped; you are the owner)")
+    sp.add_argument("query", nargs="?")
+    sp.add_argument("--source", choices=["screen", "audio", "input"])
+    sp.add_argument("--limit", type=int, default=20)
+    sp.set_defaults(fn=cmd_search)
+    sp = sub.add_parser("lens", help="see what an agent would get for a purpose (dry run, no receipt)")
+    sp.add_argument("agent")
+    sp.add_argument("purpose")
+    sp.add_argument("query", nargs="?")
+    sp.add_argument("--time-range", choices=["last_hour", "today", "last_24h", "last_7d"])
+    sp.set_defaults(fn=cmd_lens)
+
+    sp = sub.add_parser("consent", help="list, approve, deny or revoke agents' consent requests")
+    sp.add_argument("action", choices=["list", "approve", "deny", "revoke"])
+    sp.add_argument("id", nargs="?")
+    sp.add_argument("--for", dest="duration", choices=["once", "1h", "today", "7d"], default="1h")
+    sp.add_argument("--status", default="pending", choices=["pending", "approved", "denied", "expired", "revoked", "used", "all"])
+    sp.set_defaults(fn=cmd_consent)
+    sp = sub.add_parser("pause", help="deny all agent requests and stop ingest")
+    sp.add_argument("--minutes", type=int, help="resume automatically after this many minutes")
+    sp.set_defaults(fn=cmd_pause)
+    sp = sub.add_parser("resume", help="end a pause")
+    sp.set_defaults(fn=cmd_resume)
+
+    sp = sub.add_parser("receipts", help="show, verify or export the receipt chain")
+    sp.add_argument("--verify", action="store_true")
+    sp.add_argument("--export", metavar="FILE.jsonl")
+    sp.add_argument("--tail", type=int, default=20)
+    sp.set_defaults(fn=cmd_receipts)
+    sp = sub.add_parser("doctor", help="check capture, keys, policy, index, receipts and agent configs")
+    sp.set_defaults(fn=cmd_doctor)
+    sp = sub.add_parser("stats", help="sample CPU and memory of memoryd and the capture service")
+    sp.add_argument("--seconds", type=int, default=20)
+    sp.add_argument("--interval", type=float, default=1.0)
+    sp.set_defaults(fn=cmd_stats)
+
+    args = p.parse_args(argv)
+    return args.fn(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
