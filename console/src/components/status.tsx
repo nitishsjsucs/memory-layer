@@ -114,7 +114,8 @@ const FORGET_CHOICES: { minutes: number; label: string }[] = [
 export function ForgetControl({ size = "sm", align = "end" }: { size?: "sm" | "xs"; align?: "start" | "end" }) {
   const { status, error } = useAppData()
   const act = useAction()
-  const [choice, setChoice] = useState<(typeof FORGET_CHOICES)[number] | null>(null)
+  const [choice, setChoice] = useState<(typeof FORGET_CHOICES)[number]>(FORGET_CHOICES[0])
+  const [open, setOpen] = useState(false)
   const disabled = !status || !!error
   return (
     <>
@@ -132,18 +133,24 @@ export function ForgetControl({ size = "sm", align = "end" }: { size?: "sm" | "x
           </DropdownMenuLabel>
           <DropdownMenuSeparator />
           {FORGET_CHOICES.map((c) => (
-            <DropdownMenuItem key={c.minutes} onSelect={() => setChoice(c)}>
+            <DropdownMenuItem
+              key={c.minutes}
+              onSelect={() => {
+                setChoice(c)
+                setOpen(true)
+              }}
+            >
               Forget {c.label}
             </DropdownMenuItem>
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-      <AlertDialog open={!!choice} onOpenChange={(o) => !o && setChoice(null)}>
+      <AlertDialog open={open} onOpenChange={setOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Forget {choice?.label}?</AlertDialogTitle>
+            <AlertDialogTitle>Forget {choice.label}?</AlertDialogTitle>
             <AlertDialogDescription>
-              Every screenshot, transcript and indexed moment from {choice?.label} is deleted for good, and Memory Layer will
+              Every screenshot, transcript and indexed moment from {choice.label} is deleted for good, and Memory Layer will
               never re-import it. A receipt records the time range and the counts, but none of the content.
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -152,9 +159,8 @@ export function ForgetControl({ size = "sm", align = "end" }: { size?: "sm" | "x
             <AlertDialogAction
               onClick={() => {
                 const c = choice
-                setChoice(null)
-                if (c)
-                  void act(
+                setOpen(false)
+                void act(
                     () => api.forget(c.minutes),
                     (r) =>
                       `Forgot ${r.index.moments} moment${r.index.moments === 1 ? "" : "s"}` +

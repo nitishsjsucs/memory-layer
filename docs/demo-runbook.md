@@ -137,7 +137,8 @@ Built and working:
 Next:
 - Strip the capture service's agent and cloud code from the build. It already runs on real data, with banks, webmail
   and password managers never recorded, and Pause stops it.
-- Connect Cursor and Claude Desktop the same way (Claude Code is done).
+- Connect Cursor and Claude Desktop: `memoryd connect <agent> --install cursor|claude-desktop` (Claude Desktop goes
+  through `memoryd bridge`, a local stdio server; the bridge is tested end to end, the live app is not yet).
 - Embeddings with sqlite-vec.
 - Retention and delete-range.
 - Packaging.
@@ -146,5 +147,5 @@ Next:
 ## Don't claim
 
 - That real screen capture is feeding the demo. It is the sample day.
-- That Claude Desktop's connection was tested.
+- That the live Claude Desktop app was tested. The `memoryd bridge` it uses is tested end to end; the app itself isn't.
 - Windows support, embeddings or semantic search.

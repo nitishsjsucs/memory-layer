@@ -54,16 +54,9 @@ def _wait(url: str, seconds: float = 20) -> None:
 
 
 async def _call(url: str, token: str, tool: str, args: dict) -> dict:
-    from mcp.client.client import Client
-    from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+    from .bridge import call_tool
 
-    async with create_mcp_http_client(headers={"Authorization": f"Bearer {token}"}) as http:
-        async with Client(streamable_http_client(url, http_client=http)) as client:
-            res = await client.call_tool(tool, args)
-            data = getattr(res, "structured_content", None) or getattr(res, "structuredContent", None)
-            if data is None:
-                data = json.loads(res.content[0].text)
-            return data.get("result", data) if isinstance(data, dict) and set(data) == {"result"} else data
+    return await call_tool(url, token, tool, args)
 
 
 def _local(ts: str | None) -> str:

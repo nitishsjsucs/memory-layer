@@ -47,12 +47,27 @@ def cmd_serve(args) -> int:
 
 def cmd_connect(args) -> int:
     from .clients import ClientRegistry
-    from .connect import connect_text
+    from .connect import connect_text, install
 
     s = load_settings()
     token = ClientRegistry(s.clients_path).mint(args.client_id, args.name)
+    if args.install:
+        try:
+            print(install(args.install, token, s.host, s.port, claude_scope=args.scope))
+        except (RuntimeError, ValueError, OSError, json.JSONDecodeError) as e:
+            print(f"Could not write the {args.install} config: {e}. Paste it yourself:", file=sys.stderr)
+            print(connect_text(args.client_id, token, s.host, s.port))
+            return 1
+        print(f"Agent '{args.client_id}' is registered; its token is stored only as a hash in {s.clients_path}.")
+        return 0
     print(connect_text(args.client_id, token, s.host, s.port))
     return 0
+
+
+def cmd_bridge(args) -> int:
+    from .bridge import run_bridge
+
+    return run_bridge()
 
 
 def cmd_revoke(args) -> int:
@@ -345,7 +360,12 @@ def main(argv: list[str] | None = None) -> int:
     sp = sub.add_parser("connect", help="register an agent and print its MCP config")
     sp.add_argument("client_id", help="agent id used in policy.yaml, e.g. cursor or claude_desktop")
     sp.add_argument("--name", help="display name")
+    sp.add_argument("--install", choices=["claude-code", "cursor", "claude-desktop"],
+                    help="write the config into that agent's settings (backs up the file first)")
+    sp.add_argument("--scope", default="local", choices=["local", "user", "project"], help="Claude Code scope (default: this folder only)")
     sp.set_defaults(fn=cmd_connect)
+    sp = sub.add_parser("bridge", help="stdio MCP server that forwards to memoryd (for Claude Desktop); needs MEMORYLAYER_AGENT_TOKEN")
+    sp.set_defaults(fn=cmd_bridge)
     sp = sub.add_parser("revoke", help="revoke an agent's token")
     sp.add_argument("client_id")
     sp.set_defaults(fn=cmd_revoke)

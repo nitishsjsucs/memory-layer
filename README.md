@@ -34,6 +34,7 @@ export MEMORYLAYER_CAPTURE_URL=http://127.0.0.1:3030
 export MEMORYLAYER_CAPTURE_KEY=<capture API key>   # the capture API must require a key
 uv run memoryd doctor                               # capture keyed, policy valid, index and receipts, no agent reaches capture directly
 uv run memoryd connect cursor --name Cursor         # prints the MCP config to paste; the token is shown once
+uv run memoryd connect claude_desktop --install claude-desktop   # or write it for you (backs the file up first)
 uv run memoryd serve                                # MCP at /mcp, console API at /v1, ingest every 10 s
 ```
 
