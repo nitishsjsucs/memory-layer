@@ -5,6 +5,7 @@ Agents:   connect, revoke
 Memory:   ingest, search, lens
 User:     consent, pause, resume, forget
 Audit:    receipts, doctor, stats
+Install:  service (start at login), bridge (stdio MCP for Claude Desktop), capture-args
 """
 
 from __future__ import annotations
@@ -61,6 +62,36 @@ def cmd_connect(args) -> int:
         print(f"Agent '{args.client_id}' is registered; its token is stored only as a hash in {s.clients_path}.")
         return 0
     print(connect_text(args.client_id, token, s.host, s.port))
+    return 0
+
+
+def cmd_service(args) -> int:
+    import plistlib
+
+    from . import service
+
+    s = load_settings()
+    which = [args.only] if args.only else ["memoryd", "capture"]
+    if args.action == "install":
+        if args.dry_run:
+            for name in which:
+                print(f"# {service.LABELS[name]}.plist")
+                print(plistlib.dumps(service.plists(s.home)[name]).decode())
+            return 0
+        if "capture" in which and not (s.home.parent.exists() and (service.REPO_ROOT / "capture" / "bin" / "capture-service").exists()):
+            print("Build the capture service first: capture/build.sh", file=sys.stderr)
+            return 2
+        for line in service.install(s.home, which):
+            print(line)
+        if "capture" in which:
+            print("macOS will ask for Screen Recording, Microphone and Accessibility for capture-service the first time.")
+        return 0
+    if args.action == "uninstall":
+        for line in service.uninstall(which):
+            print(line)
+        return 0
+    for line in service.status(which):
+        print(line)
     return 0
 
 
@@ -364,6 +395,11 @@ def main(argv: list[str] | None = None) -> int:
                     help="write the config into that agent's settings (backs up the file first)")
     sp.add_argument("--scope", default="local", choices=["local", "user", "project"], help="Claude Code scope (default: this folder only)")
     sp.set_defaults(fn=cmd_connect)
+    sp = sub.add_parser("service", help="start memoryd and the capture service at login (macOS LaunchAgents)")
+    sp.add_argument("action", choices=["install", "uninstall", "status"])
+    sp.add_argument("--only", choices=["memoryd", "capture"])
+    sp.add_argument("--dry-run", action="store_true", help="print the LaunchAgent files instead of installing them")
+    sp.set_defaults(fn=cmd_service)
     sp = sub.add_parser("bridge", help="stdio MCP server that forwards to memoryd (for Claude Desktop); needs MEMORYLAYER_AGENT_TOKEN")
     sp.set_defaults(fn=cmd_bridge)
     sp = sub.add_parser("revoke", help="revoke an agent's token")

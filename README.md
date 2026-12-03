@@ -53,6 +53,7 @@ Without capture running, serve the sample day on the real contract: `uv run memo
 | `memoryd forget --last 15m` (or `--from … --to …`) | permanently delete a time range from the index and the capture service; it is never re-imported, and a receipt records the range and counts |
 | `memoryd pause [--minutes 15]` / `memoryd resume` | deny every agent request, stop ingest, and stop the capture service's recording |
 | `memoryd receipts [--tail N] [--verify] [--export f.jsonl]` | read, verify or export the receipt chain |
+| `memoryd service install` / `uninstall` / `status` | start `memoryd` and the capture service at login (macOS LaunchAgents, logs in `~/.memorylayer/logs`); `--dry-run` shows the files |
 | `memoryd stats --seconds 30` | CPU and memory of memoryd and the capture service |
 | `memoryd revoke <agent>` | revoke an agent's token |
 
