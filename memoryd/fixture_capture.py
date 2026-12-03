@@ -23,18 +23,20 @@ DEFAULT_FIXTURE = REPO_ROOT / "fixtures" / "capture_day.json"
 
 
 def _place(moments: list[dict], now: datetime) -> list[dict]:
-    """Put HH:MM:SS local times on the most recent local day where every moment is already in the past."""
+    """Put the HH:MM:SS local times on today.
+
+    If the sample day's last moment is still in the future, shift the whole day earlier (keeping the gaps) so it
+    ends 20 minutes ago. The sample day is then always "today" and inside every grant's look-back, whatever time it is
+    when you demo.
+    """
     local_now = now.astimezone()
-    latest = max(m["time"] for m in moments)
-    day = local_now.date()
-    if local_now.strftime("%H:%M:%S") <= latest:
-        day -= timedelta(days=1)
-    out = []
-    for i, m in enumerate(moments, start=1):
+    placed = []
+    for m in moments:
         hh, mm, ss = (int(x) for x in m["time"].split(":"))
-        ts = local_now.replace(year=day.year, month=day.month, day=day.day, hour=hh, minute=mm, second=ss, microsecond=0)
-        out.append({**m, "id": i, "ts": ts.astimezone(timezone.utc)})
-    return out
+        placed.append(local_now.replace(hour=hh, minute=mm, second=ss, microsecond=0))
+    latest = max(placed)
+    shift = timedelta(0) if latest < local_now else (local_now - timedelta(minutes=20)) - latest
+    return [{**m, "id": i, "ts": (ts + shift).astimezone(timezone.utc)} for i, (m, ts) in enumerate(zip(moments, placed), start=1)]
 
 
 def _hit(m: dict) -> dict:

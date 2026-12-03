@@ -47,6 +47,14 @@ class Settings:
         return self.home / "run" / "console.token"
 
 
+def _key_file(path: Path) -> str | None:
+    """The capture API key that capture/run.sh keeps next to memoryd's data (mode 0600)."""
+    try:
+        return path.read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
+
+
 def load_settings() -> Settings:
     host = os.environ.get("MEMORYLAYER_HOST", "127.0.0.1")
     if host not in ("127.0.0.1", "localhost", "::1"):
@@ -54,12 +62,13 @@ def load_settings() -> Settings:
     retrieval = os.environ.get("MEMORYLAYER_RETRIEVAL", "index")
     if retrieval not in ("index", "capture"):
         raise SystemExit("MEMORYLAYER_RETRIEVAL must be index or capture")
+    home = Path(os.environ.get("MEMORYLAYER_HOME", "~/.memorylayer")).expanduser()
     return Settings(
-        home=Path(os.environ.get("MEMORYLAYER_HOME", "~/.memorylayer")).expanduser(),
+        home=home,
         host=host,
         port=int(os.environ.get("MEMORYLAYER_PORT", "7341")),
         capture_url=os.environ.get("MEMORYLAYER_CAPTURE_URL", "http://127.0.0.1:3030").rstrip("/"),
-        capture_key=os.environ.get("MEMORYLAYER_CAPTURE_KEY") or None,
+        capture_key=os.environ.get("MEMORYLAYER_CAPTURE_KEY") or _key_file(home / "capture.key"),
         retrieval=retrieval,
         ingest_interval=float(os.environ.get("MEMORYLAYER_INGEST_INTERVAL", "10")),
         backfill_hours=int(os.environ.get("MEMORYLAYER_BACKFILL_HOURS", "168")),

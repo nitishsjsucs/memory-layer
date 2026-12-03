@@ -54,3 +54,13 @@ def test_capture_outage_keeps_cursors_and_reports_errors(ienv):
     assert len(rep.errors) == 4 and ienv["index"].cursor("ocr") == before
     out = ienv["gate"].search_memory(ienv["tokens"]["cursor"], "coding_help", "webhook signature")
     assert out["decision"] == "allow" and out["items"]  # agents are still answered from the index
+
+
+def test_contentless_input_events_are_not_moments():
+    from memoryd.capture import parse_hit
+
+    base = {"id": 1, "timestamp": "2026-12-03T22:00:00Z", "app_name": "Claude", "window_title": "Claude"}
+    for ev, text in [("click", ""), ("scroll", "scroll"), ("app_switch", "Claude"), ("click", None)]:
+        assert parse_hit({"type": "Input", "content": {**base, "event_type": ev, "text_content": text}}) is None
+    kept = parse_hit({"type": "Input", "content": {**base, "event_type": "clipboard", "text_content": "payload = await request.body()"}})
+    assert kept is not None and kept.text == "payload = await request.body()"

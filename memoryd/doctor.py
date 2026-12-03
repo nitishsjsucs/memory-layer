@@ -59,7 +59,7 @@ def run_doctor(s) -> int:
     except httpx.HTTPError as e:
         bad(f"not reachable at {s.capture_url} ({e.__class__.__name__}); start it, or run `memoryd fixture-capture` for development")
     if not s.capture_key:
-        bad("MEMORYLAYER_CAPTURE_KEY is not set; the capture API must require a key")
+        bad("no capture API key: run capture/run.sh (it writes ~/.memorylayer/capture.key) or set MEMORYLAYER_CAPTURE_KEY")
     else:
         try:
             r = httpx.get(f"{s.capture_url}/search", params={"limit": 1}, timeout=3)

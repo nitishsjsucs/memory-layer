@@ -16,3 +16,8 @@ console/node_modules/
 console/dist/
 console/src-tauri/target/
 console/src-tauri/gen/
+# capture service: upstream source, local build output and machine-specific settings stay out of git
+capture/upstream/
+capture/bin/
+capture/upstream.env
+capture/logs/

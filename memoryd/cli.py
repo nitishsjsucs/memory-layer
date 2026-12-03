@@ -1,6 +1,6 @@
 """memoryd command line.
 
-Daemon:   serve, dev, demo, fixture-capture
+Daemon:   serve, dev, demo, try, fixture-capture
 Agents:   connect, revoke
 Memory:   ingest, search, lens
 User:     consent, pause, resume
@@ -126,7 +126,35 @@ def cmd_demo(args) -> int:
 def cmd_dev(args) -> int:
     from .demo import run_dev
 
-    return run_dev(home=args.home, port=args.port)
+    return run_dev(home=args.home, port=args.port, keep=args.keep)
+
+
+def cmd_try(args) -> int:
+    """Make a sandbox agent call memoryd over MCP, as the real agent would (for live demos)."""
+    import asyncio
+    from pathlib import Path
+
+    from .demo import _call, _show
+
+    home = Path(args.home).expanduser()
+    tok_file = home / "run" / "dev-agent-tokens.json"
+    if not tok_file.exists():
+        print(f"No sandbox agent tokens in {tok_file}. Start `memoryd dev` first.", file=sys.stderr)
+        return 2
+    tokens = json.loads(tok_file.read_text())
+    token = tokens.get(args.agent, "ml_not-a-real-token")
+    names = {"cursor": "Cursor", "claude_desktop": "Claude Desktop"}
+    url = f"http://127.0.0.1:{args.port}/mcp"
+    if args.purpose == "access":
+        out = asyncio.run(_call(url, token, "my_access", {}))
+        print(json.dumps(out, indent=2))
+        return 0
+    call = {"query": args.query, "purpose": args.purpose}
+    if args.time_range:
+        call["time_range"] = args.time_range
+    out = asyncio.run(_call(url, token, "search_memory", call))
+    _show(f"{names.get(args.agent, args.agent)} asks", names.get(args.agent, args.agent), args.purpose, args.query, out)
+    return 0
 
 
 def cmd_ingest(args) -> int:
@@ -241,7 +269,16 @@ def main(argv: list[str] | None = None) -> int:
     sp = sub.add_parser("dev", help="sample capture day + memoryd on 7341 with seeded agents, receipts and a pending consent (for the console)")
     sp.add_argument("--home", default="~/.memorylayer-dev", help="data folder (default ~/.memorylayer-dev; never your real one)")
     sp.add_argument("--port", type=int, default=7341)
+    sp.add_argument("--keep", action="store_true", help="keep the sandbox's previous index, receipts and agents")
     sp.set_defaults(fn=cmd_dev)
+    sp = sub.add_parser("try", help="make a sandbox agent (from `memoryd dev`) ask memoryd over MCP, live")
+    sp.add_argument("agent", help="cursor, claude_desktop, or anything else for an unregistered agent")
+    sp.add_argument("purpose", help="e.g. coding_help or meeting_recap; `access` calls my_access instead")
+    sp.add_argument("query", nargs="?", default="why did the webhook deploy fail? signature error")
+    sp.add_argument("--time-range", choices=["last_hour", "today", "last_24h", "last_7d"])
+    sp.add_argument("--home", default="~/.memorylayer-dev")
+    sp.add_argument("--port", type=int, default=7341)
+    sp.set_defaults(fn=cmd_try)
     sp = sub.add_parser("demo", help="run the advisor demo end to end against the sample capture day")
     sp.add_argument("--keep", action="store_true", help="keep the demo's temporary data folder")
     sp.add_argument("--retrieval", choices=["index", "capture"], default="index", help="index (Phase 1) or capture (Phase 0 post-filter baseline)")

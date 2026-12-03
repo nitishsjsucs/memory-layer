@@ -67,11 +67,16 @@ def parse_hit(hit: dict) -> Moment | None:
                 text_source="transcript",
             )
         if kind == "Input":
+            # Clicks, scrolls and app switches carry no content (their text is empty, the event type or the app name).
+            # Only events with real text (clipboard, typed text when enabled) become moments.
+            text = (c.get("text_content") or "").strip()
+            if not text or text in (c.get("event_type"), c.get("app_name"), c.get("window_title")):
+                return None
             return Moment(
                 ref=f"input:{c['id']}",
                 ts=parse_ts(c["timestamp"]),
                 source="input",
-                text=c.get("text_content") or c.get("event_type") or "",
+                text=text,
                 app=c.get("app_name") or None,
                 window=c.get("window_title") or None,
                 url=c.get("browser_url") or None,

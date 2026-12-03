@@ -239,8 +239,11 @@ def run_demo(keep: bool = False, retrieval: str = "index") -> int:
             shutil.rmtree(home, ignore_errors=True)
 
 
-def run_dev(home: str = "~/.memorylayer-dev", port: int = 7341) -> int:
-    """Seeded backend for console development. Never touches the real data folder."""
+def run_dev(home: str = "~/.memorylayer-dev", port: int = 7341, keep: bool = False) -> int:
+    """Seeded backend for console development. Never touches the real data folder.
+
+    Starts from a clean sandbox each time (unless --keep), so the sample day is always today's.
+    """
     home_p = Path(home).expanduser()
     if home_p == Path("~/.memorylayer").expanduser():
         print("memoryd dev refuses to use your real data folder; pick another --home.", file=sys.stderr)
@@ -249,6 +252,10 @@ def run_dev(home: str = "~/.memorylayer-dev", port: int = 7341) -> int:
         print(f"Port {port} is already in use (is memoryd already running?).", file=sys.stderr)
         return 2
     home_p.mkdir(parents=True, exist_ok=True)
+    if not keep:
+        for name in ("memory.sqlite", "ledger.sqlite", "clients.json"):
+            for f in home_p.glob(name + "*"):
+                f.unlink()
     reg = ClientRegistry(home_p / "clients.json")
     tokens = {"cursor": reg.mint("cursor", "Cursor"), "claude_desktop": reg.mint("claude_desktop", "Claude Desktop")}
     tok_file = home_p / "run" / "dev-agent-tokens.json"
