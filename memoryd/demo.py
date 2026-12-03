@@ -242,7 +242,9 @@ def run_demo(keep: bool = False, retrieval: str = "index") -> int:
 def run_dev(home: str = "~/.memorylayer-dev", port: int = 7341, keep: bool = False) -> int:
     """Seeded backend for console development. Never touches the real data folder.
 
-    Starts from a clean sandbox each time (unless --keep), so the sample day is always today's.
+    Starts from a clean index and receipt log each time (unless --keep), so the sample day is always today's.
+    Registered agents are kept, so a real agent connected to the sandbox (e.g. Claude Code) keeps a working token;
+    the two simulated agents get fresh tokens each start.
     """
     home_p = Path(home).expanduser()
     if home_p == Path("~/.memorylayer").expanduser():
@@ -253,7 +255,7 @@ def run_dev(home: str = "~/.memorylayer-dev", port: int = 7341, keep: bool = Fal
         return 2
     home_p.mkdir(parents=True, exist_ok=True)
     if not keep:
-        for name in ("memory.sqlite", "ledger.sqlite", "clients.json"):
+        for name in ("memory.sqlite", "ledger.sqlite"):
             for f in home_p.glob(name + "*"):
                 f.unlink()
     reg = ClientRegistry(home_p / "clients.json")

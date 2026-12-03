@@ -56,6 +56,19 @@ clients:
         max_chars: 1200
         redact: [EMAIL, PHONE, API_KEY, CARD]
 
+  claude_code:
+    grants:
+      coding_help:
+        sources: [screen]
+        allow_apps: [Code, Cursor, Terminal, iTerm2, Google Chrome]
+        allow_url_domains: [github.com, stackoverflow.com, docs.python.org]
+        deny_window_globs: ["*gmail*", "*bank*", "*1password*", "*private*", "*incognito*"]
+        max_lookback_hours: 168
+        fields: [time, app, text]
+        max_items: 5
+        max_chars: 1200
+        redact: [EMAIL, PHONE, API_KEY, CARD]
+
   claude_desktop:
     grants:
       meeting_recap:

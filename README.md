@@ -37,6 +37,10 @@ uv run memoryd connect cursor --name Cursor         # prints the MCP config to p
 uv run memoryd serve                                # MCP at /mcp, console API at /v1, ingest every 10 s
 ```
 
+Claude Code is connected to the sandbox for this folder only (`claude mcp get memory-layer`; remove with
+`claude mcp remove memory-layer -s local`). Its token lives in the sandbox's `clients.json`, which `memoryd dev` keeps
+across restarts. Against the real `memoryd` that token is unknown, so requests are denied.
+
 Without capture running, serve the sample day on the real contract: `uv run memoryd fixture-capture --port 3030 --key <key>`.
 
 | Command | What it does |

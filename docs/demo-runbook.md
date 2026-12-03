@@ -22,7 +22,7 @@ cd console && MEMORYLAYER_HOME=~/.memorylayer-dev pnpm tauri dev
 uv run memoryd demo        # dry run once now; it uses its own throwaway data folder
 ```
 
-Click the menu-bar icon once to check the popover opens. The seeded consent request expires after 10 minutes. To get a
+Click the menu-bar icon once to check the popover opens. Check that `claude mcp get memory-layer` says Connected. The seeded consent request expires after 10 minutes. To get a
 fresh card at any time, run `uv run memoryd try claude_desktop coding_help`.
 
 Fallbacks:
@@ -94,6 +94,23 @@ Talk through the steps as they print:
    ```
    It is denied with `paused`. Resume afterwards.
 
+## 4b. Live: a real agent, Claude Code (2 min)
+
+Claude Code is connected to the sandbox's Memory Layer for this project folder only (`claude mcp get memory-layer`),
+with a standing `coding_help` grant in `policy/policy.yaml`. In tab 3:
+
+```bash
+claude      # from ~/Developer/projects/memory-layer
+```
+
+Ask: *"My webhook deploy failed earlier today. Use the memory-layer tools (purpose coding_help) to look at what I saw on
+screen, then tell me what went wrong and how it was fixed."*
+
+It calls `search_memory` once and gets 5 snippets. It explains the signature error and the fix (PR #318, tests passing), and
+says unprompted that some matches were outside its access. The secret and an email arrive masked. Then open
+**Receipts** in the console: a `claude_code` row shows 5 released, 9 withheld, and `API_KEY 1, EMAIL 1` masked. The
+answer takes 20–40 s.
+
 ## 5. Evidence (2 min)
 
 ```bash
@@ -112,12 +129,13 @@ an allowed one:
 Built and working:
 - `memoryd` (gate, own index, consent, pause, lens, receipts, Control API).
 - Console v0 and the menu-bar app (Tauri 2).
+- A real agent: Claude Code answers through `memoryd` over MCP.
 - 79 tests.
 - The capture service, built from source at a pinned commit (release build, 8 minutes), with a locked-down launcher (`capture/run.sh`). It has not recorded real data yet. Don't run `capture-service --version` on stage: it prints the original project's name.
 
 Next:
 - Run the capture service on real data (macOS permissions, then `memoryd doctor`).
-- Connect a real Claude Code and Cursor.
+- Connect Cursor and Claude Desktop the same way (Claude Code is done).
 - Embeddings with sqlite-vec.
 - Retention and delete-range.
 - Packaging.
