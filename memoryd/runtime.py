@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from .capture import CaptureClient
+from .capture import CaptureClient, CaptureControl, CaptureError
 from .clients import ClientRegistry
 from .gate import Gate
 from .index import MemoryIndex
@@ -66,6 +66,44 @@ class Runtime:
     _ingest_lock: threading.Lock = field(default_factory=threading.Lock)
     last_ingest: dict | None = None
     capture_error: str | None = None
+    capture_control_error: str | None = None
+    recording: dict | None = None
+    _control_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def reconcile_capture(self) -> dict:
+        """Make the capture service's recording match the pause switch.
+
+        Paused: stop the screen and audio whenever anything is still recording (also after the capture service was
+        restarted). Not paused: resume only what memoryd itself paused, never something the user stopped elsewhere.
+        """
+        control = CaptureControl(self.capture)
+        with self._control_lock:
+            want_paused = self.ledger.pause.is_paused(self.clock())
+            try:
+                rec = control.recording()
+                if want_paused and (rec["screen"] or rec["audio"]):
+                    control.pause()
+                    self.ledger.pause.set_capture_paused(True)
+                    rec = control.recording()
+                elif not want_paused and self.ledger.pause.capture_paused():
+                    control.resume()
+                    self.ledger.pause.set_capture_paused(False)
+                    rec = control.recording()
+                self.capture_control_error = None
+                self.recording = rec
+            except CaptureError as e:
+                self.capture_control_error = str(e)
+                self.recording = None
+            return {"recording": self.recording, "error": self.capture_control_error}
+
+    def _control_loop(self, interval: float) -> None:
+        while True:
+            try:
+                self.reconcile_capture()
+            except Exception as e:  # keep serving; the console shows the error
+                self.capture_control_error = f"capture control failed: {e}"
+            if self._stop.wait(interval):
+                return
 
     def ingest_now(self) -> dict:
         with self._ingest_lock:
@@ -90,6 +128,7 @@ class Runtime:
             threading.Thread(target=self._ingest_loop, args=(s.ingest_interval,), name="ingest", daemon=True).start()
         self.sampler.sample()
         threading.Thread(target=self.sampler.run, args=(5.0, self._stop), name="sampler", daemon=True).start()
+        threading.Thread(target=self._control_loop, args=(5.0,), name="capture-control", daemon=True).start()
 
     def stop(self) -> None:
         self._stop.set()

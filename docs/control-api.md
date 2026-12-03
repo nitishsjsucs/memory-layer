@@ -23,7 +23,7 @@ Agents never use this API; they use MCP at `/mcp`.
   "index": {"moments": 16, "by_source": {"screen": 12, "audio": 3, "input": 1},
             "first": "2026-12-02T17:12:04Z", "last": "2026-12-02T23:01:09Z",
             "last_ingest": "2026-12-02T23:30:00Z", "excluded_total": 1},
-  "capture": {"ok": true, "url": "http://127.0.0.1:3030", "error": null},
+  "capture": {"ok": true, "url": "http://127.0.0.1:3030", "error": null, "recording": {"screen": true, "audio": true}},
   "consent_pending": 1, "agents": 2, "receipts": 9,
   "resources": {"memoryd": {"cpu_pct": 0.4, "cpu_pct_machine": 0.05, "rss_mb": 61.2},
                 "capture": {"cpu_pct": 7.9, "cpu_pct_machine": 0.99, "rss_mb": 410.0}}
@@ -32,10 +32,17 @@ Agents never use this API; they use MCP at `/mcp`.
 
 `resources.capture` is `null` when the capture process cannot be found.
 
-`POST /v1/pause` body `{"minutes": 15}` (or `{"minutes": null}` = until resumed) → `{"paused": true, "paused_until": "…Z" | null}`.
-While paused, every agent request is denied with reason `paused` (nothing is searched) and ingestion stops.
+`POST /v1/pause` body `{"minutes": 15}` (or `{"minutes": null}` = until resumed) →
+`{"paused": true, "paused_until": "…Z" | null, "capture": {"recording": {"screen": false, "audio": false}, "error": null}}`.
+While paused:
+- Every agent request is denied with reason `paused`, and nothing is searched.
+- Ingestion stops.
+- The capture service's screen and audio recording is stopped.
 
-`POST /v1/resume` → `{"paused": false, "paused_until": null}`
+A timed pause restarts recording when it runs out. memoryd checks every 5 seconds.
+
+`POST /v1/resume` → `{"paused": false, "paused_until": null, "capture": {"recording": {…}, "error": null}}`. memoryd only
+restarts the recording it stopped itself. Audio devices can take a couple of seconds to come back.
 
 `POST /v1/ingest` → runs one ingest pass now:
 `{"fetched": 17, "added": 16, "duplicates": 0, "excluded": 1, "masked": {"API_KEY": 1, "CARD": 1}, "purged": 0, "errors": [], "seconds": 0.05}`

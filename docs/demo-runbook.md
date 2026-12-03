@@ -92,7 +92,8 @@ Talk through the steps as they print:
    ```bash
    uv run memoryd try cursor coding_help
    ```
-   It is denied with `paused`. Resume afterwards.
+   It is denied with `paused`. Pause also stops the capture service's recording, though on the sample day there is
+   no real recording to stop. Resume afterwards.
 
 ## 4b. Live: a real agent, Claude Code (2 min)
 
@@ -134,7 +135,8 @@ Built and working:
 - The capture service, built from source at a pinned commit (release build, 8 minutes), with a locked-down launcher (`capture/run.sh`). It has not recorded real data yet. Don't run `capture-service --version` on stage: it prints the original project's name.
 
 Next:
-- Run the capture service on real data (macOS permissions, then `memoryd doctor`).
+- Strip the capture service's agent and cloud code from the build. It already runs on real data, with banks, webmail
+  and password managers never recorded, and Pause stops it.
 - Connect Cursor and Claude Desktop the same way (Claude Code is done).
 - Embeddings with sqlite-vec.
 - Retention and delete-range.

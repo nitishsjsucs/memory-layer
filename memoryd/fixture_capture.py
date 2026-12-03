@@ -97,4 +97,37 @@ def build_fixture_app(api_key: str, fixture: Path = DEFAULT_FIXTURE, now: dateti
         page = rows[offset: offset + limit]
         return JSONResponse({"data": [_hit(m) for m in page], "pagination": {"limit": limit, "offset": offset, "total": len(rows)}})
 
-    return Starlette(routes=[Route("/health", health), Route("/search", search)])
+    state = {"screen_paused": False, "audio_running": True}
+
+    async def vision_status(request: Request):
+        if not authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=403)
+        return JSONResponse([{"id": 1, "name": "Fixture display", "active": True, "user_disabled": state["screen_paused"]}])
+
+    async def vision_control(request: Request):
+        if not authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=403)
+        body = await request.json()
+        if body.get("monitor_id") != 1:
+            return JSONResponse({"error": "unknown monitor"}, status_code=404)
+        state["screen_paused"] = request.url.path.endswith("/stop")
+        return JSONResponse({"success": True})
+
+    async def audio_status(request: Request):
+        return JSONResponse([{"name": "Fixture microphone (input)", "is_running": state["audio_running"], "is_user_disabled": False}])
+
+    async def audio_control(request: Request):
+        if not authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=403)
+        state["audio_running"] = request.url.path.endswith("/start")
+        return JSONResponse({"success": True})
+
+    app = Starlette(routes=[
+        Route("/health", health), Route("/search", search),
+        Route("/vision/device/status", vision_status), Route("/vision/device/stop", vision_control, methods=["POST"]),
+        Route("/vision/device/start", vision_control, methods=["POST"]),
+        Route("/audio/device/status", audio_status), Route("/audio/stop", audio_control, methods=["POST"]),
+        Route("/audio/start", audio_control, methods=["POST"]),
+    ])
+    app.state.recording = state  # tests read and change it
+    return app

@@ -78,7 +78,8 @@ def register_control(mcp, rt, console_token: str) -> None:
             "retrieval": s.retrieval,
             "policy": {"version": pol.version, "sha256": pol.sha256[:12]},
             "index": {k: v for k, v in rt.index.stats().items() if k != "cursors"},
-            "capture": {"ok": rt.capture_error is None, "url": s.capture_url, "error": rt.capture_error},
+            "capture": {"ok": rt.capture_error is None and rt.capture_control_error is None, "url": s.capture_url,
+                        "error": rt.capture_error or rt.capture_control_error, "recording": rt.recording},
             "consent_pending": len(rt.ledger.consent.list("pending", now)),
             "agents": len(agents),
             "receipts": rt.ledger.receipts.count(),
@@ -90,11 +91,13 @@ def register_control(mcp, rt, console_token: str) -> None:
         minutes = body.get("minutes")
         if minutes is not None and (not isinstance(minutes, int) or not 1 <= minutes <= 7 * 24 * 60):
             raise ValueError("minutes must be a whole number from 1 to 10080, or null")
-        return rt.ledger.pause.pause(rt.clock(), minutes)
+        out = rt.ledger.pause.pause(rt.clock(), minutes)
+        return {**out, "capture": rt.reconcile_capture()}
 
     @route("/v1/resume", ["POST"])
     def resume(request, body):
-        return rt.ledger.pause.resume()
+        out = rt.ledger.pause.resume()
+        return {**out, "capture": rt.reconcile_capture()}
 
     @route("/v1/ingest", ["POST"])
     def ingest(request, body):

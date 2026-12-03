@@ -1,5 +1,7 @@
 """Control API (docs/control-api.md) through the real Starlette app, with the sample capture day."""
 
+from datetime import timedelta
+
 import pytest
 from starlette.testclient import TestClient
 
@@ -71,7 +73,8 @@ def test_pause_resume_and_receipts(api):
     assert c.post("/v1/pause", json={"minutes": 0}).status_code == 400
     assert c.post("/v1/pause", json={"minutes": 15}).json()["paused"] is True
     assert gate.search_memory(t["cursor"], "coding_help", "webhook")["reason"] == "paused"
-    assert c.post("/v1/resume").json() == {"paused": False, "paused_until": None}
+    resumed = c.post("/v1/resume").json()
+    assert resumed["paused"] is False and resumed["capture"]["recording"] == {"screen": True, "audio": True}
     assert gate.search_memory(t["cursor"], "coding_help", "webhook")["decision"] == "allow"
     rows = c.get("/v1/receipts").json()["receipts"]
     assert [r["decision"] for r in rows] == ["allow", "deny"]  # newest first
@@ -100,3 +103,49 @@ def test_cors_allows_only_local_console_origins(api):
     assert c.options("/v1/status", headers={"Origin": "tauri://localhost", **pre}).headers.get("access-control-allow-origin") == "tauri://localhost"
     evil = c.options("/v1/status", headers={"Origin": "https://evil.example", **pre})
     assert "access-control-allow-origin" not in evil.headers
+
+
+def _recording(api):
+    return api["rt"].capture._http.app.state.recording
+
+
+def test_pause_stops_the_capture_services_recording_and_resume_restarts_it(api):
+    c, rt = api["c"], api["rt"]
+    out = c.post("/v1/pause", json={"minutes": None}).json()
+    assert out["capture"]["recording"] == {"screen": False, "audio": False}
+    assert _recording(api) == {"screen_paused": True, "audio_running": False}
+    assert c.get("/v1/status").json()["capture"]["recording"] == {"screen": False, "audio": False}
+    out = c.post("/v1/resume").json()
+    assert out["capture"]["recording"] == {"screen": True, "audio": True}
+    assert _recording(api) == {"screen_paused": False, "audio_running": True}
+
+
+def test_timed_pause_resumes_recording_when_it_expires(api):
+    rt = api["rt"]
+    api["c"].post("/v1/pause", json={"minutes": 15})
+    assert _recording(api)["screen_paused"]
+    api["clock"]["now"] = NOW + timedelta(minutes=16)
+    rt.reconcile_capture()  # the runtime runs this every 5 s
+    assert _recording(api) == {"screen_paused": False, "audio_running": True}
+
+
+def test_a_restarted_capture_service_is_paused_again(api):
+    rt = api["rt"]
+    api["c"].post("/v1/pause", json={"minutes": None})
+    _recording(api).update(screen_paused=False, audio_running=True)  # the capture service came back up recording
+    assert rt.reconcile_capture()["recording"] == {"screen": False, "audio": False}
+
+
+def test_memoryd_never_resumes_what_it_did_not_pause(api):
+    _recording(api)["audio_running"] = False  # the user switched audio off in the capture service
+    api["rt"].reconcile_capture()
+    assert _recording(api)["audio_running"] is False
+
+
+def test_policy_exclusions_become_capture_flags():
+    from memoryd.capture import capture_args
+    from memoryd.policy import Exclusions
+
+    ex = Exclusions(apps=frozenset({"1password"}), window_globs=("*incognito*", "*a*b*", "gmail*"), url_domains=frozenset({"chase.com"}))
+    assert capture_args(ex) == ["--ignored-windows", "1password::", "--ignored-windows", "::incognito", "--ignored-windows", "::gmail",
+                                "--url-block", "chase.com", "--url-block", "chase.com:subdomains"]

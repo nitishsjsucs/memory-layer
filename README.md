@@ -49,7 +49,7 @@ Without capture running, serve the sample day on the real contract: `uv run memo
 | `memoryd search "webhook"` | search your own memory (you are the owner; unscoped) |
 | `memoryd lens cursor coding_help "webhook"` | what an agent would get, as a dry run with no receipt |
 | `memoryd consent list` / `approve <id> --for 1h` / `deny <id>` / `revoke <id>` | answer agents' requests (`once`, `1h`, `today`, `7d`) |
-| `memoryd pause [--minutes 15]` / `memoryd resume` | deny every agent request and stop ingest |
+| `memoryd pause [--minutes 15]` / `memoryd resume` | deny every agent request, stop ingest, and stop the capture service's recording |
 | `memoryd receipts [--tail N] [--verify] [--export f.jsonl]` | read, verify or export the receipt chain |
 | `memoryd stats --seconds 30` | CPU and memory of memoryd and the capture service |
 | `memoryd revoke <agent>` | revoke an agent's token |
@@ -81,7 +81,8 @@ Settings, all optional:
    fixed line, never how many or where.
 
 Ingest (`memoryd/ingest.py`) pulls from the capture service's search API with one time cursor per content type:
-ocr, accessibility, audio and input. Apps, windows and sites in `ingest.exclude` are dropped and never stored.
+ocr, accessibility, audio and input. Apps, windows and sites in `ingest.exclude` (password managers, webmail, banks)
+are never recorded, because `capture/run.sh` passes them to the capture service. Ingest re-checks them anyway and drops any match.
 They are purged if a new rule matches what is already stored. Keys and card numbers (`ingest.redact`) are
 masked before storage.
 

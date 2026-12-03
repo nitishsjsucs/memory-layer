@@ -136,3 +136,70 @@ class CaptureClient:
             raise CaptureError(f"capture service error {r.status_code}")
         moments = (parse_hit(h) for h in r.json().get("data", []))
         return [m for m in moments if m is not None]
+
+
+def capture_args(ex) -> list[str]:
+    """The capture service's own ignore flags for the policy's exclusions, so excluded apps, windows and sites are
+    never recorded in the first place (memoryd still re-checks every moment at ingest).
+
+    apps -> `--ignored-windows "<app>::"` (the whole app); window globs `*x*`, `x*`, `*x` -> `--ignored-windows "::x"`
+    (any window whose title contains x; for `x*` and `*x` slightly broader than the glob); globs with other wildcards
+    are left to the ingest re-check; domains -> `--url-block d` and `--url-block d:subdomains`.
+    """
+    out: list[str] = []
+    for app in sorted(ex.apps):
+        out += ["--ignored-windows", f"{app}::"]
+    for g in ex.window_globs:
+        core = g.strip("*")
+        if core and not any(ch in core for ch in "*?"):
+            out += ["--ignored-windows", f"::{core}"]
+    for d in sorted(ex.url_domains):
+        out += ["--url-block", d, "--url-block", f"{d}:subdomains"]
+    return out
+
+
+class CaptureControl:
+    """Pause and resume the capture service's recording (screen monitors and audio) through its local API."""
+
+    def __init__(self, client: CaptureClient):
+        self._http = client._http
+
+    def _post(self, path: str, body: dict | None = None) -> None:
+        try:
+            r = self._http.post(path, json=body) if body is not None else self._http.post(path)
+        except httpx.HTTPError as e:
+            raise CaptureError(f"capture service unreachable: {e}") from e
+        if r.status_code >= 400 and r.status_code != 409:  # 409: audio is disabled in this capture set-up
+            raise CaptureError(f"capture service refused {path} ({r.status_code})")
+
+    def monitors(self) -> list[dict]:
+        try:
+            r = self._http.get("/vision/device/status")
+            r.raise_for_status()
+            return r.json()
+        except (httpx.HTTPError, ValueError) as e:
+            raise CaptureError(f"capture service unreachable: {e}") from e
+
+    def recording(self) -> dict:
+        """{"screen": bool, "audio": bool}: whether anything is being recorded right now."""
+        mons = self.monitors()
+        try:
+            r = self._http.get("/audio/device/status")
+            devices = r.json() if r.status_code == 200 else []
+        except (httpx.HTTPError, ValueError):
+            devices = []
+        return {
+            "screen": any(m.get("active") and not m.get("user_disabled") for m in mons),
+            "audio": any(d.get("is_running") for d in devices),
+        }
+
+    def pause(self) -> None:
+        for m in self.monitors():
+            self._post("/vision/device/stop", {"monitor_id": m["id"]})
+        self._post("/audio/stop")
+
+    def resume(self) -> None:
+        for m in self.monitors():
+            self._post("/vision/device/start", {"monitor_id": m["id"]})
+        self._post("/audio/start")
+

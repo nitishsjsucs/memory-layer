@@ -157,6 +157,17 @@ def cmd_try(args) -> int:
     return 0
 
 
+def cmd_capture_args(args) -> int:
+    """One flag or value per line, for capture/run.sh: the policy's exclusions as the capture service's ignore flags."""
+    from .capture import capture_args
+    from .policy import load_policy
+
+    s = load_settings()
+    for a in capture_args(load_policy(s.policy_path).ingest.exclude):
+        print(a)
+    return 0
+
+
 def cmd_ingest(args) -> int:
     rt = _rt()
     rep = rt.ingest_now()
@@ -224,7 +235,8 @@ def cmd_consent(args) -> int:
 def cmd_pause(args) -> int:
     rt = _rt()
     st = rt.ledger.pause.pause(rt.clock(), args.minutes)
-    print("Paused until you resume." if st["paused_until"] is None else f"Paused until {st['paused_until']}.")
+    print(("Paused until you resume." if st["paused_until"] is None else f"Paused until {st['paused_until']}.")
+          + " Agents are refused now; a running memoryd stops the capture service's recording within 5 seconds.")
     return 0
 
 
@@ -296,6 +308,8 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("client_id")
     sp.set_defaults(fn=cmd_revoke)
 
+    sp = sub.add_parser("capture-args", help="print the capture service's ignore flags for the policy's exclusions (used by capture/run.sh)")
+    sp.set_defaults(fn=cmd_capture_args)
     sp = sub.add_parser("ingest", help="pull new moments from the capture service into memory.sqlite once")
     sp.set_defaults(fn=cmd_ingest)
     sp = sub.add_parser("search", help="search your own memory (unscoped; you are the owner)")

@@ -3,7 +3,7 @@
 #   - loopback only (127.0.0.1:3030), API key required on every request, key kept in ~/.memorylayer/capture.key (0600)
 #   - telemetry off, no agent set-up prompts (agents reach memory only through memoryd)
 #   - typing and clipboard are not recorded (the service's defaults, stated explicitly here)
-#   - incognito/private windows and password managers are never captured
+#   - incognito/private windows, plus every app, window and site in policy.yaml's ingest.exclude, are never captured
 #   - raw screenshots and audio older than CAPTURE_RETENTION_DAYS (default 14) are deleted
 # memoryd reads the same key file, so no environment variables are needed for a local set-up.
 set -euo pipefail
@@ -38,6 +38,15 @@ if [ -n "$mic" ] && [ "$mic" != "default" ]; then
   echo "Microphone: $mic (plus system audio)"
 fi
 
+# Exclusions come from policy.yaml (one list for capture and ingest). Fail closed: never record without them.
+exclude_args=()
+while IFS= read -r line; do exclude_args+=("$line"); done < <(cd "$here/.." && MEMORYLAYER_HOME="$ml_home" uv run --quiet memoryd capture-args)
+if [ "${#exclude_args[@]}" -eq 0 ]; then
+  echo "Could not read the exclusions from policy.yaml (uv run memoryd capture-args); not starting." >&2
+  exit 3
+fi
+echo "Never recorded: $(( ${#exclude_args[@]} / 2 )) rules from policy.yaml (password managers, private windows, webmail, banks)"
+
 exec "$bin" record \
   ${audio_args[@]+"${audio_args[@]}"} \
   --port "${CAPTURE_PORT:-3030}" \
@@ -47,8 +56,6 @@ exec "$bin" record \
   --disable-keyboard-capture true \
   --disable-clipboard-capture true \
   --ignore-incognito-windows true \
-  --ignored-windows "1Password" \
-  --ignored-windows "Keychain Access" \
-  --ignored-windows "Bitwarden" \
+  "${exclude_args[@]}" \
   --retention-days "${CAPTURE_RETENTION_DAYS:-14}" \
   "$@"

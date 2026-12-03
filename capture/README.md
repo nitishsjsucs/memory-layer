@@ -40,7 +40,13 @@ uv run memoryd serve      # ingests from it every 10 s
 `run.sh` starts the service locked down:
 - **Network:** loopback only, and every request needs the API key. The key is generated once into `~/.memorylayer/capture.key` (mode 0600), and `memoryd` reads the same file.
 - **Nothing leaves the machine:** telemetry is off, and the service never offers to connect AI agents to itself.
-- **Never recorded:** typing, the clipboard, private and incognito windows, and password managers (1Password, Keychain Access, Bitwarden).
+- **Never recorded:** typing, the clipboard, private and incognito windows, and every app, window and site in
+  `policy.yaml`'s `ingest.exclude`. That list holds password managers, webmail and a starting list of banks.
+  `run.sh` turns it into the service's own ignore flags (`uv run memoryd capture-args`). It refuses to start if it can't
+  read the list, and `memoryd` re-checks the same list at ingest.
+- **Pause:** pausing Memory Layer (menu bar, console or `memoryd pause`) also stops the screen and audio recording.
+  Resuming, or a timed pause running out, restarts it. `memoryd` checks every 5 seconds, so a capture service
+  restarted mid-pause is paused again.
 - **Microphone:** the built-in mic is recorded all the time (see below).
 - **Retention:** raw screenshots and audio are kept for 14 days (`CAPTURE_RETENTION_DAYS`). The text `memoryd` indexed stays in `memory.sqlite`.
 

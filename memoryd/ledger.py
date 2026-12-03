@@ -19,7 +19,8 @@ FOREVER = -1
 
 
 class PauseState:
-    """Pause stops agent access (requests are denied with reason `paused`) and ingestion. Optional expiry."""
+    """Pause stops agent access (requests are denied with reason `paused`), ingestion, and the capture service's
+    recording (memoryd's runtime pauses and resumes it to match). Optional expiry."""
 
     def __init__(self, db: Database):
         self.db = db
@@ -42,6 +43,14 @@ class PauseState:
     def is_paused(self, now: datetime) -> bool:
         v = self._get()
         return v == FOREVER or v > to_us(now)
+
+    def capture_paused(self) -> bool:
+        """True while memoryd has the capture service's recording paused (so only memoryd resumes it)."""
+        r = self.db.conn().execute("SELECT value FROM state WHERE key = 'capture_paused'").fetchone()
+        return bool(r and r[0] == "1")
+
+    def set_capture_paused(self, value: bool) -> None:
+        self.db.conn().execute("INSERT INTO state(key, value) VALUES ('capture_paused', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", ("1" if value else "0",))
 
     def status(self, now: datetime) -> dict:
         v = self._get()

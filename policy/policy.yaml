@@ -13,10 +13,38 @@ default: deny
 
 ingest:
   redact: [API_KEY, CARD]
+  # Never recorded and never stored. capture/run.sh starts the capture service with these rules
+  # (`memoryd capture-args`), and memoryd re-checks them at ingest and purges matches when they change.
+  # The banks and webmail below are a starting list: add yours.
   exclude:
-    apps: [1Password, Keychain Access, Bitwarden]
-    window_globs: ["*incognito*", "*private browsing*"]
-    url_domains: []
+    apps: [1Password, Keychain Access, Bitwarden, Passwords]
+    window_globs: ["*incognito*", "*private browsing*", "*- gmail*", "*online banking*"]
+    url_domains:
+      # webmail
+      - mail.google.com
+      - outlook.live.com
+      - outlook.office.com
+      - outlook.office365.com
+      - mail.yahoo.com
+      - mail.proton.me
+      # banks, cards, brokerages and payments
+      - chase.com
+      - bankofamerica.com
+      - wellsfargo.com
+      - citi.com
+      - capitalone.com
+      - usbank.com
+      - americanexpress.com
+      - discover.com
+      - ally.com
+      - sofi.com
+      - chime.com
+      - schwab.com
+      - fidelity.com
+      - vanguard.com
+      - robinhood.com
+      - paypal.com
+      - venmo.com
 
 purposes:
   coding_help:
