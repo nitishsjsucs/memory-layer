@@ -149,3 +149,55 @@ def test_policy_exclusions_become_capture_flags():
     ex = Exclusions(apps=frozenset({"1password"}), window_globs=("*incognito*", "*a*b*", "gmail*"), url_domains=frozenset({"chase.com"}))
     assert capture_args(ex) == ["--ignored-windows", "1password::", "--ignored-windows", "::incognito", "--ignored-windows", "::gmail",
                                 "--url-block", "chase.com", "--url-block", "chase.com:subdomains"]
+
+
+def _fixture_moments(api):
+    return api["rt"].capture.search(None, content_type="all", limit=1000)
+
+
+def test_forget_deletes_the_range_everywhere_and_leaves_a_receipt(api):
+    c, rt = api["c"], api["rt"]
+    before = c.get("/v1/status").json()["index"]["moments"]
+    out = c.post("/v1/forget", json={"from": "2000-01-01T00:00:00Z", "to": "2100-01-01T00:00:00Z"}).json()
+    assert out["index"]["moments"] == before and out["capture"]["frames_deleted"] > 0 and out["capture_error"] is None
+    assert c.get("/v1/status").json()["index"]["moments"] == 0
+    assert _fixture_moments(api) == []
+    r = c.get("/v1/receipts").json()["receipts"][0]
+    assert r["tool"] == "forget" and r["client_id"] == "owner" and r["deleted"]["index"]["moments"] == before
+    assert c.get("/v1/receipts/verify").json()["ok"]
+    assert c.post("/v1/forget", json={}).status_code == 400
+    assert c.post("/v1/forget", json={"last_minutes": 0}).status_code == 400
+
+
+def test_forgotten_ranges_never_come_back_even_if_capture_kept_them(api):
+    from memoryd.capture import CaptureError, CaptureControl
+
+    rt = api["rt"]
+    original = CaptureControl.delete_range
+
+    def refuse(self, start, end):
+        raise CaptureError("capture service refused the delete (500)")
+
+    CaptureControl.delete_range = refuse
+    try:
+        out = rt.forget(NOW - timedelta(hours=24), NOW)
+    finally:
+        CaptureControl.delete_range = original
+    assert out["capture"] is None and "refused" in out["capture_error"] and out["index"]["moments"] > 0
+    assert _fixture_moments(api)  # the capture service still has them...
+    rt.index.set_cursor("ocr", NOW - timedelta(days=30), NOW, 0)  # ...and a full re-read is forced
+    rep = rt.ingest_now()
+    assert rep["added"] == 0 and rep["forgotten_skipped"] > 0
+    assert rt.index.stats()["moments"] == 0
+
+
+def test_retention_deletes_old_moments_from_the_index(api):
+    from dataclasses import replace
+
+    rt = api["rt"]
+    pol = rt.policy()
+    rt.ingestor.policy = lambda: replace(pol, ingest=replace(pol.ingest, retention_days=1))
+    api["clock"]["now"] = NOW + timedelta(days=2)
+    rt.ingestor.clock = lambda: api["clock"]["now"]
+    rep = rt.ingestor.run_once().to_dict()
+    assert rep["expired"] == 17 and rt.index.stats()["moments"] == 0

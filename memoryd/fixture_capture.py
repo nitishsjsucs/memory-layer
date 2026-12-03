@@ -122,7 +122,21 @@ def build_fixture_app(api_key: str, fixture: Path = DEFAULT_FIXTURE, now: dateti
         state["audio_running"] = request.url.path.endswith("/start")
         return JSONResponse({"success": True})
 
+    async def delete_range(request: Request):
+        if not authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=403)
+        body = await request.json()
+        start, end = parse_ts(body["start"]), parse_ts(body["end"])
+        if start >= end:
+            return JSONResponse({"error": "start must be before end"}, status_code=400)
+        gone = [m for m in moments if start <= m["ts"] <= end]
+        moments[:] = [m for m in moments if not (start <= m["ts"] <= end)]
+        return JSONResponse({"frames_deleted": sum(m["type"] == "OCR" for m in gone), "audio_transcriptions_deleted": sum(m["type"] == "Audio" for m in gone),
+                             "ui_events_deleted": sum(m["type"] == "Input" for m in gone), "audio_chunks_deleted": 0, "video_chunks_deleted": 0,
+                             "accessibility_deleted": 0, "video_files_deleted": 0, "audio_files_deleted": 0})
+
     app = Starlette(routes=[
+        Route("/data/delete-range", delete_range, methods=["POST"]),
         Route("/health", health), Route("/search", search),
         Route("/vision/device/status", vision_status), Route("/vision/device/stop", vision_control, methods=["POST"]),
         Route("/vision/device/start", vision_control, methods=["POST"]),

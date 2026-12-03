@@ -24,7 +24,7 @@ import {
 } from "@/components/ui/sidebar"
 import { StatusDot } from "@/components/bits"
 import { Logo } from "@/components/logo"
-import { ConnectionBanner, PauseControl, statusText, statusTone } from "@/components/status"
+import { ConnectionBanner, ForgetControl, PauseControl, statusText, statusTone } from "@/components/status"
 
 export type Section = "memory" | "agents" | "receipts" | "consent"
 
@@ -105,6 +105,7 @@ export function ConsoleLayout({ section, children }: { section: Section; childre
           </nav>
           <div className="ml-auto flex items-center gap-3">
             <TopStatus />
+            <ForgetControl />
             <PauseControl />
           </div>
         </header>

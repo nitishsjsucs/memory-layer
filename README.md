@@ -49,6 +49,7 @@ Without capture running, serve the sample day on the real contract: `uv run memo
 | `memoryd search "webhook"` | search your own memory (you are the owner; unscoped) |
 | `memoryd lens cursor coding_help "webhook"` | what an agent would get, as a dry run with no receipt |
 | `memoryd consent list` / `approve <id> --for 1h` / `deny <id>` / `revoke <id>` | answer agents' requests (`once`, `1h`, `today`, `7d`) |
+| `memoryd forget --last 15m` (or `--from … --to …`) | permanently delete a time range from the index and the capture service; it is never re-imported, and a receipt records the range and counts |
 | `memoryd pause [--minutes 15]` / `memoryd resume` | deny every agent request, stop ingest, and stop the capture service's recording |
 | `memoryd receipts [--tail N] [--verify] [--export f.jsonl]` | read, verify or export the receipt chain |
 | `memoryd stats --seconds 30` | CPU and memory of memoryd and the capture service |

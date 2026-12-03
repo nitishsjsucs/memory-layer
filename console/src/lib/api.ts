@@ -168,6 +168,15 @@ export interface VerifyResult {
   head: string | null
 }
 
+export interface ForgetResult {
+  from: string
+  to: string
+  index: { moments: number; by_source: Partial<Record<Source, number>> }
+  capture: Record<string, number> | null
+  capture_error: string | null
+  receipt_id: number
+}
+
 export interface Consent {
   id: string
   client_id: string
@@ -443,6 +452,7 @@ export const api = {
   status: () => request<Status>("GET", "/v1/status"),
   pause: (minutes: number | null) => request<PauseState>("POST", "/v1/pause", { minutes }),
   resume: () => request<PauseState>("POST", "/v1/resume"),
+  forget: (lastMinutes: number) => request<ForgetResult>("POST", "/v1/forget", { last_minutes: lastMinutes }),
   ingest: () => request<IngestResult>("POST", "/v1/ingest"),
 
   agents: () =>

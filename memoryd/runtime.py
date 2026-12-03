@@ -96,6 +96,31 @@ class Runtime:
                 self.recording = None
             return {"recording": self.recording, "error": self.capture_control_error}
 
+    def forget(self, start: datetime, end: datetime) -> dict:
+        """Delete [start, end] everywhere: memory.sqlite (moments, chunks, vectors) and the capture service's raw data.
+
+        The index side runs first and records the range as forgotten, so even if the capture service is down or refuses,
+        nothing from the range is ingested again. Leaves one receipt (an owner action: range and counts, no content).
+        """
+        from .db import iso
+
+        if start >= end:
+            raise ValueError("from must be before to")
+        with self._ingest_lock:
+            idx = self.index.delete_range(start, end)
+            try:
+                cap = CaptureControl(self.capture).delete_range(start, end)
+                cap_summary = {k: v for k, v in cap.items() if isinstance(v, int) and v}
+                cap_error = None
+            except CaptureError as e:
+                cap_summary, cap_error = None, str(e)
+        rec = self.ledger.receipts.append({
+            "ts": iso(self.clock()), "tool": "forget", "client_id": "owner", "decision": "allow", "reason": "owner_forget",
+            "range": {"from": iso(start), "to": iso(end)}, "released": [],
+            "deleted": {"index": idx, "capture": cap_summary, "capture_error": cap_error},
+        })
+        return {"from": iso(start), "to": iso(end), "index": idx, "capture": cap_summary, "capture_error": cap_error, "receipt_id": rec["seq"]}
+
     def _control_loop(self, interval: float) -> None:
         while True:
             try:

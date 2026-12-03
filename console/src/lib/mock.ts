@@ -865,6 +865,13 @@ function route(method: string, path: string, body: unknown): unknown {
     s.pausedUntil = null
     return { paused: false, paused_until: null }
   }
+  if (method === "POST" && p === "/v1/forget") {
+    const minutes = b.last_minutes
+    if (typeof minutes !== "number" || minutes < 1) bad(400, "last_minutes must be a whole number from 1 to 10080")
+    const to = Date.now()
+    const from = to - (minutes as number) * MIN
+    return { from: iso(from), to: iso(to), index: { moments: 0, by_source: {} }, capture: {}, capture_error: null, receipt_id: 0 }
+  }
   if (method === "POST" && p === "/v1/ingest") {
     s.lastIngest = Date.now()
     return { fetched: 0, added: 0, duplicates: 0, excluded: 0, masked: {}, purged: 0, errors: [], seconds: 0.02 }

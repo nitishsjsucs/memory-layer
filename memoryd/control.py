@@ -100,6 +100,22 @@ def register_control(mcp, rt, console_token: str) -> None:
         out = rt.ledger.pause.resume()
         return {**out, "capture": rt.reconcile_capture()}
 
+    @route("/v1/forget", ["POST"])
+    def forget(request, body):
+        from datetime import timedelta
+
+        now = rt.clock()
+        if body.get("last_minutes") is not None:
+            minutes = body["last_minutes"]
+            if not isinstance(minutes, int) or not 1 <= minutes <= 7 * 24 * 60:
+                raise ValueError("last_minutes must be a whole number from 1 to 10080")
+            start, end = now - timedelta(minutes=minutes), now
+        elif body.get("from") and body.get("to"):
+            start, end = parse_ts(body["from"]), parse_ts(body["to"])
+        else:
+            raise ValueError("give last_minutes, or from and to")
+        return rt.forget(start, end)
+
     @route("/v1/ingest", ["POST"])
     def ingest(request, body):
         if s.retrieval != "index":

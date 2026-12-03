@@ -94,6 +94,7 @@ class CaptureError(RuntimeError):
 class CaptureClient:
     def __init__(self, base_url: str, api_key: str | None, timeout: float = 5.0, http: httpx.Client | None = None):
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        self._external_http = http is not None
         if http is not None:  # tests pass a starlette TestClient (an httpx.Client) bound to the fixture app
             http.headers.update(headers)
         self._http = http or httpx.Client(base_url=base_url, headers=headers, timeout=timeout)
@@ -163,6 +164,7 @@ class CaptureControl:
 
     def __init__(self, client: CaptureClient):
         self._http = client._http
+        self._slow = {} if getattr(client, "_external_http", False) else {"timeout": 60}  # deletes can take a while
 
     def _post(self, path: str, body: dict | None = None) -> None:
         try:
@@ -192,6 +194,18 @@ class CaptureControl:
             "screen": any(m.get("active") and not m.get("user_disabled") for m in mons),
             "audio": any(d.get("is_running") for d in devices),
         }
+
+    def delete_range(self, start: datetime, end: datetime) -> dict:
+        """Delete everything the capture service holds in [start, end]: screenshots, audio files and their rows."""
+        body = {"start": start.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+                "end": end.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"), "local_only": True}
+        try:
+            r = self._http.post("/data/delete-range", json=body, **self._slow)
+        except httpx.HTTPError as e:
+            raise CaptureError(f"capture service unreachable: {e}") from e
+        if r.status_code >= 400:
+            raise CaptureError(f"capture service refused the delete ({r.status_code})")
+        return r.json()
 
     def pause(self) -> None:
         for m in self.monitors():

@@ -3,7 +3,7 @@
 Daemon:   serve, dev, demo, try, fixture-capture
 Agents:   connect, revoke
 Memory:   ingest, search, lens
-User:     consent, pause, resume
+User:     consent, pause, resume, forget
 Audit:    receipts, doctor, stats
 """
 
@@ -240,6 +240,38 @@ def cmd_consent(args) -> int:
     return 0
 
 
+def cmd_forget(args) -> int:
+    from datetime import timedelta
+
+    from .capture import parse_ts
+
+    rt = _rt()
+    now = rt.clock()
+    if args.last:
+        unit = args.last[-1]
+        n = int(args.last[:-1])
+        delta = {"m": timedelta(minutes=n), "h": timedelta(hours=n), "d": timedelta(days=n)}.get(unit)
+        if delta is None:
+            print("--last takes a number and m, h or d, e.g. 15m, 2h, 1d", file=sys.stderr)
+            return 2
+        start, end = now - delta, now
+    elif args.start and args.end:
+        start, end = parse_ts(args.start), parse_ts(args.end)
+    else:
+        print("Give --last (15m, 2h, 1d) or --from and --to.", file=sys.stderr)
+        return 2
+    if not args.yes:
+        answer = input(f"Permanently delete everything from {start.astimezone():%Y-%m-%d %H:%M} to {end.astimezone():%H:%M} "
+                       "in Memory Layer and the capture service? [y/N] ")
+        if answer.strip().lower() not in ("y", "yes"):
+            print("Nothing deleted.")
+            return 1
+    out = rt.forget(start, end)
+    cap = out["capture"] if out["capture"] is not None else f"not deleted ({out['capture_error']}); ingest will skip this range"
+    print(f"Forgot {out['index']['moments']} moments from the index; capture service: {cap}. Receipt #{out['receipt_id']}.")
+    return 0
+
+
 def cmd_pause(args) -> int:
     rt = _rt()
     st = rt.ledger.pause.pause(rt.clock(), args.minutes)
@@ -340,6 +372,12 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--for", dest="duration", choices=["once", "1h", "today", "7d"], default="1h")
     sp.add_argument("--status", default="pending", choices=["pending", "approved", "denied", "expired", "revoked", "used", "all"])
     sp.set_defaults(fn=cmd_consent)
+    sp = sub.add_parser("forget", help="permanently delete a time range from the index and the capture service")
+    sp.add_argument("--last", help="e.g. 15m, 2h, 1d")
+    sp.add_argument("--from", dest="start", help="ISO time")
+    sp.add_argument("--to", dest="end", help="ISO time")
+    sp.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    sp.set_defaults(fn=cmd_forget)
     sp = sub.add_parser("pause", help="deny all agent requests and stop ingest")
     sp.add_argument("--minutes", type=int, help="resume automatically after this many minutes")
     sp.set_defaults(fn=cmd_pause)

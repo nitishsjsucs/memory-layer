@@ -109,6 +109,7 @@ class Exclusions:
 class IngestRules:
     redact: tuple[str, ...] = ("API_KEY", "CARD")
     exclude: Exclusions = Exclusions()
+    retention_days: int | None = None  # moments older than this are deleted from memory.sqlite; None keeps them
 
 
 @dataclass(frozen=True)
@@ -259,8 +260,11 @@ def grant_from_dict(purpose: str, raw: dict) -> Grant:
 
 def _ingest(raw) -> IngestRules:
     raw = raw or {}
-    if not isinstance(raw, dict) or set(raw) - {"redact", "exclude"}:
-        raise PolicyError("ingest may only contain redact and exclude")
+    if not isinstance(raw, dict) or set(raw) - {"redact", "exclude", "retention_days"}:
+        raise PolicyError("ingest may only contain redact, exclude and retention_days")
+    retention = raw.get("retention_days")
+    if retention is not None and (not isinstance(retention, int) or not 1 <= retention <= 3650):
+        raise PolicyError("ingest.retention_days must be a whole number of days from 1 to 3650")
     redact_types = tuple(t.upper() for t in raw.get("redact", ["API_KEY", "CARD"]))
     if not set(redact_types) <= set(REDACT_TYPES):
         raise PolicyError(f"ingest.redact may only use {sorted(REDACT_TYPES)}")
@@ -268,6 +272,7 @@ def _ingest(raw) -> IngestRules:
     if not isinstance(ex, dict) or set(ex) - {"apps", "window_globs", "url_domains"}:
         raise PolicyError("ingest.exclude may only contain apps, window_globs and url_domains")
     return IngestRules(
+        retention_days=retention,
         redact=redact_types,
         exclude=Exclusions(
             apps=_as_set(ex.get("apps") or [], "ingest.exclude.apps", lower=True) or frozenset(),

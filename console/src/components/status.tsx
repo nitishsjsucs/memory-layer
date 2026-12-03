@@ -1,10 +1,21 @@
-import { ChevronDown, Pause, Play, PlugZap, RefreshCw, ShieldAlert } from "lucide-react"
+import { useState } from "react"
+import { ChevronDown, Eraser, Pause, Play, PlugZap, RefreshCw, ShieldAlert } from "lucide-react"
 import { api, TRANSPORT, type ApiError, type Status } from "@/lib/api"
 import { useAction, useAppData } from "@/lib/app-data"
 import { fmtIn, fmtNumber, fmtTime } from "@/lib/format"
 import { useNow } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -82,7 +93,7 @@ export function PauseControl({ size = "sm", align = "end" }: { size?: "sm" | "xs
       </DropdownMenuTrigger>
       <DropdownMenuContent align={align} className="w-56">
         <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
-          Every agent request is denied and capture ingest stops.
+          Every agent request is denied, and recording and ingest stop.
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => act(() => api.pause(15), "Paused for 15 minutes")}>For 15 minutes</DropdownMenuItem>
@@ -90,6 +101,73 @@ export function PauseControl({ size = "sm", align = "end" }: { size?: "sm" | "xs
         <DropdownMenuItem onSelect={() => act(() => api.pause(null), "Paused until you resume")}>Until I resume</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+}
+
+const FORGET_CHOICES: { minutes: number; label: string }[] = [
+  { minutes: 15, label: "the last 15 minutes" },
+  { minutes: 60, label: "the last hour" },
+  { minutes: 24 * 60, label: "the last 24 hours" },
+]
+
+/** Permanently delete a recent time range from Memory Layer's index and the capture service, after a confirmation. */
+export function ForgetControl({ size = "sm", align = "end" }: { size?: "sm" | "xs"; align?: "start" | "end" }) {
+  const { status, error } = useAppData()
+  const act = useAction()
+  const [choice, setChoice] = useState<(typeof FORGET_CHOICES)[number] | null>(null)
+  const disabled = !status || !!error
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="outline" size={size} disabled={disabled}>
+            <Eraser />
+            Forget
+            <ChevronDown className="opacity-60" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align={align} className="w-60">
+          <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+            Delete what was captured, from Memory Layer and the capture service. This cannot be undone.
+          </DropdownMenuLabel>
+          <DropdownMenuSeparator />
+          {FORGET_CHOICES.map((c) => (
+            <DropdownMenuItem key={c.minutes} onSelect={() => setChoice(c)}>
+              Forget {c.label}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <AlertDialog open={!!choice} onOpenChange={(o) => !o && setChoice(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Forget {choice?.label}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Every screenshot, transcript and indexed moment from {choice?.label} is deleted for good, and Memory Layer will
+              never re-import it. A receipt records the time range and the counts, but none of the content.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep it</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                const c = choice
+                setChoice(null)
+                if (c)
+                  void act(
+                    () => api.forget(c.minutes),
+                    (r) =>
+                      `Forgot ${r.index.moments} moment${r.index.moments === 1 ? "" : "s"}` +
+                      (r.capture_error ? " (the capture service kept its copy; it will not be re-imported)" : ""),
+                  )
+              }}
+            >
+              Forget
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
   )
 }
 

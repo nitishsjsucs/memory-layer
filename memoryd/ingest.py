@@ -34,6 +34,8 @@ class IngestReport:
     duplicates: int = 0
     excluded: int = 0
     purged: int = 0
+    expired: int = 0
+    forgotten_skipped: int = 0
     embedded: int = 0
     masked: Counter = field(default_factory=Counter)
     per_type: dict = field(default_factory=dict)
@@ -43,7 +45,7 @@ class IngestReport:
     def to_dict(self) -> dict:
         return {
             "fetched": self.fetched, "added": self.added, "duplicates": self.duplicates, "excluded": self.excluded,
-            "purged": self.purged, "embedded": self.embedded, "masked": dict(self.masked), "per_type": self.per_type, "errors": self.errors,
+            "purged": self.purged, "expired": self.expired, "forgotten_skipped": self.forgotten_skipped, "embedded": self.embedded, "masked": dict(self.masked), "per_type": self.per_type, "errors": self.errors,
             "seconds": round(self.seconds, 3),
         }
 
@@ -63,6 +65,9 @@ class Ingestor:
         rules = self.policy().ingest
         rep.purged = self.index.sync_exclusions(rules.exclude)
         now = self.clock()
+        rep.expired = self.index.apply_retention(rules.retention_days, now)
+        cutoff = now - timedelta(days=rules.retention_days) if rules.retention_days else None
+        forgotten = self.index.forgotten()
         counted: set[str] = set()  # one moment can come back under two content types; count it once
         for ct in CONTENT_TYPES:
             cursor = self.index.cursor(ct)
@@ -86,6 +91,11 @@ class Ingestor:
                     counted.add(m.ref)
                     if rules.exclude.matches(m.app, m.window, m.url):
                         rep.excluded += fresh
+                        continue
+                    if cutoff is not None and m.ts < cutoff:
+                        continue  # past the index's retention: never re-added from the capture service
+                    if forgotten and self.index.is_forgotten(m.ts, forgotten):
+                        rep.forgotten_skipped += fresh
                         continue
                     r = redact(m.text, rules.redact)
                     if fresh:

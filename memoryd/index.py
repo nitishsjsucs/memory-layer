@@ -8,6 +8,7 @@ Text is stored after ingest-time redaction, and excluded moments are never store
 
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -209,6 +210,43 @@ class MemoryIndex:
                 c.execute(f"DELETE FROM chunk_vecs WHERE chunk_id IN (SELECT id FROM chunks WHERE moment_id IN ({','.join('?' * len(part))}))", part)
                 c.execute(f"DELETE FROM chunks WHERE moment_id IN ({','.join('?' * len(part))})", part)
                 c.execute(f"DELETE FROM moments WHERE id IN ({','.join('?' * len(part))})", part)
+        return len(ids)
+
+    def _delete_ids(self, c, ids: list[int]) -> None:
+        for i in range(0, len(ids), 500):
+            part = ids[i: i + 500]
+            qs = ",".join("?" * len(part))
+            c.execute(f"DELETE FROM chunk_vecs WHERE chunk_id IN (SELECT id FROM chunks WHERE moment_id IN ({qs}))", part)
+            c.execute(f"DELETE FROM chunks WHERE moment_id IN ({qs})", part)
+            c.execute(f"DELETE FROM moments WHERE id IN ({qs})", part)
+
+    def delete_range(self, start: datetime, end: datetime) -> dict:
+        """Delete every moment in [start, end] (with its chunks and vectors) and remember the range as forgotten,
+        so ingest never brings it back even if the capture service still holds a copy."""
+        with self.db.tx(immediate=True) as c:
+            rows = c.execute("SELECT id, source FROM moments WHERE ts BETWEEN ? AND ?", (to_us(start), to_us(end))).fetchall()
+            self._delete_ids(c, [r[0] for r in rows])
+            ranges = self.forgotten()
+            ranges.append((to_us(start), to_us(end)))
+            c.execute("INSERT INTO meta(key, value) VALUES ('forgotten', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                      (json.dumps(sorted(ranges)),))
+        return {"moments": len(rows), "by_source": dict(Counter(r[1] for r in rows))}
+
+    def forgotten(self) -> list[tuple[int, int]]:
+        raw = self.get_meta("forgotten")
+        return [tuple(x) for x in json.loads(raw)] if raw else []
+
+    def is_forgotten(self, ts: datetime, ranges: list[tuple[int, int]] | None = None) -> bool:
+        t = to_us(ts)
+        return any(a <= t <= b for a, b in (ranges if ranges is not None else self.forgotten()))
+
+    def apply_retention(self, days: int | None, now: datetime) -> int:
+        if not days:
+            return 0
+        cutoff = to_us(now) - days * 86_400_000_000
+        with self.db.tx(immediate=True) as c:
+            ids = [r[0] for r in c.execute("SELECT id FROM moments WHERE ts < ?", (cutoff,))]
+            self._delete_ids(c, ids)
         return len(ids)
 
     def sync_exclusions(self, ex: Exclusions) -> int:

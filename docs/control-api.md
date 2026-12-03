@@ -44,6 +44,12 @@ A timed pause restarts recording when it runs out. memoryd checks every 5 second
 `POST /v1/resume` → `{"paused": false, "paused_until": null, "capture": {"recording": {…}, "error": null}}`. memoryd only
 restarts the recording it stopped itself. Audio devices can take a couple of seconds to come back.
 
+`POST /v1/forget` body `{"last_minutes": 60}` or `{"from": "…Z", "to": "…Z"}` →
+`{"from", "to", "index": {"moments": 12, "by_source": {…}}, "capture": {"frames_deleted": 40, …} | null, "capture_error": null | "…", "receipt_id": 31}`.
+- It permanently deletes the range from memory.sqlite (moments, chunks, vectors) and from the capture service.
+- The range is remembered, so ingest never re-imports it, even when the capture service could not delete its copy (`capture_error`).
+- One receipt (tool `forget`, client `owner`) records the range and the counts.
+
 `POST /v1/ingest` → runs one ingest pass now:
 `{"fetched": 17, "added": 16, "duplicates": 0, "excluded": 1, "masked": {"API_KEY": 1, "CARD": 1}, "purged": 0, "errors": [], "seconds": 0.05}`
 
