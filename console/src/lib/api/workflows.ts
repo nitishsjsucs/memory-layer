@@ -31,7 +31,8 @@ export interface ProcedureItem {
   expired?: boolean
   /** Its moment is no longer in memory, so the quote is not shown. */
   sourceUnavailable?: boolean
-  userEdited?: boolean
+  /** The owner's: true when they edited it, "variables" when they made a variable in it. Agents keep off both. */
+  userEdited?: boolean | "variables"
 }
 
 export interface TimingBoundary {
@@ -70,7 +71,7 @@ export interface Stage {
   observedOccurrences: number
   observedDays: number
   evidence: EvidencePoint[]
-  userEdited?: boolean
+  userEdited?: boolean | "variables"
   /** Forget or a new exclusion removed all of this step's evidence. Not shared with agents. */
   evidenceDeleted?: boolean
   /** All of this step's evidence expired under retention. Not shared with agents. */
@@ -138,6 +139,70 @@ export interface Quality {
   reasons: string[]
 }
 
+export type VariableKind = "input" | "output"
+
+/** A moment a variable's example value came from. */
+export interface VariableSource {
+  ref: string
+  timestamp: string
+}
+
+/**
+ * One run's value of a variable, as captured text. A field path names where it was selected: "trigger",
+ * "stages[1].description", "stages[1].procedure[0]" (zero-based).
+ */
+export interface VariableExample {
+  /** Absent when memory no longer holds a moment it came from (`sourceUnavailable`). */
+  value?: string
+  field: string
+  sources: VariableSource[]
+  /** The fields where this value was replaced by the variable's name (deleting the variable puts it back there). */
+  appliedIn?: string[]
+  sourceUnavailable?: boolean
+  /**
+   * The value is in no verified quote, so `sources` are every moment its step (or, for a workflow-level field, the
+   * workflow) cites: forgetting any of them removes the example.
+   */
+  unquoted?: boolean
+}
+
+/** Something that changes between runs, made or accepted by the owner. The text writes it as "{name}". */
+export interface WorkflowVariable {
+  id: string
+  kind: VariableKind
+  name: string
+  description: string
+  examples: VariableExample[]
+  createdAt: string
+  /** Accepted from the workflow agents' suggestion. */
+  suggested?: boolean
+  /** The field paths whose text writes "{name}" (memoryd computes it for the owner's view). */
+  uses?: string[]
+}
+
+/** A variable the workflow agents proposed: every example was found in a verified quote of the step it names. */
+export interface VariableSuggestion {
+  id: string
+  kind: VariableKind
+  name: string
+  description: string
+  examples: VariableExample[]
+}
+
+/** One owner operation on a workflow's variables (the request body below, less the revision). */
+export type VariableOp =
+  | { action: "create"; name: string; kind: VariableKind; description?: string; field: string; value: string; everywhere?: boolean }
+  | { action: "add_example"; variable_id: string; field: string; value: string; everywhere?: boolean }
+  | { action: "update"; variable_id: string; name?: string; kind?: VariableKind; description?: string }
+  | { action: "remove_example"; variable_id: string; example: number }
+  | { action: "apply"; variable_id: string }
+  | { action: "delete"; variable_id: string }
+  | { action: "accept"; suggestion_id: string; name?: string; kind?: VariableKind; description?: string; everywhere?: boolean }
+  | { action: "dismiss"; suggestion_id: string }
+
+/** Request body for POST /v1/workflows/{id}/variables: refused (409) when `expected_revision` is stale. */
+export type VariableAction = VariableOp & { expected_revision: number }
+
 export interface CatalogWorkflow extends WorkflowMarkers {
   id: string
   title: string
@@ -168,11 +233,17 @@ export interface CatalogWorkflow extends WorkflowMarkers {
   reviewStatus: ReviewStatus
   reviewNote?: string
   archived?: boolean
-  userEdits?: Record<string, boolean>
+  userEdits?: Record<string, boolean | "variables">
   userCorrection?: string | null
   userEditedAt?: string
   correctedAt?: string
   restoredFrom?: number
+  /** The owner's variables. Newer memoryd only. */
+  variables?: WorkflowVariable[]
+  /** What the workflow agents suggest, until the owner uses or dismisses it. Newer memoryd only. */
+  variableSuggestions?: VariableSuggestion[]
+  /** Suggestion names the owner dismissed (lowercase): not offered again. */
+  dismissedVariables?: string[]
 }
 
 export interface WorkflowSummary extends WorkflowMarkers {
@@ -202,6 +273,9 @@ export interface WorkflowSummary extends WorkflowMarkers {
   lastChangedBy: string
   /** Newer memoryd only. */
   sharing?: Sharing
+  /** How many variables the owner has, and how many the agents suggest. Newer memoryd only. */
+  variables?: number
+  variableSuggestions?: number
 }
 
 export interface WorkflowList {
@@ -231,6 +305,8 @@ export interface GuideDraft {
   exceptions: string[]
   completion: string[]
   questions: string[]
+  /** The workflow's variables by name (no example values), when it has any. */
+  inputsAndOutputs?: { name: string; kind: VariableKind; description: string; usedIn: string[] }[]
   workflowId: string
   workflowRevision: number
   createdAt: string
@@ -298,6 +374,9 @@ export const workflowsApi = {
   workflow: (id: string) => request<WorkflowDetail>("GET", `/v1/workflows/${enc(id)}`),
   editWorkflow: (id: string, body: WorkflowEdit) =>
     request<{ workflow: CatalogWorkflow }>("POST", `/v1/workflows/${enc(id)}/edit`, body),
+  /** One owner operation on a workflow's variables; answers with the workflow as the owner sees it. */
+  workflowVariables: (id: string, body: VariableAction) =>
+    request<{ workflow: CatalogWorkflow }>("POST", `/v1/workflows/${enc(id)}/variables`, body),
   correctWorkflow: (id: string, correction: string | null, answers?: { question: string; answer: string }[]) =>
     request<{ workflow: CatalogWorkflow }>("POST", `/v1/workflows/${enc(id)}/correct`, { correction, answers }),
   workflowMarkdown: (id: string) => request<{ markdown: string }>("GET", `/v1/workflows/${enc(id)}/markdown`),

@@ -88,8 +88,8 @@ TOOLS = (
     Tool(
         name="get_workflow",
         description="One workflow in full: each step's procedure (actions, inputs, outputs, decisions, checks) with the verified source quote,\n"
-                    "timing per run, variations, handoffs, bottlenecks, open questions and the user's own notes. Use it to write a how-to,\n"
-                    "prepare to do the work, or automate it.",
+                    "timing per run, variations, handoffs, bottlenecks, open questions, the user's own notes, and its variables: what\n"
+                    "changes between runs, written {name} in the text. Use it to write a how-to, prepare to do the work, or automate it.",
         summary="one of those workflows in full.",
         args=(Arg("purpose", str, "Why you need it, e.g. workflow_mapping.", required=True),
               Arg("workflow_id", str, "An id from find_workflows.", required=True)),

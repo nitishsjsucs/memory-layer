@@ -8,6 +8,10 @@ could have read itself:
   written from moments it may not see ("part of this workflow is outside your access");
 - none are: nothing, counted as withheld.
 A step whose evidence was deleted or has expired cites nothing that can be checked against a scope, so it is withheld.
+A fully visible workflow comes with the owner's variables (name, kind, description, where used; its text already
+writes them as "{name}"). Their example values are captured text, released only as quotes are: with the `text` field,
+when every moment the value came from is inside the scope, masked, charged to the budget and listed on the receipt. A
+partial workflow gets no variables, and an agent's unaccepted suggestions are never released.
 Archived and unreviewed workflows are never released; an unreviewed one is counted as `not_reviewed`, never named.
 Memory Layer's own workflow agents read the catalog through the workspace instead, unaffected by review.
 """
@@ -20,6 +24,7 @@ from ..db import iso
 from ..index import MemoryIndex
 from ..policy import Exclusions, Grant
 from ..scope import in_scope
+from . import variables as vm
 from .evidence import cited_refs, stage_refs
 
 PARTIAL_NOTE = "Part of this workflow is outside your access, so its name and summary are withheld."
@@ -41,8 +46,40 @@ def releasable(workflows: list[dict]) -> tuple[list[dict], dict[str, str]]:
 
 
 def visible_refs(index: MemoryIndex, workflows: list[dict], g: Grant, start: datetime, end: datetime, ex: Exclusions | None) -> dict:
-    refs = set().union(*(cited_refs(w) for w in workflows)) if workflows else set()
+    """The cited moments (and the moments the owner's variable examples came from) inside the agent's scope."""
+    refs = set().union(*(cited_refs(w) | _example_refs(w) for w in workflows)) if workflows else set()
     return {ref: m for ref, m in index.moments_by_refs(refs).items() if in_scope(m, g, start, end, ex)[0]}
+
+
+def _example_refs(w: dict) -> set[str]:
+    return vm.refs({"variables": w.get("variables") or []})  # the owner's variables only, never suggestions
+
+
+def release_variables(w: dict, visible: dict, rel) -> list[dict]:
+    """The owner's variables for an agent that sees the whole workflow (see the module docstring). Each variable is one
+    entry, whole or left out (the release is then truncated): its name, kind, description and where it is used, and,
+    when the grant releases `text`, its examples (possibly none). An example value is captured text, so only one whose
+    moments are all inside the agent's scope is in the entry, and each released value is cited to them."""
+    out = []
+    for v in w.get("variables") or []:
+        if not v.get("name") or v.get("kind") not in vm.KINDS:
+            continue
+        values, sources = [], []
+        for e in v.get("examples") or []:
+            src = [x.get("ref") for x in e.get("sources") or []]
+            if e.get("value") and src and all(r in visible for r in src):
+                values.append(e["value"])
+                sources.append(src)
+        e = rel.entry({"name": (v["name"], 100, None), "description": (v.get("description"), 300, None),
+                       "used_in": ([vm.label(p) for p in vm.uses(w, v["name"])], 60, None), "examples": (values, 200, "text")})
+        if e is None or not e.get("name"):
+            continue
+        for value, src in zip(e.get("examples") or [], sources):  # the masked value as released, to its first moment
+            rel.cite(visible[src[0]], value)
+            for r in src[1:]:
+                rel.cite(visible[r])
+        out.append({"name": e["name"], "kind": v["kind"], **{k: e[k] for k in ("description", "used_in", "examples") if k in e}})
+    return out
 
 
 def matches(w: dict, q: str | None) -> bool:
@@ -136,6 +173,7 @@ def release_workflow(w: dict, g: Grant, visible: dict, rel, *, detail: bool) -> 
                                        if (e := rel.entry({"what": (r.get("summary"), 200, None)})) is not None]}
         if w.get("userCorrection") and "text" in f:
             item["owner_notes"] = rel.put(w["userCorrection"], 800)
+        item["variables"] = release_variables(w, visible, rel)
     if full:
         if w.get("evidenceExpired"):  # retention ended some quotes; the steps and timings they supported are kept
             item["evidence_expired"] = True

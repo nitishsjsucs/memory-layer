@@ -170,6 +170,7 @@ memoryd/
     catalog.py      catalog.json: atomic publish, stable ids, owner edits and corrections kept, history, forget
     agents.py       runs the four agents (Claude Code headless, one MCP server: memoryd); record and replay
     prompts/        the agents' instructions
+    variables.py    inputs and outputs: values in the text become {name} references; checks agents' suggestions
     release.py      what an outside agent may see of a workflow, by its own scope
     activity.py     work sessions and the activity overview the agents start from
     drafting.py     Markdown export, skill and guide drafts, skill install

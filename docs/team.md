@@ -214,8 +214,9 @@ Code: `memoryd/team/` (`crypto`, `identity`, `space`, `library`, `projection`, `
   item; so does a status note for the same project. Decisions and handoffs are new items each time.
 - **Projection.** Blocks follow the design's table; edits are given per block in the shape the preview shows. A quote
   stays only next to the unedited detail it was verified for; quotes and timing cannot be edited, only turned off.
-  Timing is minutes per run computed from the runs' boundaries (never the timestamps or run summaries). The catalog
-  has no variables yet; the projection reads a `variables` list when it appears. A skill draft is shared only if its
+  Timing is minutes per run computed from the runs' boundaries (never the timestamps or run summaries). Variables
+  are the owner's (never the agents' suggestions): names by default; with the example-values block on, one example
+  value per variable, masked, whose moment is listed on the share receipt like a quote. A skill draft is shared only if its
   workflow is reviewed, without the local "Memory Layer source" section. Archived workflows are not shared. The
   projection reads the catalog's owner record (`rt.catalog.owner_record`), so a quote whose moment has left the index
   is not there to share; the citations kept for Forget come from the stored record. Every projected string (the

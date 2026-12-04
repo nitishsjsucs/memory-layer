@@ -11,7 +11,7 @@ kind `memoryd/redact.py` knows, and every URL in it loses its credentials, query
 function ingest stores URLs with (`ingest.clean_url`). The counts are shown in the preview.
 
 From the workflow record this reads only: title, description, trigger, outcome, apps, variations, handoffs,
-openQuestions, variables (when the catalog has them), stages (name, description, apps, openQuestions, timing runs'
+openQuestions, variables (the owner's: names, and one example's value and source moment), stages (name, description, apps, openQuestions, timing runs'
 boundary timestamps, procedure kind/text/quote/ref/timestamp), reviewStatus, and the `timestamp`/`ref` of every
 citation (kept on the owner's machine for Forget, never put in the projection).
 """
@@ -172,16 +172,23 @@ def _timing(t) -> dict | None:
 
 
 # ---------------------------------------------------------------------------------------------- a workflow
-def _variables(w: dict) -> list[tuple[str, str | None]]:
+def _variables(w: dict) -> list[tuple[str, str | None, dict | None]]:
+    """(name, one example value, the moment that value came from) for each of the owner's variables. The catalog
+    stores {name, examples: [{value, sources: [{ref, timestamp}]}]} (workflows/variables.py); an example whose moment
+    is gone has no value in the owner's record and is skipped. Never the agents' unaccepted suggestions."""
     out = []
     for v in w.get("variables") or [] if isinstance(w.get("variables"), list) else []:
         if isinstance(v, str):
-            out.append((v, None))
+            out.append((v, None, None))
         elif isinstance(v, dict) and isinstance(v.get("name"), str):
-            ex = v.get("example")
-            if ex is None and isinstance(v.get("examples"), list) and v["examples"]:
-                ex = v["examples"][0]
-            out.append((v["name"], ex if isinstance(ex, str) else None))
+            ex, src = v.get("example"), None
+            if ex is None and isinstance(v.get("examples"), list):
+                first = next((e for e in v["examples"] if isinstance(e, str) or (isinstance(e, dict) and isinstance(e.get("value"), str))), None)
+                if isinstance(first, dict):
+                    ex, src = first["value"], next(iter(first.get("sources") or []), None)
+                else:
+                    ex = first
+            out.append((v["name"], ex if isinstance(ex, str) else None, src if isinstance(src, dict) else None))
     return out[:MAX_ITEMS]
 
 
@@ -220,13 +227,13 @@ def workflow_values(w: dict) -> tuple[dict, dict[str, Masker], list[dict]]:
                      "trigger": o.text(w.get("trigger"), 1000) or "", "outcome": o.text(w.get("outcome"), 1000) or "",
                      "apps": o.texts(w.get("apps"), 80, 20)},
         "steps": steps,
-        "variables": [n for n in (ms["variables"].text(name, 120) for name, _ in variables) if n],
+        "variables": [n for n in (ms["variables"].text(name, 120) for name, *_ in variables) if n],
         "variations": ms["variations"].texts(w.get("variations"), 1000),
         "handoffs": ms["handoffs"].texts(w.get("handoffs"), 1000),
         "quotes": quotes,
         "timing": {"workflow": _timing(w.get("timing")), "steps": step_timing},
         "variable_examples": [{"name": n, "example": e} for n, e in
-                              ((ms["variable_examples"].text(n, 120), ms["variable_examples"].text(e, 400)) for n, e in variables if e) if n and e],
+                              ((ms["variable_examples"].text(n, 120), ms["variable_examples"].text(e, 400)) for n, e, _ in variables if e) if n and e],
         "open_questions": questions,
     }
     return values, ms, refs
@@ -381,6 +388,11 @@ def project_workflow(w: dict, options: dict | None = None) -> Projection:
     if "variables" in included:
         ex = {v["name"]: v["example"] for v in values["variable_examples"]} if "variable_examples" in included else {}
         wf["variables"] = [{"name": n, **({"example": ex[n]} if n in ex else {})} for n in values["variables"]]
+        if ex and "variable_examples" not in edited_blocks:  # captured text leaving the machine: on the receipt, like quotes
+            for name, _e, src in _variables(w):
+                shown = Masker().text(name, 120)
+                if src and src.get("ref") and shown in ex:
+                    released.append({"ref": src["ref"], "ts": src.get("timestamp"), "chars": len(ex[shown])})
     for k in ("variations", "handoffs"):
         if k in included:
             wf[k] = values[k]

@@ -13,6 +13,7 @@ import { Reuse } from "./reuse"
 import { StepsCard } from "./steps"
 import { VersionHistory } from "./history"
 import { ReviewBar } from "./review-bar"
+import { InputsAndOutputs, VariablesProvider } from "./variables"
 
 /** The catalog changed (an edit, a restore, a correction): the list and this panel refetch together. */
 const catalogChanged = () => invalidate("catalog")
@@ -34,35 +35,38 @@ export function WorkflowDetailPanel({ id, reviewing, queue, focus }: { id: strin
   }
   const w = d.data.workflow
   return (
-    <article aria-label={w.title} className="min-w-0 space-y-4">
-      {reviewing && <ReviewBar w={w} queue={queue} />}
-      {d.stale && <StaleNote state={d} />}
-      <Header w={w} sharing={d.data.sharing} onChanged={catalogChanged} />
-      <StepsCard w={w} sharing={d.data.sharing} />
-      {w.timing && <TimingCard timing={w.timing} />}
-      <Insights w={w} />
-      <Questions w={w} onChanged={catalogChanged} />
-      <Reuse d={d.data} onChanged={d.reload} />
-      <VersionHistory d={d.data} onChanged={catalogChanged} />
-      <section data-tour="workflow-agent" aria-labelledby="wf-release" className="flex gap-3 rounded-xl border border-sky-500/30 bg-sky-500/5 p-4">
-        <ShieldCheck className="mt-0.5 size-5 shrink-0 text-sky-600 dark:text-sky-400" aria-hidden />
-        <div className="space-y-1 text-[12.5px]">
-          <p id="wf-release" className="font-semibold">
-            What an agent can get
-          </p>
-          <p className="text-muted-foreground">
-            An agent with the <b className="text-foreground">workflow mapping</b> purpose calls <Code>find_workflows</Code> and{" "}
-            <Code>get_workflow</Code>. It gets this workflow only after you mark it reviewed, and then only through its own access: in
-            full if every moment it cites is inside that access, only the steps it could have read itself otherwise (without the title,
-            written from moments it may not see), or nothing. Steps whose evidence was deleted or expired are never given. Archived
-            workflows are never released. Every answer is masked and receipted.
-          </p>
-          <a href={href("/receipts", { workflow: w.id })} className="item-link inline-flex items-center gap-1 text-xs font-medium">
-            <ReceiptText className="size-3.5" aria-hidden /> Receipts that name this workflow
-          </a>
-        </div>
-      </section>
-    </article>
+    <VariablesProvider w={w} onChanged={catalogChanged}>
+      <article aria-label={w.title} className="min-w-0 space-y-4">
+        {reviewing && <ReviewBar w={w} queue={queue} />}
+        {d.stale && <StaleNote state={d} />}
+        <Header w={w} sharing={d.data.sharing} onChanged={catalogChanged} />
+        <StepsCard w={w} sharing={d.data.sharing} />
+        <InputsAndOutputs />
+        {w.timing && <TimingCard timing={w.timing} />}
+        <Insights w={w} />
+        <Questions w={w} onChanged={catalogChanged} />
+        <Reuse d={d.data} onChanged={d.reload} />
+        <VersionHistory d={d.data} onChanged={catalogChanged} />
+        <section data-tour="workflow-agent" aria-labelledby="wf-release" className="flex gap-3 rounded-xl border border-sky-500/30 bg-sky-500/5 p-4">
+          <ShieldCheck className="mt-0.5 size-5 shrink-0 text-sky-600 dark:text-sky-400" aria-hidden />
+          <div className="space-y-1 text-[12.5px]">
+            <p id="wf-release" className="font-semibold">
+              What an agent can get
+            </p>
+            <p className="text-muted-foreground">
+              An agent with the <b className="text-foreground">workflow mapping</b> purpose calls <Code>find_workflows</Code> and{" "}
+              <Code>get_workflow</Code>. It gets this workflow only after you mark it reviewed, and then only through its own access: in
+              full if every moment it cites is inside that access, only the steps it could have read itself otherwise (without the title,
+              written from moments it may not see), or nothing. Steps whose evidence was deleted or expired are never given. Archived
+              workflows are never released. Every answer is masked and receipted.
+            </p>
+            <a href={href("/receipts", { workflow: w.id })} className="item-link inline-flex items-center gap-1 text-xs font-medium">
+              <ReceiptText className="size-3.5" aria-hidden /> Receipts that name this workflow
+            </a>
+          </div>
+        </section>
+      </article>
+    </VariablesProvider>
   )
 }
 

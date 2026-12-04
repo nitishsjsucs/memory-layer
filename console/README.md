@@ -131,7 +131,9 @@ empty and error state, and says when what it shows is not current.
 retention took from it, the evidence grade, review status, archive, Markdown export), `steps.tsx` (the procedure and the
 exact quote each step was verified against, or why there is none, and the frames of the step's evidence), `review-bar.tsx` (review one after another: R, E, N),
 `markers.ts` (those notes in words, shared with Home), `insights.tsx` (time per run, bottlenecks, variations),
-`questions.tsx` (answers and corrections for the agents), `reuse.tsx` (skill and guide drafts; Install says where it
+`variables.tsx` (inputs and outputs: the owner's variables, the agents' suggestions, step text with variables as
+named chips, and making one from selected text or, from the keyboard, in its dialog), `questions.tsx` (answers and
+corrections for the agents), `reuse.tsx` (skill and guide drafts; Install says where it
 writes first) and `history.tsx` (earlier versions). `agents-panel.tsx` shows the four workflow agents at work (activity,
 drafts and their handoffs, refused saves), with Update now, Stop, the model, automatic updates and "About your work".
 The first start on a Mac asks first and says what is sent where (`run-button.tsx`). `day.tsx` shows one day as work
