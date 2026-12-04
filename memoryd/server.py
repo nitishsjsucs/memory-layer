@@ -77,7 +77,7 @@ def build_app(rt, console_token: str, host: str = "127.0.0.1"):
     routes += [r for r in apps[0].router.routes if getattr(r, "path", None) != "/mcp"]
     app = Starlette(routes=routes, lifespan=lifespan)
     app.add_middleware(CORSMiddleware, allow_origin_regex=CONSOLE_ORIGINS, allow_methods=["GET", "POST", "DELETE"],
-                       allow_headers=["Authorization", "Content-Type"], max_age=600)
+                       allow_headers=["Authorization", "Content-Type", "Last-Event-ID"], max_age=600)
     return app
 
 

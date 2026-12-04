@@ -91,7 +91,7 @@ def test_replay_and_the_sandbox_call_exactly_what_the_callers_server_lists(rt, t
     (tmp_path / "run").mkdir(exist_ok=True)
     (tmp_path / "run" / "dev-agent-tokens.json").write_text(json.dumps({"cursor": outside}))
     for name in PUBLIC:
-        args = {"purpose": "coding_help", "query": "webhook", "workflow_id": "x"}
+        args = {"purpose": "coding_help", "query": "webhook", "task": "fix the webhook", "workflow_id": "x"}
         assert rt.demo_agent("cursor", name, args)["receipt"]["tool"] == name
     with pytest.raises(ValueError, match="tool must be one of: " + ", ".join(PUBLIC)):
         rt.demo_agent("cursor", "workflow_workspace", {"action": "context"})
@@ -103,7 +103,7 @@ def test_replay_and_the_sandbox_call_exactly_what_the_callers_server_lists(rt, t
 
 
 # Valid arguments by name. A tool with a new required argument must add a value here (the test says which).
-SAMPLE = {"purpose": "workflow_mapping", "query": "refund", "workflow_id": "not-a-workflow", "action": "context"}
+SAMPLE = {"purpose": "workflow_mapping", "query": "refund", "task": "refund an order", "workflow_id": "not-a-workflow", "action": "context"}
 
 
 def test_every_valid_call_by_an_allowed_client_writes_exactly_one_receipt(rt):

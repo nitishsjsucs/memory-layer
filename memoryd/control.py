@@ -433,3 +433,7 @@ def register_control(mcp, rt, console_token: str) -> None:
             raise ValueError("agent and purpose are required")
         return gate.lens(body["agent"], body["purpose"], q=body.get("q"), time_range=body.get("time_range"),
                          view_from=_ts(body.get("from")), view_to=_ts(body.get("to")))
+
+    from .event_stream import register_events  # GET /v1/events: the console's live updates (server-sent events)
+
+    register_events(mcp, rt, console_token)
