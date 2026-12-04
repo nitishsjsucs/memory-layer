@@ -499,3 +499,7 @@ def register_control(mcp, rt, console_token: str) -> None:
     from .voice import register_voice  # voice answers: /v1/voice, /v1/voice/transcribe, /v1/workflows/{id}/voice/fill
 
     register_voice(mcp, rt, console_token)
+
+    from .skills.routes import register_skills  # skill learning: /v1/skills (the Skills screen), /v1/demo/skills/replay
+
+    register_skills(mcp, rt, console_token)

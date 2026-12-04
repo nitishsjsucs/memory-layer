@@ -15,6 +15,7 @@ import { homeApi } from "./home"
 import { memoryApi } from "./memory"
 import { policyApi } from "./policy"
 import { receiptsApi } from "./receipts"
+import { skillsApi } from "./skills" // skill learning
 import { statusApi } from "./status"
 import { workflowAgentsApi } from "./workflow-agents"
 import { workflowsApi } from "./workflows"
@@ -29,6 +30,7 @@ export const api = {
   ...consentApi,
   ...workflowsApi,
   ...workflowAgentsApi,
+  ...skillsApi, // skill learning
   // Sandbox only (memoryd dev)
   ...demoApi,
 }
@@ -44,3 +46,4 @@ export * from "./consent"
 export * from "./workflows"
 export * from "./workflow-agents"
 export * from "./demo"
+export * from "./skills" // skill learning

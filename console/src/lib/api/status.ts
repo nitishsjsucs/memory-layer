@@ -98,6 +98,8 @@ export interface ForgetPreview {
   agent_drafts: number
   stars: number
   agents_running: boolean
+  /** skill learning: the learned skill drafts this Forget deletes. Newer memoryd only. */
+  skills?: { id: string; name: string }[]
 }
 
 export interface Health {

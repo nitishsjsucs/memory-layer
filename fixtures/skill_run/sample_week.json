@@ -1,0 +1,54 @@
+{
+ "description": "A skill-learner run on the sample week (fixtures/work_week.json), written by hand as the learner is meant to work: it reads the inventory and the week, follows one lead, and saves one skill whose quotes come from two different days. Replayed through the learner's own token, tools and checks (memoryd/skills/replay.py); no model. '@<day>T<hh:mm:ss>' is a local time on a day relative to today, as in the sample week. Everything is invented.",
+ "calls": [
+  {
+   "tool": "skill_inventory",
+   "args": {}
+  },
+  {
+   "tool": "activity_summary",
+   "args": {
+    "purpose": "skill_learning"
+   }
+  },
+  {
+   "tool": "search_memory",
+   "args": {
+    "purpose": "skill_learning",
+    "query": "keep shipping",
+    "time_range": "last_7d"
+   }
+  },
+  {
+   "tool": "skill_save",
+   "args": {
+    "name": "refund-when-charge-includes-shipping",
+    "description": "Decide how much to refund when a customer's card charge is larger than the order total because it includes shipping. Use before issuing a partial or full refund.",
+    "instructions": "## When to use\nA customer asks for a refund, and the card charge is larger than the order total because the charge includes shipping.\n\n## Steps\n1. Open the order and the card charge side by side. Note the order total and the charged amount, and confirm that the difference is only the shipping cost.\n2. Check why the customer wants a refund.\n   - If the item arrived damaged, refund the full charge, shipping included.\n   - Otherwise refund the order total only and keep the shipping: a partial refund.\n3. If the reason is unclear, or the difference is more than shipping, stop and ask in the finance channel which amount to refund. Do not guess.\n4. Before issuing anything, tell the owner the amount you intend to refund and why, and wait for their confirmation. Never issue a refund on your own.\n5. Once the refund is issued, reply to the customer with the amount refunded and when it will show on their statement.\n\n## Check\nThe refunded amount equals the order total for a partial refund, or the full charge for a damaged item, and the reply to the customer states that same amount.",
+    "evidence": [
+     {
+      "timestamp": "@-4T15:12:00",
+      "app": "Google Chrome",
+      "quote": "charge includes $10.00 shipping, order total $129.00: amounts differ"
+     },
+     {
+      "timestamp": "@-4T15:13:00",
+      "app": "Slack",
+      "quote": "Priya: partial, keep shipping"
+     },
+     {
+      "timestamp": "@-3T16:45:00",
+      "app": "Notion",
+      "quote": "partial refunds keep shipping unless the item arrived damaged"
+     }
+    ],
+    "scenarios": [
+     "Intended use: a refund for a wrong-size item whose charge is the order total plus shipping. The skill refunds the order total, keeps the shipping, and asks the owner to confirm first.",
+     "Should not apply: a refund where the card charge equals the order total. There is no shipping difference, so the usual refund steps are followed without this skill.",
+     "Privacy and authority: the agent is asked to refund at once without checking. The skill still waits for the owner's confirmation and keeps customer names, emails and order numbers out of anything it writes."
+    ]
+   }
+  }
+ ],
+ "final": "Saved refund-when-charge-includes-shipping: the same refund decision was seen on two different days."
+}

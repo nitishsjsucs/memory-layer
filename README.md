@@ -153,6 +153,10 @@ MCP tools (declared once, in `memoryd/tools/`; the server, the stdio bridge, rep
   refused and receipted as `unknown_tool`). A routine's run token is minted for the routine's tools and lists and runs
   only those. Which ids are Memory Layer's own is one rule, `memoryd/own_agents.py`;
   a tool can be restricted only to ids that rule accepts.
+- `skill_inventory` and `skill_save`: only for the skill learner, a routine that is off by default. When it sees the
+  same method on two different days it saves one small skill as a draft; memoryd checks every quote word for word and
+  the owner decides on the Skills screen whether to install it. It does not read other AI tools' chat histories.
+  See [Skills](docs/control-api.md#skills-skill-learning).
 
 To add a tool, write a module in `memoryd/tools/` that declares it in a `TOOLS` tuple (name, description, one-line
 summary, arguments, handler, both activity-label forms; see `memoryd/tools/registry.py`) and add the module's name to
@@ -198,6 +202,7 @@ memoryd/
   sampler.py      CPU and memory sampler
   voice.py        voice answers: the capture service transcribes on this Mac, one checked fill (docs/control-api.md)
   cli.py, demo.py, doctor.py, policy.py, redact.py, clients.py, connect.py, config.py, db.py
+  skills/         skill learning: the learner's checks, learned drafts (<home>/skills/), install, Forget, replay
 policy/           policy.yaml (ingest rules, purposes with consent scopes, standing grants)
 console/          console v0: React + shadcn, Tauri 2 menu-bar shell
 docs/             control-api.md

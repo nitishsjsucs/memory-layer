@@ -201,6 +201,13 @@ function PreviewList({ p }: { p: ForgetPreview }) {
       )}
       {p.agent_drafts > 0 && <p>{plural(p.agent_drafts, "workflow agent draft")} that cite this time are emptied.</p>}
       {p.stars > 0 && <p>{plural(p.stars, "starred session")} in this time {p.stars === 1 ? "is" : "are"} removed.</p>}
+      {/* skill learning: drafts that quote this time are deleted (installed copies are the owner's files) */}
+      {p.skills && p.skills.length > 0 && (
+        <p>
+          {plural(p.skills.length, "learned skill draft")} {p.skills.length === 1 ? "quotes" : "quote"} this time and{" "}
+          {p.skills.length === 1 ? "is" : "are"} deleted: {p.skills.map((x) => x.name).join(", ")}.
+        </p>
+      )}
       {p.agents_running && (
         <p className="flex items-start gap-1.5 text-warn-fg">
           <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
