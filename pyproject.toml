@@ -13,6 +13,7 @@ dependencies = [
     "psutil>=5.9",
     "sqlite-vec>=0.1.6",
     "fastembed>=0.4",
+    "cryptography>=44",
 ]
 
 [project.scripts]

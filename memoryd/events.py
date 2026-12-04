@@ -13,6 +13,8 @@ Kinds in use (add new ones here, in one place):
   catalog     the workflow catalog changed                {revision}
   routine     one of memoryd's own agents changed state   {routine, state}
   assistant   the owner's assistant produced output       {chat_id}
+  team        the team library, a roster or the owner's    {space, change: library|roster|shared, added?, updated?, removed?}
+              shared items changed
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ import threading
 import time
 from collections import deque
 
-KINDS = frozenset({"ingest", "receipt", "consent", "pause", "forget", "catalog", "routine", "assistant"})
+KINDS = frozenset({"ingest", "receipt", "consent", "pause", "forget", "catalog", "routine", "assistant", "team"})
 _FORBIDDEN = frozenset({"text", "quote", "query", "window", "url", "title", "label", "detail", "note"})
 
 
