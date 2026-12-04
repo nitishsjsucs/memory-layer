@@ -23,7 +23,7 @@ import {
 } from "@/components/ui/sidebar"
 import { StatusDot } from "@/components/bits"
 import { Logo } from "@/components/logo"
-import { ConnectionBanner, ForgetControl, PauseControl, statusText, statusTone } from "@/components/status"
+import { ConnectionBanner, ForgetControl, LiveBadge, PauseControl, statusText, statusTone } from "@/components/status"
 import { SCREENS, type Screen } from "@/screens"
 import { tour, useTour } from "@/tour/store"
 
@@ -149,6 +149,7 @@ function TopStatus() {
           </span>
         )}
       </span>
+      <LiveBadge />
     </div>
   )
 }

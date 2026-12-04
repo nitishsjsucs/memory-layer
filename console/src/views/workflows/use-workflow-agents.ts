@@ -1,35 +1,46 @@
 import { useEffect, useRef, useState } from "react"
 import { api, type WorkflowAgentsStatus } from "@/lib/api"
-import { useConnection } from "@/lib/app-data"
+import { SAFETY_NET_MS, useConnection } from "@/lib/app-data"
 import { useAsync, type AsyncState } from "@/lib/hooks"
-import { invalidate } from "@/lib/live"
+import { invalidate, useLiveState, type Topic } from "@/lib/live"
 
+/** Only while the event stream is down (lib/live.ts). */
 const RUNNING_POLL_MS = 2_000
 const IDLE_POLL_MS = 10_000
 
+const IDLE_TOPICS: readonly Topic[] = ["routine", "catalog"]
+// memoryd does not publish `routine` yet (the agents' own state changes, memoryd/workflows/agents.py). Until it does,
+// a run shows its progress through the receipts its calls write: each agent call through the gate writes one.
+const RUNNING_TOPICS: readonly Topic[] = ["routine", "catalog", "receipt"]
+
 /**
- * Memory Layer's workflow agents, for the whole Workflows screen: polled every 2 s while they run, every 10 s otherwise.
+ * Memory Layer's workflow agents, for the whole Workflows screen.
  *
- * memoryd's /v1/status carries nothing about workflows yet, so this poll is also how the screen learns the catalog
- * changed: when `catalogRevision` moves, every catalog view on screen is told to refetch (topic "catalog"). With an
- * event stream, memoryd's "catalog" and "routine" events replace both.
+ * While the event stream is live, this follows memoryd's events: `routine` (an agent changed state), `catalog` (a draft
+ * was published or the catalog changed) and, during a run, `receipt`; a poll every 30 s is only a safety net. While the
+ * stream is down it polls every 2 s while the agents run and every 10 s otherwise, and a moved `catalogRevision` tells
+ * every catalog view on screen to refetch (topic "catalog"), as the event would have.
  */
 export function useWorkflowAgents(): AsyncState<WorkflowAgentsStatus> {
   const { online } = useConnection()
+  const live = useLiveState() === "live"
   const [fast, setFast] = useState(false)
   const state = useAsync(() => api.workflowAgents(), [], {
     enabled: online,
-    intervalMs: fast ? RUNNING_POLL_MS : IDLE_POLL_MS,
-    refreshOn: ["routine"],
+    intervalMs: live ? SAFETY_NET_MS : fast ? RUNNING_POLL_MS : IDLE_POLL_MS,
+    refreshOn: fast ? RUNNING_TOPICS : IDLE_TOPICS,
   })
   const running = !!state.data?.running
   if (running !== fast) setFast(running)
 
   const revision = state.data?.catalogRevision
   const seen = useRef<number | undefined>(undefined)
+  const liveRef = useRef(live)
+  liveRef.current = live
   useEffect(() => {
     if (revision === undefined) return
-    if (seen.current !== undefined && seen.current !== revision) invalidate("catalog")
+    // While live, the `catalog` event has already told every catalog view.
+    if (seen.current !== undefined && seen.current !== revision && !liveRef.current) invalidate("catalog")
     seen.current = revision
   }, [revision])
 

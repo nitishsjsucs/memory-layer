@@ -3,12 +3,15 @@
 // The provider fetches; components read through selector hooks, so each one redraws only when the part it reads
 // changed (the status changes on every poll, if only its CPU figures). Actions live outside React state: calling one
 // subscribes a component to nothing.
+//
+// It also opens the window's event stream (lib/live.ts). While the stream is live, changes arrive as events and the
+// status is polled only as a safety net; while it is down, the status is polled every 3 s and diffed into topics.
 
 import { useCallback, useEffect, useRef, useSyncExternalStore, type ReactNode } from "react"
 import { toast } from "sonner"
 import { api, ApiError, memoryVersion, toApiError, type Agent, type ClientKind, type Consent, type Policy, type Status } from "./api"
 import { shallowEqual } from "./equal"
-import { ALL_TOPICS, invalidate, type Topic } from "./live"
+import { ALL_TOPICS, invalidate, retryLiveNow, startLive, takeAnnounced, useLiveState, type Topic } from "./live"
 import { useAsync } from "./use-async"
 
 /** One fetched list or document, as views need it to draw loading, error and stale states. */
@@ -140,7 +143,15 @@ export function useClientKind(): (id: string | null | undefined) => ClientKind {
 
 /* ------------------------------------------------------------------ fetching */
 
+/** The status poll while the event stream is down: the fast fallback. */
 export const POLL_MS = 3000
+/**
+ * The status poll while the stream is live: a safety net for what memoryd does not announce as events (capture health,
+ * CPU figures, an agent connected from the command line, a policy file reload, ingest passes that added nothing).
+ */
+export const SAFETY_NET_MS = 30_000
+/** Events that move a status figure: the status refetches on them, so the counts on screen follow at once. */
+const STATUS_TOPICS: readonly Topic[] = ["ingest", "forget", "consent", "pause", "catalog", "routine"]
 
 /** What a new status says changed since the last one, as invalidation topics (lib/live.ts). */
 function changedTopics(prev: Status | null, next: Status, reconnected: boolean): Topic[] {
@@ -166,9 +177,14 @@ function slice<T>(a: { data: T | null; error: ApiError | null; loading: boolean;
   return { data: a.data, error: a.error, loading: a.loading, stale: a.stale }
 }
 
-/** Polls /v1/status and refetches the rest only when the status says it changed. */
+/** Opens the event stream, polls /v1/status, and refetches the rest only when an event or the status says it changed. */
 export function AppDataProvider({ children }: { children: ReactNode }) {
-  const status = useAsync(() => api.status(), [], { intervalMs: POLL_MS })
+  useEffect(() => startLive(), [])
+  const live = useLiveState() === "live"
+  const status = useAsync(() => api.status(), [], {
+    intervalMs: live ? SAFETY_NET_MS : POLL_MS,
+    refreshOn: STATUS_TOPICS,
+  })
   const online = !!status.data && !status.error
   const pending = useAsync(() => api.consent("pending").then((d) => d.consent), [], {
     enabled: online,
@@ -191,11 +207,25 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       return
     }
     if (!s || s === prevStatus.current) return
-    const topics = changedTopics(prevStatus.current, s, wasOffline.current)
+    if (wasOffline.current) retryLiveNow()
+    // What the stream already announced was refetched then; a Forget's event covers the memory version it moved too.
+    const covered = takeAnnounced()
+    if (covered.has("forget")) covered.add("ingest")
+    const topics = changedTopics(prevStatus.current, s, wasOffline.current).filter((t) => !covered.has(t))
     prevStatus.current = s
     wasOffline.current = false
     if (topics.length) invalidate(...topics)
   }, [status.data, status.error])
+
+  // A timed pause ends by the clock, which memoryd announces with no event: look again when it should have ended.
+  const until = status.data?.paused_until ?? null
+  const { reload: rs } = status
+  useEffect(() => {
+    const ms = until ? Date.parse(until) - Date.now() + 1_000 : NaN
+    if (!(ms > 0)) return
+    const t = window.setTimeout(rs, Math.min(ms, 2 ** 31 - 1))
+    return () => window.clearTimeout(t)
+  }, [until, rs])
 
   useEffect(() => {
     setState({
@@ -208,7 +238,6 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     })
   })
 
-  const { reload: rs } = status
   const { reload: rp } = pending
   const { reload: ra } = agents
   useEffect(() => {
