@@ -1,11 +1,20 @@
 import { useState } from "react"
 import { ChevronDown, ChevronRight, Quote, TriangleAlert } from "lucide-react"
-import type { CatalogWorkflow, Stage } from "@/lib/api"
-import { fmtWhen } from "@/lib/format"
+import type { CatalogWorkflow, ProcedureItem, Sharing, Stage } from "@/lib/api"
+import { dayKey, fmtWhen } from "@/lib/format"
+import { href } from "@/lib/hooks"
 import { Pill, SectionLabel } from "@/components/bits"
 import { KIND, plural } from "./labels"
 
-export function StepsCard({ w }: { w: CatalogWorkflow }) {
+/** Why a step is not shared on its own, when the workflow otherwise is: its evidence is gone. */
+function stepNote(s: Stage): string | null {
+  if (s.evidenceDeleted) return "Not shared: every moment this step cited was deleted by Forget or an exclusion."
+  if (s.evidenceExpired) return "Not shared: every moment this step cited expired under your retention setting."
+  return null
+}
+
+export function StepsCard({ w, sharing }: { w: CatalogWorkflow; sharing?: Sharing | null }) {
+  const why = w.textRemoved?.reason === "excluded" ? "an app or site you excluded" : "a time you forgot"
   return (
     <section aria-labelledby="wf-steps" className="rounded-xl border bg-card p-4 shadow-xs">
       <SectionLabel right={<span className="text-xs">{w.evidenceStatus === "supported-steps" ? "every step quotes your memory" : "some steps need confirming"}</span>}>
@@ -13,7 +22,14 @@ export function StepsCard({ w }: { w: CatalogWorkflow }) {
       </SectionLabel>
       <ol data-tour="workflow-steps" className="mt-3 space-y-0">
         {w.stages.map((s, i) => (
-          <StageRow key={i} s={s} n={i + 1} last={i === w.stages.length - 1} />
+          <StageRow
+            key={i}
+            s={s}
+            n={i + 1}
+            last={i === w.stages.length - 1}
+            shared={sharing?.steps?.[i]}
+            renamed={w.textRemoved?.renamed.includes(`stages[${i}].name`) ? why : null}
+          />
         ))}
       </ol>
       <p className="mt-3 flex items-start gap-1.5 text-xs text-muted-foreground">
@@ -25,7 +41,21 @@ export function StepsCard({ w }: { w: CatalogWorkflow }) {
   )
 }
 
-function StageRow({ s, n, last }: { s: Stage; n: number; last: boolean }) {
+function StageRow({
+  s,
+  n,
+  last,
+  shared,
+  renamed,
+}: {
+  s: Stage
+  n: number
+  last: boolean
+  /** Whether this step could be released at all (from memoryd's sharing.steps); undefined when not known. */
+  shared?: boolean
+  /** Its name was replaced with "Step N" because the name repeated a detail found only in this. */
+  renamed: string | null
+}) {
   const [open, setOpen] = useState(n === 1)
   const bodyId = `stage-${n}`
   return (
@@ -51,8 +81,17 @@ function StageRow({ s, n, last }: { s: Stage; n: number; last: boolean }) {
             <Pill key={a}>{a}</Pill>
           ))}
           <span className="text-xs text-muted-foreground tabular">seen on {plural(s.observedDays, "day")}</span>
+          {s.evidenceDeleted && <Pill tone="bad">Evidence deleted</Pill>}
+          {!s.evidenceDeleted && s.evidenceExpired && <Pill tone="warn">Evidence expired</Pill>}
+          {shared === false && !s.evidenceDeleted && !s.evidenceExpired && <Pill>Not shared</Pill>}
         </button>
         <p className="mt-0.5 pl-5 text-[12.5px] text-muted-foreground">{s.description}</p>
+        {stepNote(s) && <p className="mt-0.5 pl-5 text-xs text-warn-fg">{stepNote(s)}</p>}
+        {renamed && (
+          <p className="mt-0.5 pl-5 text-xs text-muted-foreground">
+            Named “Step {n}” by memoryd: its earlier name repeated a detail found only in {renamed}, so it was removed.
+          </p>
+        )}
         {open && (
           <ul id={bodyId} className="mt-2 space-y-2 pl-5">
             {s.procedure.map((p, i) => (
@@ -61,12 +100,7 @@ function StageRow({ s, n, last }: { s: Stage; n: number; last: boolean }) {
                   <span className="w-[52px] shrink-0 text-xs font-semibold tracking-wide text-sky-700 uppercase dark:text-sky-300">{KIND[p.kind]}</span>
                   <span>{p.text}</span>
                 </div>
-                <blockquote className="mt-1 ml-[60px] rounded-md border-l-2 border-sky-500/40 bg-muted/50 px-2 py-1 text-xs leading-snug">
-                  “{p.quote}”
-                  <span className="ml-1.5 font-mono text-xs text-muted-foreground">
-                    {p.app} · {fmtWhen(p.timestamp)}
-                  </span>
-                </blockquote>
+                <Source p={p} />
               </li>
             ))}
             {s.openQuestions.map((q) => (
@@ -78,5 +112,36 @@ function StageRow({ s, n, last }: { s: Stage; n: number; last: boolean }) {
         )}
       </div>
     </li>
+  )
+}
+
+/** The quote a step was verified against, with where it was seen. No quote, no quotation marks: say why instead. */
+function Source({ p }: { p: ProcedureItem }) {
+  const where = (
+    <a
+      href={href("/memory", { day: dayKey(new Date(p.timestamp)), m: p.ref })}
+      className="item-link ml-1.5 font-mono text-xs text-muted-foreground"
+      aria-label={`Open the moment from ${p.app}, ${fmtWhen(p.timestamp)}, in Memory`}
+    >
+      {p.app} · {fmtWhen(p.timestamp)}
+    </a>
+  )
+  if (p.quote)
+    return (
+      <blockquote className="mt-1 ml-[60px] rounded-md border-l-2 border-sky-500/40 bg-muted/50 px-2 py-1 text-xs leading-snug">
+        “{p.quote}”{where}
+      </blockquote>
+    )
+  return (
+    <p className="mt-1 ml-[60px] rounded-md border-l-2 border-dashed border-border px-2 py-1 text-xs leading-snug text-muted-foreground">
+      {p.expired
+        ? "Quote gone: the moment expired under your retention setting. The step stays as written."
+        : p.sourceUnavailable
+          ? "Quote not shown: memory no longer holds the moment it came from."
+          : "No quote for this item."}
+      <span className="ml-1.5 font-mono">
+        {p.app} · {fmtWhen(p.timestamp)}
+      </span>
+    </p>
   )
 }

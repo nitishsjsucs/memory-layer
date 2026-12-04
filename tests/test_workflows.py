@@ -680,12 +680,17 @@ def copied_everywhere(rt, search: str) -> str:
     return w["id"]
 
 
+# Random ids memoryd generates itself. A short digit marker such as "4806" turns up inside one of them in a few runs
+# out of a hundred, which is a coincidence and not content, so the scan reads the files with those ids blanked.
+MACHINE_IDS = re.compile(rb"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])|(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])")
+
+
 def leaks(rt, *markers: str) -> dict:
     """Every file under the workflows folder, byte for byte: which markers it still holds (raw or JSON-escaped)."""
     found = {}
     for path in sorted((rt.settings.home / "workflows").rglob("*")):
         if path.is_file():
-            raw = path.read_bytes()
+            raw = MACHINE_IDS.sub(b"<id>", path.read_bytes())
             hit = [m for m in markers if m.encode() in raw or json.dumps(m)[1:-1].encode() in raw]
             if hit:
                 found[path.name] = hit

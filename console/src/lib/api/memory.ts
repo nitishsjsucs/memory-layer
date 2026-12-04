@@ -89,7 +89,17 @@ export interface LensDenied {
 
 export type LensResult = LensVisible | LensDenied
 
+/** Where a reference is in memory now (a merged ref resolves to the moment it was merged into). */
+export interface ResolvedRef {
+  id: number
+  ref: string
+  ts: string
+}
+
 export const memoryApi = {
+  /** Refs memory no longer holds (forgotten, excluded, expired) are missing from the answer. */
+  resolveRefs: (refs: string[]) =>
+    request<{ moments: Record<string, ResolvedRef> }>("GET", `/v1/moments${qs({ refs: refs.join(",") })}`),
   search: (p: SearchParams = {}) =>
     request<SearchResult>(
       "GET",

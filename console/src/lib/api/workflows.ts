@@ -22,17 +22,25 @@ export interface EvidencePoint {
 export interface ProcedureItem {
   kind: ProcedureKind
   text: string
-  quote: string
+  /** Absent when the moment expired under retention (`expired`) or memory no longer holds it (`sourceUnavailable`). */
+  quote?: string
   timestamp: string
   app: string
   ref: string
+  /** Its moment expired under the retention setting: the claim stays, the quote is gone. */
+  expired?: boolean
+  /** Its moment is no longer in memory, so the quote is not shown. */
+  sourceUnavailable?: boolean
+  userEdited?: boolean
 }
 
 export interface TimingBoundary {
   timestamp: string
   app: string
-  quote: string
+  quote?: string
   ref: string
+  expired?: boolean
+  sourceUnavailable?: boolean
 }
 
 export interface TimingRun {
@@ -63,6 +71,51 @@ export interface Stage {
   observedDays: number
   evidence: EvidencePoint[]
   userEdited?: boolean
+  /** Forget or a new exclusion removed all of this step's evidence. Not shared with agents. */
+  evidenceDeleted?: boolean
+  /** All of this step's evidence expired under retention. Not shared with agents. */
+  evidenceExpired?: boolean
+}
+
+/** Why a reviewed workflow is no longer reviewed (memoryd sets it; setting a review status clears it). */
+export interface ReviewReset {
+  reason: "changed" | "evidence_deleted"
+  note: string
+  at: string
+  revision: number
+  reviewedRevision?: number
+}
+
+/** How many references a workflow lost, and when. */
+export interface EvidenceTally {
+  count: number
+  at: string
+}
+
+/** Text removed because it repeated deleted evidence: field paths ("description", "stages[1].procedure"), never the text. */
+export interface TextRemoved {
+  at: string
+  reason: "forget" | "excluded" | string
+  fields: string[]
+  /** Required names replaced: "title" became "Untitled workflow", "stages[2].name" became "Step 3". */
+  renamed: string[]
+}
+
+/** Whether outside agents can be given a workflow at all (memoryd applies the gate's own rule), and why not. */
+export interface Sharing {
+  shared: boolean
+  reason: "unreviewed" | "needs_edits" | "archived" | null
+  /** Detail only: for each step, whether it could be released at all (false once its evidence is gone). */
+  steps?: boolean[]
+}
+
+/** The fields a workflow carries about what happened to it, in the list and in the full record. */
+export interface WorkflowMarkers {
+  reviewReset?: ReviewReset | null
+  evidenceDeleted?: EvidenceTally | null
+  evidenceExpired?: EvidenceTally | null
+  textRemoved?: TextRemoved | null
+  userEditedAt?: string | null
 }
 
 export interface Bottleneck {
@@ -85,7 +138,7 @@ export interface Quality {
   reasons: string[]
 }
 
-export interface CatalogWorkflow {
+export interface CatalogWorkflow extends WorkflowMarkers {
   id: string
   title: string
   description: string
@@ -122,7 +175,7 @@ export interface CatalogWorkflow {
   restoredFrom?: number
 }
 
-export interface WorkflowSummary {
+export interface WorkflowSummary extends WorkflowMarkers {
   id: string
   title: string
   description: string
@@ -147,6 +200,8 @@ export interface WorkflowSummary {
   createdAt: string
   revision: number
   lastChangedBy: string
+  /** Newer memoryd only. */
+  sharing?: Sharing
 }
 
 export interface WorkflowList {
@@ -187,6 +242,8 @@ export interface WorkflowDetail {
   versions: { revision: number; savedAt: string; by: string }[]
   skill: SkillDraft | null
   guide: GuideDraft | null
+  /** Newer memoryd only. */
+  sharing?: Sharing
 }
 
 /** Request body for POST /v1/workflows/{id}/edit. */

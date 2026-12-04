@@ -1,41 +1,64 @@
 import { memo, useMemo, useState } from "react"
 import { CircleCheck, Loader2, ReceiptText, ShieldCheck, TriangleAlert, X } from "lucide-react"
-import { api, type Decision, type Receipt, type VerifyResult } from "@/lib/api"
-import { useAgentName, useAgents, useAppState, useConnection } from "@/lib/app-data"
-import { DECISION_LABEL, fmtWhen, purposeLabel, reasonLabel } from "@/lib/format"
-import { navigate, useAsync, useRoute } from "@/lib/hooks"
+import { api, type Decision, type Receipt, type ReceiptWho, type VerifyResult } from "@/lib/api"
+import { useAgents, useAppState, useConnection } from "@/lib/app-data"
+import { DECISION_LABEL, fmtWhen, purposeLabel, reasonLabel, toolLabel } from "@/lib/format"
+import { navigate, replaceRoute, useAsync, useRoute, type Query } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { DecisionBadge, EmptyState, PageHeader } from "@/components/bits"
-import { ReceiptSheet } from "@/components/receipt-detail"
+import { ReceiptSheet, useWho } from "@/components/receipt-detail"
 import { ErrorBlock, LoadingRows, StaleNote } from "@/components/states"
 
 const DECISIONS: Decision[] = ["allow", "deny", "pending", "error"]
+const WHO: { id: ReceiptWho; label: string }[] = [
+  { id: "agent", label: "Your agents" },
+  { id: "memory_layer", label: "Memory Layer's agents" },
+  { id: "owner", label: "You" },
+]
+/** Filters set by links from other screens (a workflow, a request, drafting), shown as chips. */
+const LINKED = ["workflow", "consent", "tool"] as const
 
 export function ReceiptsView() {
   const route = useRoute()
   const { online } = useConnection()
   const agents = useAgents().data
-  const agentName = useAgentName()
+  const whoOf = useWho()
   const inLog = useAppState((s) => s.status?.receipts)
-  const agent = route.query.get("agent") ?? "all"
-  const decision = (route.query.get("decision") ?? "all") as Decision | "all"
-  const setFilter = (k: "agent" | "decision", v: string) => {
-    const next = { agent: agent === "all" ? null : agent, decision: decision === "all" ? null : decision, [k]: v === "all" ? null : v }
-    navigate("/receipts", next)
-  }
+  const q = (k: string) => route.query.get(k)
+  const agent = q("agent") ?? "all"
+  const decision = (q("decision") ?? "all") as Decision | "all"
+  const who = (q("who") ?? "all") as ReceiptWho | "all"
+  const workflow = q("workflow")
+  const consent = q("consent")
+  const tool = q("tool")
+  const seq = Number(q("seq")) || null
+  const current: Query = Object.fromEntries(route.query)
+  const setFilter = (k: string, v: string | null) => navigate("/receipts", { ...current, seq: null, [k]: v === "all" ? null : v })
 
   const list = useAsync(
     () =>
       api
-        .receipts({ limit: 500, agent: agent === "all" ? undefined : agent, decision: decision === "all" ? undefined : decision })
+        .receipts({
+          limit: 500,
+          agent: agent === "all" ? undefined : agent,
+          decision: decision === "all" ? undefined : decision,
+          who: who === "all" ? undefined : who,
+          workflow: workflow ?? undefined,
+          consent: consent ?? undefined,
+          tool: tool ?? undefined,
+        })
         .then((d) => d.receipts),
-    [agent, decision],
+    [agent, decision, who, workflow, consent, tool],
     { enabled: online, refreshOn: ["receipt"] },
   )
-  const [open, setOpen] = useState<Receipt | null>(null)
+  // The open receipt is part of the URL (a link from another screen can open one); fetched alone if not in the list.
+  const inList = seq ? (list.data?.find((r) => r.seq === seq) ?? null) : null
+  const single = useAsync(() => api.receipt(seq!), [seq], { enabled: online && !!seq && !!list.data && !inList })
+  const open: Receipt | null = inList ?? (seq && single.data?.seq === seq ? single.data : null)
+  const setOpen = (r: Receipt | null) => replaceRoute("/receipts", { ...current, seq: r ? String(r.seq) : null })
   const [verifying, setVerifying] = useState(false)
   const [verify, setVerify] = useState<VerifyResult | { error: string } | null>(null)
 
@@ -58,13 +81,13 @@ export function ReceiptsView() {
   }
 
   const receipts = list.data ?? []
-  const filtered = agent !== "all" || decision !== "all"
+  const filtered = agent !== "all" || decision !== "all" || who !== "all" || !!workflow || !!consent || !!tool
 
   return (
     <div className="flex h-full flex-col gap-3 overflow-hidden px-6 pt-4 pb-5">
       <PageHeader
         title="Receipts"
-        description="One hash-chained record per agent request, written before the answer leaves. Never the query or the text."
+        description="A receipt is memoryd's record of one request or action, written before any answer leaves: who asked, for what, the decision and which moments were released. Never the query or the text. Each includes the hash of the one before it; Verify chain recomputes them all."
         actions={
           <span data-tour="verify">
             <Button variant="outline" size="sm" onClick={runVerify} disabled={verifying || !online}>
@@ -86,7 +109,20 @@ export function ReceiptsView() {
             <SelectItem value="all">All agents</SelectItem>
             {agentIds.map((id) => (
               <SelectItem key={id} value={id}>
-                {agentName(id)}
+                {whoOf(id).name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select value={who} onValueChange={(v) => setFilter("who", v)}>
+          <SelectTrigger size="sm" className="w-[190px]" aria-label="Whose receipts">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">Everyone</SelectItem>
+            {WHO.map((w) => (
+              <SelectItem key={w.id} value={w.id}>
+                {w.label}
               </SelectItem>
             ))}
           </SelectContent>
@@ -104,9 +140,27 @@ export function ReceiptsView() {
             ))}
           </SelectContent>
         </Select>
+        {LINKED.map((k) => {
+          const v = q(k)
+          if (!v) return null
+          const label = k === "workflow" ? "About one workflow" : k === "consent" ? "Under one consent request" : `Only ${toolLabel(v)}s`
+          return (
+            <span key={k} className="inline-flex h-7 items-center gap-1 rounded-md border bg-muted/40 pr-0.5 pl-2 text-xs">
+              {label}
+              <button
+                type="button"
+                className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                onClick={() => setFilter(k, null)}
+                aria-label={`Remove the filter: ${label}`}
+              >
+                <X className="size-3" />
+              </button>
+            </span>
+          )
+        })}
         {filtered && (
           <Button variant="ghost" size="sm" onClick={() => navigate("/receipts")}>
-            <X /> Clear
+            <X /> Clear all
           </Button>
         )}
         <span className="ml-auto flex items-center gap-3 text-xs text-muted-foreground tabular">
@@ -126,7 +180,9 @@ export function ReceiptsView() {
           online ? <LoadingRows rows={6} label="Loading receipts" /> : <EmptyState icon={ReceiptText} title="Waiting for memoryd" />
         ) : receipts.length === 0 ? (
           <EmptyState icon={ReceiptText} title={filtered ? "No receipts match these filters" : "No receipts yet"}>
-            Every time an agent asks for memory, memoryd writes a receipt here first.
+            {workflow
+              ? "No receipt names this workflow yet. A list of workflows given to an agent is recorded without naming each one."
+              : "Every time an agent asks for memory, memoryd writes a receipt here first."}
           </EmptyState>
         ) : (
           <Table className={cn(list.stale && list.loading && "opacity-60")} aria-busy={list.loading || undefined}>
@@ -134,7 +190,7 @@ export function ReceiptsView() {
               <TableRow>
                 <TableHead className="w-16">Receipt</TableHead>
                 <TableHead>Time</TableHead>
-                <TableHead>Agent</TableHead>
+                <TableHead>Who</TableHead>
                 <TableHead>Purpose · tool</TableHead>
                 <TableHead>Decision</TableHead>
                 <TableHead className="text-right">Released</TableHead>
@@ -146,13 +202,18 @@ export function ReceiptsView() {
             </TableHeader>
             <TableBody>
               {receipts.map((r, i) => (
-                <ReceiptRow key={r.seq} r={r} first={i === 0} name={agentName(r.client_id)} onOpen={setOpen} />
+                <ReceiptRow key={r.seq} r={r} first={i === 0} name={whoOf(r.client_id).name} onOpen={setOpen} />
               ))}
             </TableBody>
           </Table>
         )}
       </div>
 
+      {seq && !open && single.error && (
+        <p role="alert" className="text-xs text-bad-fg">
+          Receipt #{seq} could not be opened: {single.error.message}
+        </p>
+      )}
       <ReceiptSheet receipt={open} onOpenChange={(o) => !o && setOpen(null)} />
     </div>
   )

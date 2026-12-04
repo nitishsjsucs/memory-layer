@@ -72,8 +72,21 @@ export function useSendAck(): { guard: (start: () => void, confirmLabel?: string
   return { guard, dialog }
 }
 
+/** Whether the workflow agents run now, and whether starting them resumes an update that stopped short. */
+export function runState(status: WorkflowAgentsStatus): { running: boolean; resumable: boolean } {
+  return { running: status.running, resumable: status.run?.state === "incomplete" || status.cycle?.status === "paused" }
+}
+
 /** Start, resume or stop the workflow agents. The first start on this Mac asks first. */
-export function RunButton({ status, size = "sm", startLabel }: { status: WorkflowAgentsStatus; size?: "sm" | "xs"; startLabel?: string }) {
+export function RunButton({
+  status,
+  size = "sm",
+  startLabel,
+}: {
+  status: { running: boolean; resumable: boolean }
+  size?: "sm" | "xs"
+  startLabel?: string
+}) {
   const { online } = useConnection()
   const [busy, setBusy] = useState(false)
   const { guard, dialog } = useSendAck()
@@ -90,7 +103,7 @@ export function RunButton({ status, size = "sm", startLabel }: { status: Workflo
       </Button>
     )
   }
-  const resume = status.run?.state === "incomplete" || status.cycle?.status === "paused"
+  const resume = status.resumable
   return (
     <>
       <Button data-tour="workflow-run" size={size} disabled={busy || !online} onClick={() => guard(() => void go(api.runWorkflowAgents))}>

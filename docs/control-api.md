@@ -27,6 +27,7 @@ Layer's own workflow agents also see `workflow_workspace`; no other agent does).
             "last_ingest": "2026-12-02T23:30:00Z", "excluded_total": 1, "merged_total": 4},
   "capture": {"ok": true, "url": "http://127.0.0.1:3030", "error": null, "recording": {"screen": true, "audio": true}},
   "consent_pending": 1, "agents": 2, "receipts": 9,
+  "workflows": {"revision": 4, "count": 3, "unreviewed": 2, "running": false},
   "resources": {"memoryd": {"cpu_pct": 0.4, "cpu_pct_machine": 0.05, "rss_mb": 61.2},
                 "capture": {"cpu_pct": 7.9, "cpu_pct_machine": 0.99, "rss_mb": 410.0}}
 }
@@ -35,6 +36,37 @@ Layer's own workflow agents also see `workflow_workspace`; no other agent does).
 `resources.capture` is `null` when the capture process cannot be found.
 `index` reads counters the index keeps up to date as it writes, plus two index lookups, so polling it every few
 seconds stays cheap however large the index grows.
+`agents` counts active outside agents only (see [Memory Layer's own agents](#memory-layers-own-agents)). `workflows` is
+the catalog's revision, its current (not archived) workflows, how many are not reviewed, and whether the workflow
+agents are running; the catalog is parsed once per change of its file, so this too is cheap to poll. The console
+refetches catalog views when `revision` moves, instead of polling the catalog.
+
+`GET /v1/home` → everything the console's Home screen needs that the status does not, in one read (it changes nothing):
+
+```json
+{"now": "…Z", "today_from": "…Z (local midnight)",
+ "needs_you": {
+   "consent": {"count": 1, "items": [{"id", "client_id", "agent_name", "purpose", "requested_at", "request_expires_at", "requests"}]},
+   "changed": {"count": 0, "items": [<workflow brief>]},
+   "evidence": {"count": 1, "items": [<workflow brief> + "at"]},
+   "unreviewed": {"count": 2, "items": [<workflow brief>]},
+   "questions": {"count": 5, "workflows": 2, "items": [{"id", "title", "count", "first"}]}},
+ "agents_today": [{"id": "cursor", "name": "Cursor", "status": "active", "requests": 3, "allowed": 2, "refused": 0, "asked": 1,
+                   "released": 9, "tools": {"search_memory": 3}, "last": {"seq", "ts", "tool", "purpose", "decision", "released"} | null}],
+ "workflows": {"count": 3, "archived": 0, "shared": 1, "revision": 4, "checked_through": "…Z", "running": false,
+               "enabled": true, "schedule_hours": 24, "resumable": false,
+               "last_run": {"state", "started_at", "finished_at", "changes", "error"} | null}}
+```
+
+- A workflow brief is `{"id", "title", "revision", "reviewStatus", "reviewReset", "evidenceDeleted", "evidenceExpired",
+  "textRemoved", "userEditedAt"}`. Each group lists its first 5; `count` is always the whole.
+- Each current workflow is in at most one group, the most specific first: `changed` (`reviewReset.reason: "changed"`),
+  `evidence` (Forget, an exclusion or retention changed it and the owner has not acted since: a review reset by
+  deleted evidence, or a `textRemoved`, `evidenceExpired` or `evidenceDeleted` newer than `userEditedAt`; `at` is the
+  newest of them), then `unreviewed`. `questions` counts the agents' open questions (the workflow's and its steps').
+- `agents_today` has every active outside agent, and any other client id that made a request since local midnight
+  (`unknown` for a request with a bad token). `refused` counts `deny` and `error`; `asked`, `pending`. Memory Layer's own
+  agents and the owner's actions are left out.
 
 `POST /v1/pause` body `{"minutes": 15}` (or `{"minutes": null}` = until resumed) →
 `{"paused": true, "paused_until": "…Z" | null, "capture": {"recording": {"screen": false, "audio": false}, "error": null}}`.
@@ -67,6 +99,23 @@ restarts the recording it stopped itself. Audio devices can take a couple of sec
   - search queries, draft titles and closing notes are scrubbed from the agents' last-run log (`agent_log`).
   - A running agent update is stopped first, and can be resumed.
 
+`GET /v1/forget/preview?from=…Z&to=…Z` (or `?last_minutes=60`) → what that Forget would remove, without removing
+anything or writing a receipt:
+
+```json
+{"from": "…Z", "to": "…Z", "moments": 12, "by_source": {"screen": 11, "audio": 1}, "first": "…Z", "last": "…Z",
+ "workflows": [{"id", "title", "archived": false, "reviewStatus": "reviewed", "shared": true, "moments": 3, "deleted": false,
+                "skill": true, "guide": false}],
+ "agent_drafts": 1, "stars": 1, "agents_running": false}
+```
+
+- `moments` uses Forget's own selection (any moment whose span overlaps the range); `workflows` lists those citing a
+  moment Forget would delete (`moments`: how many of their cited moments), with `deleted` when nothing would be left
+  and the workflow would go with its versions. A listed workflow that is `shared` stops being shared until the owner
+  reviews it again. `skill` and `guide`: drafts built from it that Forget deletes.
+- Not previewed: which of the agents' words go (that depends on what the rest of memory still holds) and what the
+  capture service deletes.
+
 `POST /v1/ingest` → runs one ingest pass now:
 `{"fetched": 17, "added": 16, "duplicates": 0, "excluded": 1, "masked": {"API_KEY": 1, "CARD": 1}, "purged": 0, "errors": [], "seconds": 0.05}`
 
@@ -86,10 +135,20 @@ reconciled in the same pass (see [When evidence goes](#when-evidence-goes)).
 ]}
 ```
 
-`POST /v1/agents` body `{"id": "claude_code", "name": "Claude Code"}` (id: lowercase letters, digits and `_`, starting with a letter, 2–41 characters) → `{"id", "name", "token", "snippets": {"claude_code": "<shell command>", "cursor": {…json…}, "claude_desktop": {…json…}}}`.
+Each agent also has `"kind"`: `agent` (an outside agent) or `memory_layer` (one of Memory Layer's own).
+
+`POST /v1/agents` body `{"id": "claude_code", "name": "Claude Code"}` (id: lowercase letters, digits and `_`, starting with a letter, 2–41 characters; not a [reserved id](#memory-layers-own-agents)) → `{"id", "name", "token", "snippets": {"claude_code": "<shell command>", "cursor": {…json…}, "claude_desktop": {…json…}}}`.
 The token is returned once. Calling it again for an existing id rotates the token.
 
 `DELETE /v1/agents/{id}` → `{"revoked": true}`
+
+### Memory Layer's own agents
+
+memoryd registers its own agents (the four workflow agents today) as ordinary clients under reserved ids: every id
+starting with `workflow_` (`memoryd/own_agents.py` holds the rule; a new internal agent takes an id under a reserved
+prefix). They are `"kind": "memory_layer"` in `/v1/agents`, left out of `agents` in `/v1/status` and of Home, and an
+outside agent cannot be connected under a reserved id or as `owner` (400). Receipts of the owner's own actions (Forget,
+drafting) have `client_id: "owner"`.
 
 ## Policy (read-only in v0)
 
@@ -108,7 +167,16 @@ The token is returned once. Calling it again for an existing id rotates the toke
 
 ## Receipts
 
-`GET /v1/receipts?limit=100&agent=cursor&decision=allow` → `{"receipts": [ … newest first … ]}`
+`GET /v1/receipts?limit=100&agent=cursor&decision=allow` → `{"receipts": [ … newest first … ]}`. More filters, all optional:
+
+- `who=agent|memory_layer|owner`: outside agents, Memory Layer's own agents, or the owner's own actions (400 otherwise).
+- `workflow=<id>`: receipts about one workflow: an agent's `get_workflow` of it (`derived_from.workflow`), the workflow
+  agents' publish of it (`derived_from.workflow_id`) and the owner's drafts from it (`workflow_id`). `find_workflows`
+  receipts do not name workflows.
+- `consent=<id>`: the request that filed a consent (`consent_id`) and every read made under it (`grant: "consent:<id>"`).
+- `tool=<name>`.
+
+`GET /v1/receipts/{seq}` → one receipt, or 404.
 
 A receipt:
 
@@ -185,6 +253,10 @@ untrusted text: show it as a quote.
 
 ## Search (the owner's own memory)
 
+`GET /v1/moments?refs=frame:3,ax:7` → `{"moments": {"frame:3": {"id": 12, "ref": "frame:3", "ts": "…Z"}}}`: where each
+reference (from a receipt or a workflow) is in memory now. A ref merged into another moment resolves to that moment; a ref
+memory no longer holds (forgotten, excluded or expired) is left out. At most 500 refs.
+
 `GET /v1/search?q=webhook&source=screen&app=Code&from=…Z&to=…Z&limit=50&offset=0` (`limit` up to 2000)
 
 ```json
@@ -222,8 +294,12 @@ catalog written by an older version is converted on load (main file, versions an
    "reviewReset": null | {"reason": "changed|evidence_deleted", "note": "Changed since your review", "at", "revision",
                           "reviewedRevision"?},
    "evidenceDeleted": null | {"count": 3, "at"}, "evidenceExpired": null | {"count": 2, "at"},
-   "textRemoved": null | {"at", "reason", "fields": […], "renamed": […]}, …}]}
+   "textRemoved": null | {"at", "reason", "fields": […], "renamed": […]}, "userEditedAt": "…Z" | null,
+   "sharing": {"shared": false, "reason": "unreviewed|needs_edits|archived" | null}, …}]}
 ```
+
+- `sharing` says whether outside agents can be given the workflow at all, by the rule the gate applies (reviewed and
+  not archived), and why not. Even when shared, each agent gets only what its own access covers (see below).
 
 - `reviewReset` explains why a workflow the owner reviewed is no longer `reviewed`: `changed` when an agent published a
   change to its title, summary, steps, procedure or other prose (an unchanged publish keeps `reviewed`; a `needs_edits`
@@ -234,7 +310,8 @@ catalog written by an older version is converted on load (main file, versions an
   [When evidence goes](#when-evidence-goes)).
 
 `GET /v1/workflows/{id}`: `{"workflow": <the full record>, "versions": [{"revision", "savedAt", "by"}], "skill": <draft>|null,
-"guide": <draft>|null}`. A record has `stages[]` (`name`, `description`, `procedure[]` of `{kind: action|input|output|decision|check,
+"guide": <draft>|null, "sharing": {"shared", "reason", "steps": [true, false, …]}}`. `sharing.steps[i]` is false for a step
+that can never be released: one with no cited moment that memory still holds (its evidence was deleted or expired). A record has `stages[]` (`name`, `description`, `procedure[]` of `{kind: action|input|output|decision|check,
 text, quote, timestamp, app, ref}`, `evidence[]`, `openQuestions`, `observedDays`), `timing` (`averageMinutes`, `minMinutes`,
 `maxMinutes`, `runs[]` of verified start and end quotes), `variations`, `handoffs`, `bottlenecks`, `limitations`,
 `captureSequence` and the owner's `userEdits` and `userCorrection`.

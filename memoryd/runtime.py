@@ -83,6 +83,7 @@ class Runtime:
     drafts: object = None  # workflows.drafting.Drafts
     events: EventBus = field(default_factory=EventBus)  # change signals for the console; never content
     stores: StoreRegistry = field(default_factory=StoreRegistry)  # every store derived from memory, and how to forget it
+    team: object = None  # team.TeamService: team spaces, the team library and what the owner shared
 
     def reconcile_capture(self) -> dict:
         """Make the capture service's recording match the pause switch.
@@ -477,4 +478,9 @@ def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capt
                        paths=lambda: sorted(p for p in wf_dir.glob("*") if p.is_file()))
     rt.stores.register("index", holds="memory", forget=index.delete_range,
                        paths=lambda: [p for p in (Path(f"{settings.index_path}{sfx}") for sfx in ("", "-wal", "-shm")) if p.exists()])
+    from .team import TeamService
+
+    rt.team = TeamService.for_runtime(rt)
+    # Shared items and library copies: Forget withdraws every shared item whose source cited the range.
+    rt.stores.register("team", holds="memory", forget=rt.team.forget_range, reconcile=rt.team.reconcile, paths=rt.team.store_paths)
     return rt

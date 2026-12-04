@@ -28,6 +28,10 @@ export interface TimelineProps {
   fit: boolean
   /** Capture is paused: the "now" marker turns amber. */
   paused?: boolean
+  /** Choosing a time to forget: dragging marks a range (ms since epoch) instead of selecting moments. */
+  rangeMode?: boolean
+  range?: [number, number] | null
+  onRange?: (r: [number, number] | null) => void
 }
 
 interface Run {
@@ -189,13 +193,28 @@ const MatchLayer = memo(function MatchLayer({
   )
 })
 
-export const DayTimeline = memo(function DayTimeline({ day, moments, lens, lensDenied, agentName, matchIds, selectedId, onSelect, fit, paused }: TimelineProps) {
+export const DayTimeline = memo(function DayTimeline({
+  day,
+  moments,
+  lens,
+  lensDenied,
+  agentName,
+  matchIds,
+  selectedId,
+  onSelect,
+  fit,
+  paused,
+  rangeMode = false,
+  range = null,
+  onRange,
+}: TimelineProps) {
   const now = useNow(30_000)
   const trackRef = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(800)
   const [hover, setHover] = useState<{ m: Moment; x: number } | null>(null)
   const [guideX, setGuideX] = useState<number | null>(null)
   const dragging = useRef(false)
+  const rangeFrom = useRef<number | null>(null)
 
   useEffect(() => {
     const el = trackRef.current
@@ -297,9 +316,17 @@ export const DayTimeline = memo(function DayTimeline({ day, moments, lens, lensD
     return m
   }
 
+  const second = (t: number) => Math.round(t / 1000) * 1000
+
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return
     e.currentTarget.setPointerCapture(e.pointerId)
+    if (rangeMode) {
+      const t = second(locate(e).t)
+      rangeFrom.current = t
+      onRange?.([t, t])
+      return
+    }
     dragging.current = true
     const { t, lane } = locate(e)
     const m = pick(t, lane, null)
@@ -309,6 +336,15 @@ export const DayTimeline = memo(function DayTimeline({ day, moments, lens, lensD
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
     const { t, lane, x } = locate(e)
     setGuideX(x)
+    if (rangeMode) {
+      if (rangeFrom.current !== null) {
+        const a = rangeFrom.current
+        const b = second(t)
+        onRange?.(a <= b ? [a, b] : [b, a])
+      }
+      setHover(null)
+      return
+    }
     if (dragging.current) {
       const m = pick(t, null, null)
       if (m) onSelect(m.id)
@@ -321,6 +357,7 @@ export const DayTimeline = memo(function DayTimeline({ day, moments, lens, lensD
 
   const onPointerUp = () => {
     dragging.current = false
+    rangeFrom.current = null
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -367,13 +404,20 @@ export const DayTimeline = memo(function DayTimeline({ day, moments, lens, lensD
       <div
         ref={trackRef}
         role="slider"
-        aria-label="Day timeline. Use the arrow keys to move between moments."
+        aria-label={
+          rangeMode
+            ? "Day timeline. Drag to mark the time to forget, or type the times below. The arrow keys move between moments."
+            : "Day timeline. Use the arrow keys to move between moments."
+        }
         aria-valuemin={lo}
         aria-valuemax={hi}
         aria-valuenow={selected ? ts(selected) : lo}
         aria-valuetext={selected ? `${fmtTime(selected.ts, true)} ${selected.app ?? selected.source}` : "No moment selected"}
         tabIndex={0}
-        className="relative min-w-0 flex-1 cursor-crosshair rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        className={cn(
+          "relative min-w-0 flex-1 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+          rangeMode ? "cursor-col-resize" : "cursor-crosshair",
+        )}
         style={{ height: trackH }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -412,6 +456,20 @@ export const DayTimeline = memo(function DayTimeline({ day, moments, lens, lensD
         <RunsLayer runs={runs} pct={pct} laneH={laneH} width={width} />
         <TickLayer byLane={byLane} hiddenReason={hiddenReason} pct={pct} laneH={laneH} />
         {matchIds && <MatchLayer moments={moments} matchIds={matchIds} hiddenReason={hiddenReason} pct={pct} />}
+
+        {/* the time chosen to forget */}
+        {range && range[1] >= lo && range[0] <= hi && (
+          <div
+            aria-hidden
+            className="pointer-events-none absolute z-[5] border-x-2 border-bad-bd bg-bad-bg/70"
+            style={{
+              left: `${pct(Math.max(range[0], lo))}%`,
+              width: `max(2px, ${pct(Math.min(range[1], hi)) - pct(Math.max(range[0], lo))}%)`,
+              top: AXIS_H,
+              bottom: 0,
+            }}
+          />
+        )}
 
         {/* the selected moment, drawn over its tick */}
         {selected && (

@@ -1,10 +1,11 @@
-import { useMemo, useState } from "react"
-import { ChevronLeft, ChevronRight, Loader2, Search, X } from "lucide-react"
-import { api, isLensVisible, isWorkflowAgent, refreshWindow, searchAll, type LensMoment, type Moment, type SearchResult, type Source } from "@/lib/api"
+import { useCallback, useEffect, useMemo, useState } from "react"
+import { ChevronLeft, ChevronRight, Eraser, Loader2, Search, X } from "lucide-react"
+import { api, isLensVisible, isOwnAgent, refreshWindow, searchAll, type LensMoment, type Moment, type SearchResult, type Source } from "@/lib/api"
 import { useAgentName, useAgents, useAppState, useConnection, usePolicy } from "@/lib/app-data"
 import type { Topic } from "@/lib/live"
 import { addDays, dayKey, fmtDay, isoSeconds, isSameDay, parseDayKey, SOURCE_LABEL, startOfDay } from "@/lib/format"
-import { navigate, useAsync, useDebounced, useRoute } from "@/lib/hooks"
+import { currentQuery, navigate, replaceRoute, useAsync, useDebounced, useRoute, type Query } from "@/lib/hooks"
+import { ForgetDialog, type ForgetTarget } from "@/components/forget"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -14,7 +15,8 @@ import { ErrorBlock, StaleNote } from "@/components/states"
 import { DayTimeline } from "./timeline"
 import { ResultsList } from "./results-list"
 import { LensBar, SeeAsPicker, type LensChoice } from "./see-as"
-import { LensPanel, MomentPanel } from "./side-panel"
+import { LensPanel, LensSelected, MomentPanel } from "./side-panel"
+import { RangeBar } from "./range-bar"
 
 /** The stored moments changed (memoryd's status says so); nothing else makes this screen fetch again. */
 const MOMENTS_CHANGED: Topic[] = ["ingest", "forget"]
@@ -26,8 +28,8 @@ export function MemoryView() {
   const route = useRoute()
   const { online, error } = useConnection()
   const agentsAll = useAgents().data ?? NO_AGENTS
-  // Memory Layer's own workflow agents are managed on Workflows, not offered as a lens here.
-  const agents = useMemo(() => agentsAll.filter((a) => !isWorkflowAgent(a.id)), [agentsAll])
+  // Memory Layer's own agents are not offered in the picker (a link from one of their receipts can still open their lens).
+  const agents = useMemo(() => agentsAll.filter((a) => !isOwnAgent(a)), [agentsAll])
   const policy = usePolicy()
   const agentName = useAgentName()
   const paused = useAppState((s) => !!s.status?.paused)
@@ -41,10 +43,21 @@ export function MemoryView() {
       ? { agent: route.query.get("agent")!, purpose: route.query.get("purpose")! }
       : null
 
+  // The selected moment (m=<ref>) and range mode (forget=range) are part of the URL, so a link can open either.
+  const mRef = route.query.get("m")
+  const rangeMode = route.query.get("forget") === "range"
+  const current: Query = Object.fromEntries(route.query)
   const setRoute = (next: { day?: Date; lens?: LensChoice | null }) => {
     const d = next.day ?? day
     const l = next.lens === undefined ? lensChoice : next.lens
-    navigate("/", { day: isSameDay(d, today) ? null : dayKey(d), agent: l?.agent, purpose: l?.purpose })
+    const sameDay = isSameDay(d, day)
+    navigate("/memory", {
+      day: isSameDay(d, today) ? null : dayKey(d),
+      agent: l?.agent,
+      purpose: l?.purpose,
+      m: sameDay ? mRef : null,
+      forget: rangeMode ? "range" : null,
+    })
   }
 
   const routeQ = route.query.get("q") ?? ""
@@ -57,8 +70,9 @@ export function MemoryView() {
   }
   const dq = useDebounced(q.trim(), 250)
   const [source, setSource] = useState<Source | "all">("all")
-  const [selectedId, setSelectedId] = useState<number | null>(null)
   const [fit, setFit] = useState(true)
+  const [range, setRange] = useState<[number, number] | null>(null)
+  const [forgetTarget, setForgetTarget] = useState<ForgetTarget | null>(null)
 
   const from = isoSeconds(day)
   const to = isoSeconds(addDays(day, 1))
@@ -103,10 +117,33 @@ export function MemoryView() {
     return source === "all" ? list : list.filter((m) => m.source === source)
   }, [dq, matches, dayResults, source])
 
+  // The URL names a moment by its reference. Not on this day: ask memoryd where it is now (a merged moment answers with
+  // the moment it joined) and go to its day; gone (forgotten, excluded, expired): say so.
+  const inDay = mRef ? (momentsAsc.find((m) => m.ref === mRef) ?? listItems.find((m) => m.ref === mRef) ?? null) : null
+  const lookUp = !!mRef && !!dayResults && !inDay
+  const resolved = useAsync(() => api.resolveRefs([mRef!]), [mRef], { enabled: online && lookUp, refreshOn: MOMENTS_CHANGED })
+  const where = lookUp && resolved.current ? (resolved.data?.moments[mRef!] ?? null) : undefined
+  const whereDay = where ? dayKey(new Date(where.ts)) : null
+  useEffect(() => {
+    if (whereDay && whereDay !== dayKey(day)) replaceRoute("/memory", { ...currentQuery(), day: whereDay })
+  }, [whereDay, day])
+  const selectedId = inDay?.id ?? (where ? where.id : null)
+  const gone = lookUp && resolved.current && !resolved.error && where === null
   const selected = useMemo(
     () => (selectedId === null ? null : (momentsAsc.find((m) => m.id === selectedId) ?? listItems.find((m) => m.id === selectedId) ?? null)),
     [selectedId, momentsAsc, listItems],
   )
+  const setSelectedId = useCallback(
+    (id: number | null) => {
+      const m = id === null ? null : (momentsAsc.find((x) => x.id === id) ?? listItems.find((x) => x.id === id) ?? null)
+      replaceRoute("/memory", { ...currentQuery(), m: m?.ref ?? null })
+    },
+    [momentsAsc, listItems],
+  )
+  const setRangeMode = (on: boolean) => {
+    setRange(null)
+    navigate("/memory", { ...current, forget: on ? "range" : null })
+  }
 
   const bySource = useMemo(() => {
     const out: Record<Source, number> = { screen: 0, audio: 0, input: 0 }
@@ -160,10 +197,7 @@ export function MemoryView() {
             size="icon-sm"
             className="rounded-r-none"
             disabled={!canPrev}
-            onClick={() => {
-              setSelectedId(null)
-              setRoute({ day: addDays(day, -1) })
-            }}
+            onClick={() => setRoute({ day: addDays(day, -1) })}
             aria-label="Previous day"
           >
             <ChevronLeft />
@@ -176,10 +210,7 @@ export function MemoryView() {
             size="icon-sm"
             className="rounded-l-none"
             disabled={isToday}
-            onClick={() => {
-              setSelectedId(null)
-              setRoute({ day: addDays(day, 1) })
-            }}
+            onClick={() => setRoute({ day: addDays(day, 1) })}
             aria-label="Next day"
           >
             <ChevronRight />
@@ -246,6 +277,15 @@ export function MemoryView() {
                 Hidden from {lensAgentName}
               </span>
             )}
+            <Button
+              size="xs"
+              variant={rangeMode ? "default" : "outline"}
+              aria-pressed={rangeMode}
+              onClick={() => setRangeMode(!rangeMode)}
+              className="h-6"
+            >
+              <Eraser /> Choose time to forget
+            </Button>
             <ToggleGroup
               type="single"
               size="sm"
@@ -263,6 +303,21 @@ export function MemoryView() {
             </ToggleGroup>
           </div>
         </div>
+        {rangeMode && (
+          <RangeBar
+            day={day}
+            range={range}
+            onRange={setRange}
+            onForget={(from, to) => setForgetTarget({ from, to })}
+            onCancel={() => setRangeMode(false)}
+          />
+        )}
+        {gone && (
+          <p role="status" className="mb-1.5 rounded-md border border-warn-bd bg-warn-bg px-2.5 py-1.5 text-xs text-warn-fg">
+            Moment <span className="font-mono">{mRef}</span> is no longer in memory: it was forgotten, excluded or expired. A
+            receipt still lists its reference, never its content.
+          </p>
+        )}
         {dayData.error && !dayResults ? (
           <ErrorBlock title="Couldn't load this day" error={dayData.error} onRetry={dayData.reload} className="py-6" />
         ) : !dayResults ? (
@@ -283,6 +338,9 @@ export function MemoryView() {
             onSelect={setSelectedId}
             fit={fit}
             paused={paused}
+            rangeMode={rangeMode}
+            range={range}
+            onRange={setRange}
           />
         )}
       </section>
@@ -340,20 +398,47 @@ export function MemoryView() {
           </div>
         </section>
 
-        <aside data-tour="side-panel" aria-label={lensChoice ? "What the agent would see" : "Moment"} className="hidden w-[340px] shrink-0 overflow-hidden rounded-xl border bg-card shadow-xs lg:block">
+        <aside
+          data-tour="side-panel"
+          aria-label={lensChoice ? "What the agent would see" : "Moment"}
+          className="hidden w-[340px] shrink-0 flex-col overflow-hidden rounded-xl border bg-card shadow-xs lg:flex"
+        >
           {lensChoice ? (
-            <LensPanel
-              result={lensResult ?? null}
-              agentName={lensAgentName ?? lensChoice.agent}
-              purpose={lensChoice.purpose}
-              q={dq}
-              state={lensData}
-            />
+            <>
+              {selected && (
+                <LensSelected
+                  moment={selected}
+                  lens={lensMap?.get(selected.id) ?? null}
+                  denied={lensDenied}
+                  checked={!!lensResult}
+                  agentName={lensAgentName ?? lensChoice.agent}
+                />
+              )}
+              <div className="min-h-0 flex-1">
+                <LensPanel
+                  result={lensResult ?? null}
+                  agentName={lensAgentName ?? lensChoice.agent}
+                  purpose={lensChoice.purpose}
+                  q={dq}
+                  state={lensData}
+                />
+              </div>
+            </>
           ) : (
-            <MomentPanel moment={selected} q={dq} bySource={bySource} total={momentsAsc.length} />
+            <div className="min-h-0 flex-1">
+              <MomentPanel moment={selected} q={dq} bySource={bySource} total={momentsAsc.length} />
+            </div>
           )}
         </aside>
       </div>
+      <ForgetDialog
+        target={forgetTarget}
+        onOpenChange={(o) => {
+          if (o) return
+          setForgetTarget(null)
+          setRange(null)
+        }}
+      />
     </div>
   )
 }

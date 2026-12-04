@@ -62,7 +62,7 @@ themselves whom they trust, and every member can share their own work.
 {
   "format": 1,
   "header": {"space", "id", "version", "kind", "author", "created"},
-  "body":   {"alg": "chacha20poly1305", "nonce", "ciphertext"},
+  "body":   {"alg": "chacha20poly1305", "nonce", "ciphertext", "commit"},
   "keys":   {"<member_id>": {"epk", "nonce", "wrapped"}, ...},
   "sig":    Ed25519 over canonical({"header", "body"})
 }
@@ -70,9 +70,15 @@ themselves whom they trust, and every member can share their own work.
 
 - The body's plaintext is the canonical JSON of the item. It is encrypted with a random 32-byte content key, with the
   canonical header as associated data, so a body cannot be moved under another header.
+- `commit` is the body's commitment to its content key: HMAC-SHA256 keyed by the content key over the bytes
+  `memory-layer team key commitment` followed by the canonical header. It is inside the signature. ChaCha20-Poly1305
+  alone is not key-committing, so without it a malicious pinned author could make one item open differently for
+  different readers (two keys that both decrypt one ciphertext, a different one wrapped for each). A reader checks the
+  commitment after unwrapping its key and before decrypting, so every reader who opens an item opens the same bytes.
 - The content key is wrapped once per recipient (the author plus every member the author has pinned): X25519 between
-  a fresh ephemeral key and the recipient's `seal_pub`, HKDF-SHA256 (info `memory-layer team item key`, salt = SHA-256
-  of the canonical header), then ChaCha20-Poly1305.
+  a fresh ephemeral key and the recipient's `seal_pub`, HKDF-SHA256 (salt = SHA-256 of the canonical header; info =
+  `memory-layer team item key` followed by the raw 32-byte ephemeral public key and the raw 32-byte recipient
+  `seal_pub`, so a wrap is bound to both ends), then ChaCha20-Poly1305.
 - `keys` is outside the signature, so when the author pins a new member memoryd re-wraps the author's existing items
   for the new roster without re-signing. When the author unpins someone, later items are not wrapped for them (what
   they already read cannot be taken back; the console says so).
@@ -80,8 +86,8 @@ themselves whom they trust, and every member can share their own work.
 - The header carries no content: no title, no project name. Whoever hosts the folder learns who shared how many items
   and when, and nothing else.
 
-A reader accepts an item only if: the author is pinned, the signature verifies, a wrap for the reader opens, the body
-decrypts under that header, and the `id`, `author` and `version` inside the body match the header. A reader never
+A reader accepts an item only if: the author is pinned, the signature verifies, a wrap for the reader opens, the key
+it holds is the one the body commits to, the body decrypts under that header, and the `id`, `author` and `version` inside the body match the header. A reader never
 goes back to a lower version of an item it has seen, and a withdrawal it has seen is permanent, so someone with write
 access to the folder cannot roll an item back or undo a withdrawal.
 
@@ -163,6 +169,8 @@ Keys carried in invite links.
   their author withdraws them; junk fails verification and is ignored.
 - A member who was unpinned keeps what they already read.
 - The folder's host sees who shared how many items and when.
+- A space kept in git retains withdrawn ciphertext in its history. A withdrawal deletes the file, but every earlier
+  commit still holds it, sealed for whoever was on the roster then; only rewriting the repository's history removes it.
 
 ## Phases
 
@@ -174,3 +182,71 @@ Keys carried in invite links.
   and the project agent; the console's Team screen, share dialog and compare view; `get_context` integration; sample
   teammates in the sandbox and their place in the guided demo.
 - **T2:** team standards, the "adopted" signal, shared automations (arriving switched off).
+
+## Implementation notes (T0)
+
+Code: `memoryd/team/` (`crypto`, `identity`, `space`, `library`, `projection`, `compare`, `service`); `rt.team` is the
+`TeamService`; `memoryd team …` drives it on a data folder (`--home`). Decisions the design left open:
+
+- **Encoding.** Bytes are standard base64 with padding. Space and item ids are random 32-hex ids. A withdrawal signs
+  canonical `{"header"}`. Nonces are 12 random bytes. The key wrap's ChaCha20-Poly1305 has no associated data: its key
+  is already bound to the header (HKDF salt) and to both ends of the exchange (HKDF info: label, ephemeral public key,
+  recipient seal key).
+- **Key commitment.** `body.commit` (see the item format) is checked with a constant-time comparison after the wrap
+  opens and before the body is decrypted; a mismatch is rejected as `bad_key`. The author's own re-wrap for a new
+  roster checks it too, so only the committed key is ever passed on. The body has exactly four fields; one without
+  `commit` is rejected as `bad_body`. Limits: 256 KiB of sealed
+  plaintext per item; the reader reads at most 1 MiB per item file and 16 KiB per card or withdrawal.
+- **Fingerprint.** The member id (which covers the signing key) in eight groups of four hex characters. The card's
+  signature binds the seal key and name to it.
+- **Pins hold the card.** Items are verified and sealed with the pinned card's keys. A member who signs a new card is
+  reported as `card_changed` and stays on the old card until the owner pins again (which re-wraps existing items).
+- **Wraps always equal the author plus their current pins.** Pinning adds wraps to existing items; unpinning also
+  removes the unpinned member's wraps from existing items (copies already taken stay readable). Before passing a
+  content key on, the author checks that it opens the signed body (anyone can plant a wrap for a public seal key).
+- **Reader order.** Place and shape, pinned author, signature, version, this member's wrap, the key commitment, body
+  under its header,
+  body `id`/`author`/`version`/`kind` equal to the header's (type-strict), content shape. `seen` is the highest version
+  with a valid signature; anything lower is a rollback. A different copy of an accepted version is a conflict.
+  A withdrawal only removes, so it is honoured from any valid card for that id and remembered for good, pinned or
+  not. Unpinning a member deletes their items from the library.
+- **Updates.** Sharing the same workflow (or skill) to the same space again publishes the next version of the same
+  item; so does a status note for the same project. Decisions and handoffs are new items each time.
+- **Projection.** Blocks follow the design's table; edits are given per block in the shape the preview shows. A quote
+  stays only next to the unedited detail it was verified for; quotes and timing cannot be edited, only turned off.
+  Timing is minutes per run computed from the runs' boundaries (never the timestamps or run summaries). The catalog
+  has no variables yet; the projection reads a `variables` list when it appears. A skill draft is shared only if its
+  workflow is reviewed, without the local "Memory Layer source" section. Archived workflows are not shared. The
+  projection reads the catalog's owner record (`rt.catalog.owner_record`), so a quote whose moment has left the index
+  is not there to share; the citations kept for Forget come from the stored record. Every projected string (the
+  agents' prose, quotes, the sharer's edits, notes) loses URL credentials, query values and fragments through
+  `ingest.clean_url`, the function ingest stores URLs with, and the preview counts those as `URL`.
+- **Forget and exclusions.** `shared.json` keeps each item's cited timestamps and moment references. Forget withdraws
+  items citing the range; a new exclusion withdraws items citing a purged moment; expiry keeps the item and stops
+  tracking the expired references. The catalog's Forget and exclusions also scrub agent prose that repeats a removed
+  moment without citing it, so the team store (registered after the workflows and index stores) also withdraws every
+  item whose source workflow the catalog marked after it was shared (`textRemoved` or `evidenceDeleted` dated at or
+  after the item's last share). A withdrawal that cannot reach the folder leaves a pending entry (space and item id
+  only) that the next scan or share writes.
+- **A source that changes after it was shared.** If the owner's workflow stops being what was shared (an agent rewrote
+  it and its review was reset, the owner marked it not reviewed, edited it, reviewed it again, or archived it), the
+  shared copy is left as it is: it stays at the version the owner reviewed and shared, for every reader (a later pin
+  re-wraps that same version). `shared()` and `memoryd team shared` mark it "changed since you shared it" with the
+  reason, worked out from the catalog each time rather than stored. Nothing new is published until the owner reviews
+  the workflow and shares it again (share refuses a workflow that is not reviewed). Forget and exclusions still
+  withdraw it, as above.
+- **One writer at a time.** Every operation that writes the team state (identity, spaces, pins, share, withdraw, scan,
+  Forget, reconcile) holds an exclusive `fcntl` lock on `<home>/team/.lock` (empty, 0600) as well as the process's
+  own lock, so a running memoryd and the `memoryd team` command on the same data folder never interleave. A writer
+  waits up to 30 seconds and then gives up with a 409 ("try again"); a Forget that gives up reports the team store's
+  error on its receipt, and running it again withdraws the items.
+- **The command.** `pin`, `share` and `withdraw` ask before acting unless `--yes` is given; end of input (or Ctrl-C)
+  at the prompt is a no, with one line on stderr.
+- **Receipts and events.** `team_share`, `team_withdraw` (reason `owner_withdraw`, `owner_forget`, `excluded`, or
+  `evidence_deleted` when a retention pass found a source moment deleted rather than expired) and
+  `team_pin` (when a pin lets a new member open existing items). Event kind `team` with `change` = `library`,
+  `roster` or `shared`.
+- **Space folder modes.** Files 0644 and new folders 0755 (an existing folder keeps its mode), so teammates can read
+  them on a network share; everything under `<home>/team/` is 0600/0700.
+- **Limits.** A git-backed space keeps withdrawn ciphertext in its history (see the limits above). The private keys
+  in `identity.json` are protected by its file mode, like the rest of the data folder.

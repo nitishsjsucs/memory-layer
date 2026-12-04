@@ -19,3 +19,20 @@ export function setAck(a: Ack): void {
     // Storage unavailable: the owner is simply asked again next time.
   }
 }
+
+/** Notes the owner dismissed on this Mac ("seen"), keyed by what they were about and when it happened. */
+export function hasSeen(key: string): boolean {
+  try {
+    return window.localStorage.getItem(`${PREFIX}seen.${key}`) !== null
+  } catch {
+    return false
+  }
+}
+
+export function setSeen(key: string): void {
+  try {
+    window.localStorage.setItem(`${PREFIX}seen.${key}`, new Date().toISOString())
+  } catch {
+    // Storage unavailable: the note simply shows again.
+  }
+}

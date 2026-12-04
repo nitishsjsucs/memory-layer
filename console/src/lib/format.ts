@@ -193,3 +193,27 @@ export function splitHighlight(text: string, q: string): { t: string; hit: boole
     .filter((t) => t !== "")
     .map((t) => ({ t, hit: words.includes(t.toLowerCase()) }))
 }
+
+/** What an agent's request was, in words: [one, many]. Unknown tools fall back to their name. */
+export const TOOL_LABEL: Record<string, [string, string]> = {
+  search_memory: ["search", "searches"],
+  recent_activity: ["recent-activity read", "recent-activity reads"],
+  find_workflows: ["workflow list", "workflow lists"],
+  get_workflow: ["workflow read", "workflow reads"],
+  reconstruct_day: ["day summary", "day summaries"],
+  activity_summary: ["activity overview", "activity overviews"],
+  request_access: ["access request", "access requests"],
+  my_access: ["access check", "access checks"],
+  workflow_workspace: ["workspace action", "workspace actions"],
+  forget: ["Forget", "Forgets"],
+  draft_workflow: ["draft", "drafts"],
+}
+
+export function toolCount(tool: string, n: number): string {
+  const [one, many] = TOOL_LABEL[tool] ?? [tool.replace(/_/g, " "), tool.replace(/_/g, " ")]
+  return `${n.toLocaleString()} ${n === 1 ? one : many}`
+}
+
+export function toolLabel(tool: string): string {
+  return (TOOL_LABEL[tool] ?? [tool.replace(/_/g, " ")])[0]
+}
