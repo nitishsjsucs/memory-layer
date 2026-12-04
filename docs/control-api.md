@@ -280,6 +280,43 @@ memory no longer holds (forgotten, excluded or expired) is left out. At most 500
 - Without `q`, results are moments in the time range, newest first. Use this for the timeline.
 - The text is shown as stored: secrets and card numbers are already masked at ingest, and excluded apps are never stored.
 
+## Frames (the screenshot behind a moment; the owner only)
+
+Pixels are shown to the owner only (promise 5). A screenshot cannot be masked the way text can, so a frame is never an
+MCP tool or part of one, never sent to a model (the workflow agents, skill drafting) and never part of a team share.
+These two routes are the only way to a frame, and they need the console token. The console never talks to the capture
+service: memoryd fetches the frame on the owner's behalf (`memoryd/frames.py`).
+
+`GET /v1/frames/{ref}` (the image) and `GET /v1/frames/{ref}/thumbnail?width=384` (`width` 64 to 1920), where `ref` is
+a moment reference (`frame:12`, `ax:12`; URL-encoded or not). memoryd answers with pixels only when:
+
+- the reference resolves to a moment memory still holds (a merged grab's reference resolves to the moment it joined, and
+  shows that moment's frame); a forgotten, excluded or expired moment's frame is refused even while the capture service
+  still has it, and a moment a new exclusion or the retention cutoff now covers is refused before the next ingest pass
+  purges it. This is checked again after the fetch, in case a Forget ran meanwhile;
+- the capture service's own metadata for the frame names exactly the moment's time (frame ids can be reused after the
+  capture service switches databases);
+- the capture service sends the frame's own pixels (memoryd always asks with `fallback=false`) as JPEG, PNG or WebP, at
+  most 16 MB (4 MB for a thumbnail). The sandbox's sample frames are SVG drawings of shapes and text only; memoryd
+  accepts SVG only in the sandbox (`memoryd dev`) and refuses one with anything else in it.
+
+`200`: the image, with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy:
+same-origin` and `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`. memoryd keeps no
+copy (no disk or memory cache), so there is nothing for Forget to reach. Otherwise `{"error", "code"}`, also `no-store`:
+
+| Status | `code` | Meaning (what the console shows) |
+| --- | --- | --- |
+| 401 | (none) | no console token, or another token (an agent's) |
+| 400 | `bad_ref`, `bad_width` | not a moment reference; width outside 64 to 1920 |
+| 404 | `no_moment` | memory no longer holds this moment (or never did), or your rules now exclude it |
+| 404 | `no_frame` | an audio or input moment: heard or typed, not seen |
+| 404 | `frame_mismatch` | the capture service's frame with this id is from another time |
+| 404 | `frame_unavailable` | the capture service no longer has the frame |
+| 503 | `privacy_pending` | still being checked for private content (the capture service's own image privacy check); ask again later |
+| 502 | `capture_error` | the capture service is unreachable, refused, or sent something that is not an accepted image |
+
+No receipt is written: these are the owner's own reads, like `/v1/search`.
+
 ## Workflows (the catalog the workflow agents keep)
 
 The catalog lives in `~/.memorylayer/workflows/catalog.json` (mode 0600, written atomically with a backup of the
@@ -335,8 +372,16 @@ text, quote, timestamp, app, ref}`, `evidence[]`, `openQuestions`, `observedDays
 - The edit, correct and markdown routes, and drafting, use the same rendered record.
 
 - `POST /v1/workflows/{id}/edit` `{"expected_revision", "title"?, "description"?, "trigger"?, "outcome"?, "stages"?,
-  "archived"?, "review_status"?, "review_note"?, "restore_revision"?}`. A stale `expected_revision` is a 409. Edited
-  fields are the owner's: the agents never overwrite them. Each edit keeps the previous version (10 per workflow).
+  "archived"?, "review_status"?, "review_note"?, "restore_revision"?, "frame_layout"?}`. A stale `expected_revision` is
+  a 409. Edited fields are the owner's: the agents never overwrite them. Each edit keeps the previous version (10 per
+  workflow).
+- `frame_layout` `{"order": [ref, …], "hidden": [ref, …]}` (or `null` to clear) is the owner's choice of frames on the
+  steps, stored as `frameLayout` on the record: references and order only, never pixels. A step's frames are the screen
+  moments among its evidence (memoryd picks them; no agent sees a frame), shown in `order` (others after, in evidence
+  order) minus `hidden`. It is keyed by reference, not by step, so it survives the agents renaming, reordering or
+  rewriting steps; an agent's republish carries it over unchanged. References the workflow does not cite are dropped,
+  at most 500 each. It changes no review status and is never part of what an agent, a model or a team share reads.
+  Forget, a new exclusion and retention drop every reference that no longer resolves (record, versions and backup).
 - `POST /v1/workflows/{id}/correct` `{"correction"?, "answers"?: [{"question", "answer"}]}`: notes and answers the agents
   must respect on their next pass.
 - `GET /v1/workflows/{id}/markdown`: `{"markdown"}`.

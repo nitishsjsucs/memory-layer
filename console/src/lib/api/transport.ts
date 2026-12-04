@@ -116,6 +116,33 @@ export function request<T>(method: string, path: string, body?: unknown): Promis
   return httpRequest<T>(method, path, body)
 }
 
+/**
+ * A GET whose body is not JSON (a frame's pixels), with the same auth as `request`. The caller reads the Response,
+ * including its error body. Never cached by the browser (`no-store`), and cancellable.
+ */
+export async function requestRaw(path: string, signal?: AbortSignal, retried = false): Promise<Response> {
+  let url = path
+  const headers: Record<string, string> = {}
+  if (TRANSPORT === "tauri") {
+    const auth = await tauriAuth()
+    url = auth.base.replace(/\/$/, "") + path
+    headers.Authorization = `Bearer ${auth.token}`
+  }
+  let res: Response
+  try {
+    res = await fetch(url, { headers, cache: "no-store", credentials: "omit", signal })
+  } catch (e) {
+    if (signal?.aborted) throw e
+    authPromise = null
+    throw new ApiError(0, "unreachable", "memoryd is not reachable")
+  }
+  if (res.status === 401 && TRANSPORT === "tauri" && !retried) {
+    authPromise = null
+    return requestRaw(path, signal, true)
+  }
+  return res
+}
+
 /** A query string from memoryd's own parameter names; empty values are left out. */
 export function qs(params: Record<string, string | number | null | undefined>): string {
   const sp = new URLSearchParams()

@@ -173,10 +173,12 @@ memoryd/
     release.py      what an outside agent may see of a workflow, by its own scope
     activity.py     work sessions and the activity overview the agents start from
     drafting.py     Markdown export, skill and guide drafts, skill install
+    frame_layout.py the owner's order and hidden frames on a workflow's steps (references only)
   consent.py      consent queue: pending → approved/denied, expiry, once, revoke
   receipts.py     hash-chained receipts table
   ledger.py       ledger.sqlite (receipts, consent, pause)
   control.py      Control API v1 for the console
+  frames.py       the screenshot behind a moment, fetched for the owner only (never an agent, a model or a share)
   server.py       MCP (one tool list per caller) + Control API app (loopback, CORS for the console only)
   bridge.py       `memoryd bridge`: stdio MCP for agents that launch a command, forwarding to memoryd
   runtime.py      wiring, background ingest, notifications
