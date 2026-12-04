@@ -769,3 +769,80 @@ ledger (receipts, consent, pause), and ingests again. It returns the ingest repo
 
 `POST /v1/demo/tamper` copies the ledger, flips one receipt's decision in the copy (the first refusal, else the first
 pending request), and verifies both: `{"edited_seq", "edited": "deny → allow", "copy": {"ok": false, "first_bad_seq", "detail"}, "original": {"ok": true, "count"}}`.
+
+## Automations (Automate my work)
+
+The automation finder (routine `automate`, client `ml_automate`, purpose `find_automations`, off by default, manual)
+reads the reviewed workflows and the last week and proposes at most one automation per run. An automation is a routine
+the owner approved: `<home>/routines/<id>/routine.md`, id `auto-<6 hex>`, its own client `ml_auto_<6 hex>`, purpose
+`automation`, read-only tools only. Code: `memoryd/automate/`, the finder's prompt in
+`memoryd/routines/builtin/automate/routine.md`, its one tool `automation_workspace` in `memoryd/tools/automate.py`.
+
+`GET /v1/automations` → everything the Automations screen shows:
+`{"finder": <the finder's routine view, or null>, "finder_scope": [scope lines], "proposals": [<proposal view>],
+"automations": [<automation view>], "allowed_tools": [{"name", "summary"}], "models", "default_model", "running": <what
+holds the one slot, or null>, "can_do": "<the one-sentence statement shown before approval>"}`.
+
+`POST /v1/automations/find` `{"workflow_id"?, "model"?}` → the finder's routine view. Starts it now ("Find something to
+automate"; with `workflow_id`, "Automate this" on a reviewed workflow, which it considers first). 400 if that workflow is
+not reviewed or does not qualify, or while another run holds the slot.
+
+`GET /v1/automations/workflows/{id}` → `{"workflow_id", "reviewed", "days", "occasions", "first_seen", "last_seen",
+"average_minutes", "timed_runs", "qualifies", "can_start", "reason", "automations": [ids covering it]}`. memoryd counts
+the distinct days and separate occasions (moments more than 30 minutes apart) among the screen and input moments the
+workflow's verified evidence still cites. It qualifies with at least 2 days or 3 occasions.
+
+**A proposal** (`GET /v1/automations/proposals/{id}`), as the finder submitted it and memoryd checked it:
+`{"id": "p_…", "status": "pending", "created_at", "finder_run", "automation_id", "action": "create" | "repair",
+"repairs": <automation id> | null, "workflow_id", "steps": [n…], "title", "does", "result", "benefit", "owner_keeps":
+[…], "schedule", "schedule_reason", "tools", "prompt", "success_test", "coverage", "confidence": "high|medium|low",
+"evidence": {days, occasions, …}, "workflow": {"id", "title", "review_status", "steps": [{"n", "name"}], "step_count"},
+"preview": <as below> | null, "problem": <why it cannot be approved now> | null}`. memoryd refuses a proposal (the
+finder's call fails with the reason, which never quotes it) unless: the workflow exists, is reviewed and qualifies; the
+steps exist; every tool is a read-only registry tool any agent may be given; every field is within its limit (title 80,
+does 600, result 400, benefit 300, success_test 400, coverage 300, schedule_reason 200, prompt 80–6000, owner_keeps up to
+6 × 200, steps 20, tools 6); a repair names an existing automation of the same workflow whose results have been failing
+or empty; a create does not duplicate a healthy automation. One proposal per run; at most 10 wait at once.
+
+`POST /v1/automations/proposals/{id}/preview` `{"prompt"?, "tools"?, "schedule"?, "model"?}` → `{"automation_id",
+"file": <the routine file, byte for byte>, "path", "scope": [lines], "grant", "tools", "schedule", "model", "action",
+"can_do"}`. Nothing is written. `tools` may only drop tools from the proposal's list (400 otherwise).
+
+`POST /v1/automations/proposals/{id}/approve` (same body) → the automation's full view. The only way an automation is
+created. It writes exactly the previewed file, switched off, schedule `manual` unless the body sets one, registers its
+client (listed under `/v1/agents` as one of Memory Layer's own, with no token between runs), and records its grant as a
+standing approval in the consent ledger (`duration: "automation"`, no expiry; listed in `/v1/consent?status=all` and on
+the agent as `temporary`). Its receipts say `grant: consent:<id>`. The grant is the finder's policy grant narrowed to
+the apps of the steps it covers, 7 days back at most, purpose `automation` (which no agent can request). One owner
+receipt (`approve_automation`). A repair rewrites the file of the automation it repairs, ends its old grant and records
+a new one; its schedule and switch stay.
+
+`POST /v1/automations/proposals/{id}/dismiss` → `{"dismissed"}`.
+
+**An automation** (`GET /v1/automations/{id}` adds `prompt`, `file`, `results` newest first, `runs`):
+`{"id", "client_id", "name", "loaded", "refused", "created_at", "approved_at", "repaired_at", "workflow_id", "workflow",
+"steps", "title", "does", "result", "benefit", "success_test", "coverage", "owner_keeps", "confidence",
+"suggested_schedule", "tools", "owner_fields", "evidence", "cost_total": {"usd", "runs"}, "text_removed", "on",
+"schedule", "model", "next_due", "state": "running|idle", "last_run", "health": "new|ok|failing|empty", "access":
+{"consent_id", "status", "purpose", "scope"}, "last_result", "results_count", "receipts": {"agent": <client id, the
+Receipts filter>}, "can_do"}`. A result: `{"run_id", "trigger", "state", "started_at", "finished_at", "text", "empty",
+"cost", "receipts": [seq…], "denied", "moments_read", "text_removed"}`; the last 20 are kept, with the moments the run
+was released and the windows its summaries covered.
+
+`POST /v1/automations/{id}/edit` `{"prompt"?, "tools"? (narrowing only), "schedule"?, "model"?}` → the full view. An
+owner-edited prompt is the owner's words and is never scrubbed. `POST /v1/automations/{id}/switch` `{"on"}` → the view.
+`POST /v1/automations/{id}/run` → the view (a test run now, through the board's one slot). `DELETE /v1/automations/{id}`
+→ `{"deleted"}`: stops it, removes its folder, results, runs, switch and client, revokes its grant, and leaves one
+owner receipt (`delete_automation`). Receipts it left stay, as every receipt does.
+
+- **Events.** `routine` events: `{routine: "automate", state: proposed|dismissed}`, `{routine: <id>, state:
+  approved|edited|deleted}`, and the board's own run and switch events.
+- **Forget, exclusions, retention.** The automations store is registered after the index. A result is deleted when a
+  moment its run was released, or a window one of its summaries covered, is forgotten, excluded or expired. Proposals,
+  automations and kept results lose every identifier memory held when they were written and no longer holds; an
+  automation whose text changed is switched off until the owner reads it.
+
+Sandbox only (`memoryd dev`): `POST /v1/demo/automations/propose` `{"pace"?}` replays the recorded finder run on the
+sample week (the refund workflow must be reviewed): same tool, same checks, a real proposal.
+`POST /v1/demo/automations/{id}/run` `{"pace"?}` replays the recorded test run through that automation's own token and
+tools. Recordings: `fixtures/automate/`.

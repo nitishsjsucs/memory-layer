@@ -1,6 +1,6 @@
 // Things the owner has acknowledged once on this Mac, kept in the console's local storage (never sent to memoryd).
 
-export type Ack = "workflow-agents-send"
+export type Ack = "workflow-agents-send" | "automate-send" // automate-send: Automate my work's finder
 
 const PREFIX = "memorylayer.ack."
 

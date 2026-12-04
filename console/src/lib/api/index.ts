@@ -18,6 +18,7 @@ import { receiptsApi } from "./receipts"
 import { statusApi } from "./status"
 import { workflowAgentsApi } from "./workflow-agents"
 import { workflowsApi } from "./workflows"
+import { automationsApi } from "./automations" // Automate my work
 
 export const api = {
   ...statusApi,
@@ -29,6 +30,7 @@ export const api = {
   ...consentApi,
   ...workflowsApi,
   ...workflowAgentsApi,
+  ...automationsApi, // Automate my work
   // Sandbox only (memoryd dev)
   ...demoApi,
 }
@@ -44,3 +46,4 @@ export * from "./consent"
 export * from "./workflows"
 export * from "./workflow-agents"
 export * from "./demo"
+export * from "./automations" // Automate my work
