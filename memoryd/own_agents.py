@@ -11,7 +11,9 @@ Receipts of the owner's own actions (Forget, drafting a skill) carry the client 
 
 from __future__ import annotations
 
-PREFIXES: tuple[str, ...] = ("workflow_",)
+# workflow_  the four workflow agents
+# ml_        every other agent of Memory Layer's own: the owner's assistant, automation, skill learning, the team agents
+PREFIXES: tuple[str, ...] = ("workflow_", "ml_")
 OWNER = "owner"
 
 
