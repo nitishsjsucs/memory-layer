@@ -11,14 +11,16 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from . import console_views as views
 from .capture import parse_ts
 from .consent import DURATIONS, ConsentError
 from .connect import connect_snippets
 from .db import iso
+from .own_agents import is_reserved, kind as client_kind
 from .policy import describe_access, scope_lines
 from .workflows import release as wfrel
 from .workflows.activity import sessions as day_sessions
-from .workflows.catalog import CatalogError
+from .workflows.catalog import CatalogError, owner_view
 from .workflows.drafting import markdown, skill_targets
 
 
@@ -79,7 +81,9 @@ def register_control(mcp, rt, console_token: str) -> None:
     def status(request, body):
         now = rt.clock()
         pol = rt.policy()
-        agents = [c for c in rt.clients.list().values() if c.get("status") == "active"]
+        agents = [cid for cid, c in rt.clients.list().items() if c.get("status") == "active" and client_kind(cid) == "agent"]
+        cat = rt.catalog.read()  # parsed once per change of the file, so polling stays cheap
+        current = [w for w in cat["workflows"] if not w.get("archived")]
         return {
             **rt.ledger.pause.status(now),
             "retrieval": s.retrieval,
@@ -92,6 +96,9 @@ def register_control(mcp, rt, console_token: str) -> None:
             "consent_pending": len(rt.ledger.consent.list("pending", now)),
             "agents": len(agents),
             "receipts": rt.ledger.receipts.count(),
+            "workflows": {"revision": cat["revision"], "count": len(current),
+                          "unreviewed": sum(1 for w in current if (w.get("reviewStatus") or "unreviewed") == "unreviewed"),
+                          "running": bool(rt.agents is not None and rt.agents.running())},
             "resources": rt.sampler.latest(),
         }
 
@@ -108,21 +115,36 @@ def register_control(mcp, rt, console_token: str) -> None:
         out = rt.ledger.pause.resume()
         return {**out, "capture": rt.reconcile_capture()}
 
-    @route("/v1/forget", ["POST"])
-    def forget(request, body):
-        from datetime import timedelta
-
+    def forget_range(args) -> tuple:
         now = rt.clock()
-        if body.get("last_minutes") is not None:
-            minutes = body["last_minutes"]
+        if args.get("last_minutes") is not None:
+            minutes = args["last_minutes"]
+            if isinstance(minutes, str) and minutes.isdigit():
+                minutes = int(minutes)
             if not isinstance(minutes, int) or not 1 <= minutes <= 7 * 24 * 60:
                 raise ValueError("last_minutes must be a whole number from 1 to 10080")
-            start, end = now - timedelta(minutes=minutes), now
-        elif body.get("from") and body.get("to"):
-            start, end = parse_ts(body["from"]), parse_ts(body["to"])
-        else:
-            raise ValueError("give last_minutes, or from and to")
-        return rt.forget(start, end)
+            return now - timedelta(minutes=minutes), now
+        if args.get("from") and args.get("to"):
+            start, end = parse_ts(args["from"]), parse_ts(args["to"])
+            if start is None or end is None:
+                raise ValueError("from and to must be ISO 8601 times")
+            return start, end
+        raise ValueError("give last_minutes, or from and to")
+
+    @route("/v1/forget", ["POST"])
+    def forget(request, body):
+        return rt.forget(*forget_range(body))
+
+    @route("/v1/forget/preview", ["GET"])
+    def forget_preview(request, body):
+        """What Forget of this range would remove. Reads only: nothing is deleted, no receipt is written."""
+        return views.forget_preview(rt, *forget_range(dict(request.query_params)))
+
+    @route("/v1/home", ["GET"])
+    def home(request, body):
+        """The Home screen in one read: what waits for the owner, what each outside agent asked for today, and how the
+        workflow agents are doing. Capture and memory status come from /v1/status."""
+        return views.home(rt)
 
     if getattr(s, "demo", False):  # sandbox only: memoryd dev sets MEMORYLAYER_DEMO=1 and never uses the real data folder
         @route("/v1/demo/agent", ["POST"])
@@ -169,7 +191,7 @@ def register_control(mcp, rt, console_token: str) -> None:
         for cid, c in sorted(rt.clients.list().items()):
             last = rt.ledger.receipts.last_for(cid)
             out.append({
-                "id": cid, "name": c.get("display_name", cid), "status": c.get("status"),
+                "id": cid, "name": c.get("display_name", cid), "status": c.get("status"), "kind": client_kind(cid),
                 "created_at": iso(parse_ts(c["created_at"])) if c.get("created_at") else None,
                 "grants": sorted(pol.grants.get(cid, {})),
                 "temporary": [{"consent_id": x["id"], "purpose": x["purpose"], "expires_at": x["expires_at"], "uses_left": x["uses_left"]}
@@ -182,6 +204,8 @@ def register_control(mcp, rt, console_token: str) -> None:
     def add_agent(request, body):
         cid = (body.get("id") or "").strip()
         name = (body.get("name") or "").strip() or None
+        if is_reserved(cid):  # Memory Layer's own agents and the owner (own_agents.py); minting would take over the token
+            raise ValueError(f"{cid!r} is reserved for Memory Layer itself; choose another id")
         token = rt.clients.mint(cid, name)  # raises ValueError for a bad id
         return {"id": cid, "name": name or cid, "token": token, "snippets": connect_snippets(token, s.host, s.port)}
 
@@ -211,12 +235,21 @@ def register_control(mcp, rt, console_token: str) -> None:
     def receipts(request, body):
         qp = request.query_params
         limit = max(1, min(1000, int(qp.get("limit", "100"))))
-        return {"receipts": rt.ledger.receipts.read(limit, client_id=qp.get("agent") or None, decision=qp.get("decision") or None, newest_first=True)}
+        return {"receipts": views.read_receipts(rt, limit, client_id=qp.get("agent") or None, decision=qp.get("decision") or None,
+                                                who=qp.get("who") or None, workflow=qp.get("workflow") or None,
+                                                consent=qp.get("consent") or None, tool=qp.get("tool") or None)}
 
     @route("/v1/receipts/verify", ["GET"])
     def verify(request, body):
         v = rt.ledger.receipts.verify()
         return {"ok": v.ok, "count": v.count, "first_bad_seq": v.first_bad_seq, "detail": v.detail, "head": v.head}
+
+    @route("/v1/receipts/{seq:int}", ["GET"])
+    def receipt_one(request, body):
+        r = rt.ledger.receipts.get(request.path_params["seq"])
+        if r is None:
+            raise KeyError(request.path_params["seq"])
+        return r
 
     # ---------------------------------------------------------------- consent
     @route("/v1/consent", ["GET"])
@@ -244,6 +277,12 @@ def register_control(mcp, rt, console_token: str) -> None:
         return gate.lens("", "", q=request.query_params.get("q"), consent_id=request.path_params["cid"])
 
     # ---------------------------------------------------------------- the owner's search and the lens
+    @route("/v1/moments", ["GET"])
+    def moments(request, body):
+        """Where references (from receipts or workflows) are in memory now: {ref: {id, ref, ts}}; gone refs are left out."""
+        refs = [r.strip() for r in (request.query_params.get("refs") or "").split(",") if r.strip()]
+        return {"moments": views.resolve_refs(rt, refs)}
+
     @route("/v1/search", ["GET"])
     def search(request, body):
         qp = request.query_params
@@ -272,7 +311,7 @@ def register_control(mcp, rt, console_token: str) -> None:
                 "lastReviewedAt": w.get("lastReviewedAt"), "createdAt": w.get("createdAt"), "revision": w.get("revision"),
                 "lastChangedBy": w.get("lastChangedBy"), "reviewReset": w.get("reviewReset"),
                 "evidenceDeleted": w.get("evidenceDeleted"), "evidenceExpired": w.get("evidenceExpired"),
-                "textRemoved": w.get("textRemoved")}
+                "textRemoved": w.get("textRemoved"), "userEditedAt": w.get("userEditedAt"), "sharing": views.sharing(w)}
 
     def found(wid: str) -> dict:
         w = cat.get(wid)
@@ -359,9 +398,11 @@ def register_control(mcp, rt, console_token: str) -> None:
     def workflow_get(request, body):
         """The owner's view: evidence rendered from memory as it is now; nothing the index no longer holds."""
         wid = request.path_params["wid"]
-        w = cat.owner_record(found(wid))
-        return {"workflow": w, "versions": [{k: v.get(k) for k in ("revision", "savedAt", "by")} for v in cat.versions(wid)],
-                "skill": rt.drafts.skill(wid), "guide": rt.drafts.guide(wid)}
+        stored = found(wid)
+        live = cat.live(stored)
+        return {"workflow": owner_view(stored, live), "versions": [{k: v.get(k) for k in ("revision", "savedAt", "by")} for v in cat.versions(wid)],
+                "skill": rt.drafts.skill(wid), "guide": rt.drafts.guide(wid),
+                "sharing": views.sharing(stored, live if live is not None else {})}
 
     @route("/v1/workflows/{wid}/edit", ["POST"])
     def workflow_edit(request, body):
