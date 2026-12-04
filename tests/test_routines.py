@@ -411,7 +411,7 @@ def write_routine(root: Path, rid: str, *, client="workflow_tester", purpose="wo
 
 
 def test_the_workflow_agents_are_declared_as_routines_and_send_the_same_prompts():
-    assert sorted(BUILTIN) == sorted(f"workflow-{t}" for t in TASKS)
+    assert sorted(BUILTIN) == sorted(["assistant", *(f"workflow-{t}" for t in TASKS)])  # the owner's assistant: tests/test_assistant.py
     for t in TASKS:
         r = BUILTIN[f"workflow-{t}"]
         assert r.prompt == system_prompt(t)  # byte for byte, still assembled from prompts/shared.md and the role's file
@@ -565,9 +565,9 @@ def test_the_old_last_run_log_and_settings_move_into_the_routines_store(tmp_path
     assert rt.agents.state.to_dict() == old and json.loads((home / "routines" / "runs.json").read_text())["cycles"]["workflows"] == old
     assert rt.agents.settings() == {"enabled": True, "model": "opus", "schedule_hours": 12, "notified_at": "2026-12-01T11:00:00Z"}
     assert json.loads((wf / "settings.json").read_text()) == {"notified_at": "2026-12-01T11:00:00Z"}
-    assert [s["name"] for s in rt.stores.describe()][-1] == "routines"
+    assert [s["name"] for s in rt.stores.describe()][-2:] == ["routines", "assistant"]
     rt.agents.set_settings(enabled=False, schedule_hours=6)
-    assert rt.routines.status()["routines"][0]["on"] is False and rt.routines.schedule_for("workflows") == "every 6h"
+    assert rt.routines.view(rt.routines.get("workflow-deepen"))["on"] is False and rt.routines.schedule_for("workflows") == "every 6h"
 
 
 def test_routines_over_the_control_api(owned):
@@ -575,9 +575,9 @@ def test_routines_over_the_control_api(owned):
     held.release.set()
     c = TestClient(build_app(rt, "mlc_t"), base_url="http://127.0.0.1:7341", headers={"Authorization": "Bearer mlc_t"})
     out = c.get("/v1/routines").json()
-    assert [r["id"] for r in out["routines"]] == ["workflow-deepen", "workflow-discover", "workflow-maintain", "workflow-review",
-                                                 "hourly-check"]
-    one = out["routines"][1]
+    assert [r["id"] for r in out["routines"]] == ["assistant", "workflow-deepen", "workflow-discover", "workflow-maintain",
+                                                 "workflow-review", "hourly-check"]
+    one = out["routines"][2]
     assert one["switch"] == "workflows" and one["on"] is False and one["schedule"] == "every 24h" and one["last_run"] is None
     assert one["tools"] and "prompt" not in one and out["refused"] == [] and out["running"] is None
     assert c.post("/v1/routines/workflow-discover/switch", json={"on": True}).json()["on"] is True

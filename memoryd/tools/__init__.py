@@ -16,6 +16,7 @@ REGISTRY = Registry.collect(
     "memoryd.tools.workflows",
     "memoryd.tools.access",
     "memoryd.tools.workspace",
+    "memoryd.tools.assistant",  # the owner's assistant: refine_workflow (memoryd/assistant/)
 )
 
 

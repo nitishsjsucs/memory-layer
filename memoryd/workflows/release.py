@@ -14,6 +14,8 @@ when every moment the value came from is inside the scope, masked, charged to th
 partial workflow gets no variables, and an agent's unaccepted suggestions are never released.
 Archived and unreviewed workflows are never released; an unreviewed one is counted as `not_reviewed`, never named.
 Memory Layer's own workflow agents read the catalog through the workspace instead, unaffected by review.
+The owner's own assistant (SEES_UNREVIEWED) is shown unreviewed workflows too, each marked as not reviewed: it helps
+the owner review them, and only answers the owner. Its scope still shapes every one exactly as above.
 """
 
 from __future__ import annotations
@@ -29,16 +31,18 @@ from .evidence import cited_refs, stage_refs
 
 PARTIAL_NOTE = "Part of this workflow is outside your access, so its name and summary are withheld."
 NOT_REVIEWED_NOTE = "Some workflows are shared only after the user reviews them in Memory Layer."
+SEES_UNREVIEWED = frozenset({"ml_assistant"})  # the owner's assistant (memoryd/assistant/): it helps review them
+NOT_REVIEWED_MARK = "not reviewed by the owner yet"
 
 
-def releasable(workflows: list[dict]) -> tuple[list[dict], dict[str, str]]:
+def releasable(workflows: list[dict], client_id: str | None = None) -> tuple[list[dict], dict[str, str]]:
     """The workflows an outside agent may be shown at all, and the ids held back with their reason (for the receipt's
     counts only: a held-back workflow is never named to the agent)."""
     out, held = [], {}
     for w in workflows:
         if w.get("archived"):
             continue
-        if w.get("reviewStatus") != "reviewed":
+        if w.get("reviewStatus") != "reviewed" and client_id not in SEES_UNREVIEWED:
             held[w["id"]] = "not_reviewed"
             continue
         out.append(w)
@@ -174,6 +178,8 @@ def release_workflow(w: dict, g: Grant, visible: dict, rel, *, detail: bool) -> 
         if w.get("userCorrection") and "text" in f:
             item["owner_notes"] = rel.put(w["userCorrection"], 800)
         item["variables"] = release_variables(w, visible, rel)
+    if w.get("reviewStatus") != "reviewed":  # only the owner's assistant is ever given one (SEES_UNREVIEWED)
+        item["review"] = NOT_REVIEWED_MARK
     if full:
         if w.get("evidenceExpired"):  # retention ended some quotes; the steps and timings they supported are kept
             item["evidence_expired"] = True

@@ -496,4 +496,11 @@ def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capt
     # The routines' log: labels may quote a search query or a draft title, notes are the model's words.
     rt.stores.register("routines", holds="memory", forget=rt.routines.forget_range, reconcile=rt.routines.reconcile,
                        paths=lambda: [p for p in (rt.routines.log.path,) if p.exists()])
+    # The owner's assistant (memoryd/assistant/): its conversations hold answers and questions derived from memory.
+    # After the index: a turn goes when a moment it read no longer resolves.
+    from .assistant import Assistant
+
+    rt.assistant = Assistant(rt)
+    rt.stores.register("assistant", holds="memory", forget=rt.assistant.forget_range, reconcile=rt.assistant.reconcile,
+                       paths=rt.assistant.paths)
     return rt

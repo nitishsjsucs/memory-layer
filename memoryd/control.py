@@ -495,3 +495,7 @@ def register_control(mcp, rt, console_token: str) -> None:
     from .event_stream import register_events  # GET /v1/events: the console's live updates (server-sent events)
 
     register_events(mcp, rt, console_token)
+
+    from .assistant.routes import register_assistant  # /v1/assistant: the owner's assistant panel (memoryd/assistant/)
+
+    register_assistant(mcp, rt, console_token)

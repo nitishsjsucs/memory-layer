@@ -46,7 +46,8 @@ def test_status_search_and_policy(api):
     assert timeline["total"] == 17 and timeline["results"][0]["ts"] >= timeline["results"][-1]["ts"]
     pol = c.get("/v1/policy").json()
     assert {p["id"]: p["requestable"] for p in pol["purposes"]} == {"coding_help": True, "meeting_recap": True, "writing_help": False,
-                                                                       "workflow_mapping": True, "call_prep": True}
+                                                                       "workflow_mapping": True, "call_prep": True,
+                                                                       "owner_assistant": False}  # the assistant's own
     assert pol["grants"]["cursor"][0]["scope"][0] == "Screen text only"
 
 

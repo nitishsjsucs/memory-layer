@@ -97,6 +97,9 @@ purposes:
       max_items: 8
       max_chars: 2500
       redact: [EMAIL, PHONE, API_KEY, CARD]
+  # The owner's assistant (memoryd/assistant/): only its own client holds it, and it cannot be requested.
+  owner_assistant:
+    description: "Answer your own questions about your memory and workflows, in Memory Layer's assistant panel"
 
 clients:
   cursor:
@@ -161,3 +164,19 @@ clients:
   workflow_maintain:
     grants:
       workflow_mapping: *workflow_agents
+
+  # The owner's assistant (the panel in the console). It has no token, so no access, until you switch it on in the
+  # panel; then it reads only while answering a question you asked, and its token is revoked when the answer ends.
+  # It reads broadly because it answers your own questions about your own memory, but what it reads goes to the model
+  # you chose (Claude, through your own Claude Code login), so it is still masked, budgeted per read and receipted like
+  # any agent's read, and the windows every workflow agent is kept out of stay out.
+  ml_assistant:
+    grants:
+      owner_assistant:
+        sources: [screen, audio, input]
+        deny_window_globs: ["*bank*", "*1password*", "*private*", "*incognito*", "*.env*", "*secret*"]
+        max_lookback_hours: 720
+        fields: [time, source, app, window, url, speaker, text]
+        max_items: 20
+        max_chars: 12000
+        redact: [EMAIL, PHONE, API_KEY, CARD]
