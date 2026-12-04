@@ -202,6 +202,15 @@
   );
 }
 
+/* A link inside a list item: text colour, underline on hover, rounded focus ring from the base rule. */
+@utility item-link {
+  border-radius: 0.25rem;
+  text-underline-offset: 2px;
+  &:hover {
+    text-decoration: underline;
+  }
+}
+
 @utility scrollbar-none {
   scrollbar-width: none;
   &::-webkit-scrollbar {

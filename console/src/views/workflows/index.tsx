@@ -32,7 +32,7 @@ export function WorkflowsView() {
       >
         <PageHeader
           title="Workflows"
-          description="How you work, as context for your agents: the jobs you repeat, mapped by Memory Layer's workflow agents and checked word for word against your own memory. An outside agent gets a workflow only through the access you gave it."
+          description="How you work, as context for your agents: the jobs you repeat, mapped by Memory Layer's workflow agents and checked word for word against your own memory. An outside agent gets a workflow only after you review it, and only through the access you gave it."
           actions={
             <TabsList aria-label="Workflows views">
               {TABS.map(({ id, label, icon: Icon }) => (

@@ -6,7 +6,7 @@
 
 import { useCallback, useEffect, useRef, useSyncExternalStore, type ReactNode } from "react"
 import { toast } from "sonner"
-import { api, ApiError, memoryVersion, toApiError, type Agent, type Consent, type Policy, type Status } from "./api"
+import { api, ApiError, memoryVersion, toApiError, type Agent, type ClientKind, type Consent, type Policy, type Status } from "./api"
 import { shallowEqual } from "./equal"
 import { ALL_TOPICS, invalidate, type Topic } from "./live"
 import { useAsync } from "./use-async"
@@ -129,6 +129,15 @@ export function useAgentName(): (id: string | null | undefined) => string {
   return useCallback((id) => (id ? (list.find((a) => a.id === id)?.name ?? id) : "—"), [list])
 }
 
+/**
+ * Whose a client id is, by memoryd's own rule (each agent's `kind`): an outside agent, one of Memory Layer's own, or the
+ * owner's own action. An id memoryd does not list (a bad token's "unknown") counts as an outside agent.
+ */
+export function useClientKind(): (id: string | null | undefined) => ClientKind {
+  const list = useAppState((s) => s.agents.data ?? NO_AGENTS)
+  return useCallback((id) => (id === "owner" ? "owner" : (list.find((a) => a.id === id)?.kind ?? "agent")), [list])
+}
+
 /* ------------------------------------------------------------------ fetching */
 
 export const POLL_MS = 3000
@@ -147,6 +156,9 @@ function changedTopics(prev: Status | null, next: Status, reconnected: boolean):
   if (prev.paused !== next.paused || prev.paused_until !== next.paused_until) out.push("pause")
   if (prev.policy.sha256 !== next.policy.sha256) out.push("policy")
   if (prev.agents !== next.agents) out.push("agents")
+  // The catalog's revision rides on the status, so catalog views refetch when it moves instead of polling the catalog.
+  if (prev.workflows?.revision !== next.workflows?.revision) out.push("catalog")
+  if (prev.workflows?.running !== next.workflows?.running) out.push("routine")
   return out
 }
 

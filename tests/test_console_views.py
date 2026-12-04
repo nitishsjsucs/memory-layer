@@ -61,7 +61,7 @@ def test_home_counts_outside_agents_only_and_says_what_waits_for_the_owner(publi
     needs = home["needs_you"]
     assert needs["consent"]["count"] == 1 and needs["consent"]["items"][0]["id"] == pending["consent_id"]
     assert needs["unreviewed"]["count"] == 2 and needs["changed"]["count"] == 0
-    assert home["workflows"]["count"] == 2 and home["workflows"]["shared"] == 0
+    assert home["workflows"]["count"] == 2 and home["workflows"]["shared"] == 0 and home["workflows"]["resumable"] is False
     st = c.get("/v1/status").json()
     assert st["agents"] == 2 and st["workflows"]["unreviewed"] == 2 and st["workflows"]["running"] is False
     revision = st["workflows"]["revision"]

@@ -1,17 +1,19 @@
 // The "Workflows" tab: the list of mapped workflows and the one selected.
-import { memo, useState } from "react"
-import { Search, Workflow as WorkflowIcon } from "lucide-react"
+import { memo, useMemo, useState } from "react"
+import { ListChecks, Search, Workflow as WorkflowIcon } from "lucide-react"
 import { api, type WorkflowAgentsStatus, type WorkflowSummary } from "@/lib/api"
 import { useConnection } from "@/lib/app-data"
 import { fmtWhenDay } from "@/lib/format"
 import { navigate, useAsync, useDebounced, useRoute } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
+import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { EmptyState, Pill } from "@/components/bits"
 import { ErrorBlock, LoadingRows, StaleNote } from "@/components/states"
 import { WorkflowDetailPanel } from "./detail"
 import { GRADE, minutes, plural, REVIEW } from "./labels"
-import { RunButton } from "./run-button"
+import { markerLines, sharingText } from "./markers"
+import { RunButton, runState } from "./run-button"
 
 export function CatalogPanel({ agents }: { agents: WorkflowAgentsStatus | null }) {
   const { online } = useConnection()
@@ -23,8 +25,11 @@ export function CatalogPanel({ agents }: { agents: WorkflowAgentsStatus | null }
     enabled: online,
     refreshOn: ["catalog", "forget"],
   })
-  const wfs = list.data?.workflows ?? []
+  const wfs = useMemo(() => list.data?.workflows ?? [], [list.data])
   const selected = wfs.find((w) => w.id === query.get("wf")) ?? wfs[0]
+  const reviewing = query.get("review") === "1"
+  // What review mode steps through: workflows not reviewed yet, in list order (archived ones are never shared, so skipped).
+  const queue = useMemo(() => wfs.filter((w) => w.reviewStatus === "unreviewed" && !w.archived).map((w) => w.id), [wfs])
 
   if (!list.data) {
     return (
@@ -61,13 +66,18 @@ export function CatalogPanel({ agents }: { agents: WorkflowAgentsStatus | null }
           </>
         )}
         <StaleNote state={list} className="ml-2" />
+        {queue.length > 0 && !reviewing && !archived && (
+          <Button size="xs" className="ml-auto" onClick={() => navigate("/workflows", { wf: queue[0], review: "1" })}>
+            <ListChecks /> Review {queue.length === 1 ? "the 1 not reviewed" : `${queue.length} not reviewed, one by one`}
+          </Button>
+        )}
       </p>
       {empty ? (
         <div className="rounded-xl border border-dashed bg-card">
           <EmptyState
             icon={WorkflowIcon}
             title={agents?.running ? "The workflow agents are mapping your work…" : "No workflows yet"}
-            action={agents && !agents.running ? <RunButton status={agents} startLabel="Start mapping" /> : null}
+            action={agents && !agents.running ? <RunButton status={runState(agents)} startLabel="Map my work" /> : null}
           >
             {agents?.running ? (
               <>Drafts appear under Workflow agents as they are written; a workflow shows here once Review has checked every quote.</>
@@ -95,13 +105,13 @@ export function CatalogPanel({ agents }: { agents: WorkflowAgentsStatus | null }
             <ul data-tour="workflow-list" aria-label="Workflows" className={cn("space-y-2 transition-opacity", list.stale && list.loading && "opacity-60")}>
               {wfs.map((w) => (
                 <li key={w.id}>
-                  <WorkflowCard w={w} active={w.id === selected?.id} archived={archived} />
+                  <WorkflowCard w={w} active={w.id === selected?.id} archived={archived} reviewing={reviewing} />
                 </li>
               ))}
             </ul>
           </div>
           {selected ? (
-            <WorkflowDetailPanel key={selected.id} id={selected.id} />
+            <WorkflowDetailPanel key={selected.id} id={selected.id} reviewing={reviewing} queue={queue} focus={query.get("focus")} />
           ) : (
             <div className="rounded-xl border border-dashed bg-card">
               <EmptyState icon={Search} title="Nothing matches" />
@@ -113,11 +123,23 @@ export function CatalogPanel({ agents }: { agents: WorkflowAgentsStatus | null }
   )
 }
 
-const WorkflowCard = memo(function WorkflowCard({ w, active, archived }: { w: WorkflowSummary; active: boolean; archived: boolean }) {
+const WorkflowCard = memo(function WorkflowCard({
+  w,
+  active,
+  archived,
+  reviewing,
+}: {
+  w: WorkflowSummary
+  active: boolean
+  archived: boolean
+  reviewing: boolean
+}) {
+  const sh = sharingText(w.sharing)
+  const marks = markerLines(w)
   return (
     <button
       type="button"
-      onClick={() => navigate("/workflows", { wf: w.id, archived: archived ? "1" : null })}
+      onClick={() => navigate("/workflows", { wf: w.id, archived: archived ? "1" : null, review: reviewing ? "1" : null })}
       aria-current={active ? "true" : undefined}
       className={cn(
         "w-full rounded-xl border bg-card p-3 text-left shadow-xs transition-colors hover:bg-accent/50",
@@ -139,6 +161,16 @@ const WorkflowCard = memo(function WorkflowCard({ w, active, archived }: { w: Wo
           </Pill>
         ) : (
           <Pill tone={REVIEW[w.reviewStatus].tone}>{REVIEW[w.reviewStatus].label}</Pill>
+        )}
+        {sh && (
+          <Pill tone={sh.shared ? "ok" : "muted"} title={sh.why}>
+            {sh.shared ? "Shared" : "Not shared"}
+          </Pill>
+        )}
+        {marks.length > 0 && (
+          <Pill tone="warn" title={marks.join("\n")}>
+            Evidence removed
+          </Pill>
         )}
         {w.openQuestions > 0 && <Pill>{plural(w.openQuestions, "open question")}</Pill>}
         {w.userEdited && <Pill>Edited by you</Pill>}

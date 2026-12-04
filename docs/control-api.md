@@ -52,7 +52,8 @@ refetches catalog views when `revision` moves, instead of polling the catalog.
  "agents_today": [{"id": "cursor", "name": "Cursor", "status": "active", "requests": 3, "allowed": 2, "refused": 0, "asked": 1,
                    "released": 9, "tools": {"search_memory": 3}, "last": {"seq", "ts", "tool", "purpose", "decision", "released"} | null}],
  "workflows": {"count": 3, "archived": 0, "shared": 1, "revision": 4, "checked_through": "…Z", "running": false,
-               "enabled": true, "schedule_hours": 24, "last_run": {"state", "started_at", "finished_at", "changes", "error"} | null}}
+               "enabled": true, "schedule_hours": 24, "resumable": false,
+               "last_run": {"state", "started_at", "finished_at", "changes", "error"} | null}}
 ```
 
 - A workflow brief is `{"id", "title", "revision", "reviewStatus", "reviewReset", "evidenceDeleted", "evidenceExpired",

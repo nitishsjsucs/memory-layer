@@ -54,11 +54,34 @@ export function useRoute(): Route {
   return useSyncExternalStore(subscribeHash, getRoute, getRoute)
 }
 
-export function navigate(path: string, query?: Record<string, string | null | undefined>) {
+export type Query = Record<string, string | null | undefined>
+
+/** "#/memory?day=…": a hash link, for `<a href>` (empty values are left out). */
+export function href(path: string, query?: Query): string {
   const sp = new URLSearchParams()
   for (const [k, v] of Object.entries(query ?? {})) if (v) sp.set(k, v)
   const s = sp.toString()
-  window.location.hash = `#${path}${s ? `?${s}` : ""}`
+  return `#${path}${s ? `?${s}` : ""}`
+}
+
+/** The query of the URL as it is right now (for handlers that must not hold an older one). */
+export function currentQuery(): Query {
+  return Object.fromEntries(getRoute().query)
+}
+
+export function navigate(path: string, query?: Query) {
+  window.location.hash = href(path, query)
+}
+
+/**
+ * Changes the URL without a new history entry: for state that moves often (the selected moment as the arrow keys step
+ * through a day), so Back still leaves the screen rather than stepping back through every moment.
+ */
+export function replaceRoute(path: string, query?: Query) {
+  const next = href(path, query)
+  if (next === window.location.hash) return
+  window.history.replaceState(window.history.state, "", next)
+  window.dispatchEvent(new HashChangeEvent("hashchange"))
 }
 
 /* ------------------------------------------------------------------ theme */

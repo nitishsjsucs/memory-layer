@@ -76,7 +76,7 @@ export const STEPS: Step[] = [
         </p>
       </>
     ),
-    route: "/",
+    route: "/memory",
     spot: "status",
     runningText: "Resetting the sandbox and ingesting the sample week…",
     run: async () => {
@@ -102,7 +102,7 @@ export const STEPS: Step[] = [
         with the four days before it one click back. Agents never get this view. They get only what one purpose allows.
       </p>
     ),
-    route: "/",
+    route: "/memory",
     spot: "timeline",
     point: "screen in blue, audio in orange, input in green. Slack, the bank page, Mom's message and the Stripe dashboard are all in here.",
   },
@@ -535,7 +535,7 @@ export const STEPS: Step[] = [
         grant cannot reach, with the reason.
       </p>
     ),
-    route: "/?agent=cursor&purpose=coding_help&q=webhook%20deploy%20failed",
+    route: "/memory?agent=cursor&purpose=coding_help&q=webhook%20deploy%20failed",
     spot: "timeline",
     point: "the hatched bands: Slack (app not allowed), the Stripe dashboard (site not allowed), meeting audio (source not allowed).",
   },
@@ -544,7 +544,7 @@ export const STEPS: Step[] = [
     chapter: "Control · See as an agent",
     title: "Exactly what Cursor would receive",
     body: <p>The side panel shows Cursor's scope in plain English and the exact snippets it would get for this question.</p>,
-    route: "/?agent=cursor&purpose=coding_help&q=webhook%20deploy%20failed",
+    route: "/memory?agent=cursor&purpose=coding_help&q=webhook%20deploy%20failed",
     spot: "side-panel",
     point: "the scope lines (apps, sites, hidden windows, look-back, budget, masks) and the visible and hidden counts.",
   },
@@ -692,7 +692,7 @@ export const STEPS: Step[] = [
         again. A receipt records the range and the counts, none of the content.
       </p>
     ),
-    route: "/",
+    route: "/memory",
     spot: "timeline",
     run: async ({ status }) => {
       const last = status?.index.last ? new Date(status.index.last).getTime() : Date.now()
@@ -782,7 +782,7 @@ export const STEPS: Step[] = [
         </p>
       </>
     ),
-    route: "/",
+    route: "/memory",
   },
 ]
 

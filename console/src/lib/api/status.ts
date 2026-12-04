@@ -1,5 +1,5 @@
 // Status, pause, forget and ingest.
-import { request } from "./transport"
+import { qs, request } from "./transport"
 import type { Source } from "./memory"
 
 export interface ProcessResources {
@@ -26,10 +26,13 @@ export interface Status {
     /** Near-duplicate grabs merged into earlier moments, in total. */
     merged_total?: number
   }
-  capture: { ok: boolean; url: string; error: string | null }
+  capture: { ok: boolean; url: string; error: string | null; recording?: { screen: boolean; audio: boolean } | null }
   consent_pending: number
+  /** Active outside agents (Memory Layer's own are not counted). */
   agents: number
   receipts: number
+  /** The catalog's revision and counts. Newer memoryd only. */
+  workflows?: { revision: number; count: number; unreviewed: number; running: boolean }
   resources: { memoryd: ProcessResources | null; capture: ProcessResources | null }
 }
 
@@ -71,6 +74,32 @@ export interface ForgetResult {
   receipt_id: number
 }
 
+/** What a Forget would remove (GET /v1/forget/preview). Nothing is removed by asking. */
+export interface ForgetPreview {
+  from: string
+  to: string
+  moments: number
+  by_source: Partial<Record<Source, number>>
+  first: string | null
+  last: string | null
+  workflows: {
+    id: string
+    title: string
+    archived: boolean
+    reviewStatus: "unreviewed" | "needs_edits" | "reviewed"
+    shared: boolean
+    /** How many of the moments it cites Forget would delete. */
+    moments: number
+    /** Nothing would be left: the workflow is deleted with its versions. */
+    deleted: boolean
+    skill: boolean
+    guide: boolean
+  }[]
+  agent_drafts: number
+  stars: number
+  agents_running: boolean
+}
+
 export interface Health {
   ok?: boolean
   [k: string]: unknown
@@ -83,6 +112,11 @@ export const statusApi = {
   resume: () => request<PauseState>("POST", "/v1/resume"),
   forget: (lastMinutes: number) => request<ForgetResult>("POST", "/v1/forget", { last_minutes: lastMinutes }),
   forgetRange: (from: string, to: string) => request<ForgetResult>("POST", "/v1/forget", { from, to }),
+  forgetPreview: (p: { from: string; to: string } | { lastMinutes: number }) =>
+    request<ForgetPreview>(
+      "GET",
+      `/v1/forget/preview${"lastMinutes" in p ? qs({ last_minutes: p.lastMinutes }) : qs({ from: p.from, to: p.to })}`,
+    ),
   ingest: () => request<IngestResult>("POST", "/v1/ingest"),
 }
 

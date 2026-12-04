@@ -1,8 +1,9 @@
-import type { ReactNode } from "react"
-import type { Receipt } from "@/lib/api"
-import { useAgentName } from "@/lib/app-data"
-import { fmtTime, fmtWhen, grantLabel, humanize, purposeLabel, reasonLabel } from "@/lib/format"
-import { navigate } from "@/lib/hooks"
+import { useCallback, type ReactNode } from "react"
+import { ArrowUpRight } from "lucide-react"
+import type { ClientKind, Receipt } from "@/lib/api"
+import { useAgentName, useClientKind } from "@/lib/app-data"
+import { dayKey, fmtTime, fmtWhen, fmtWhenDay, grantLabel, humanize, purposeLabel, reasonLabel, toolLabel } from "@/lib/format"
+import { href } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { CopyButton, DecisionBadge, Field, ReasonChip, SectionLabel } from "./bits"
@@ -44,10 +45,76 @@ function HashRow({ label, value }: { label: string; value: string | null }) {
   )
 }
 
+/** Who a receipt is from, in words: "You" for the owner's own actions, otherwise the agent's name. */
+export function useWho(): (clientId: string) => { name: string; kind: ClientKind } {
+  const agentName = useAgentName()
+  const kindOf = useClientKind()
+  return useCallback(
+    (id: string) => {
+      const kind = kindOf(id)
+      return { kind, name: kind === "owner" ? "You" : agentName(id) }
+    },
+    [agentName, kindOf],
+  )
+}
+
+/**
+ * A released moment, opened in Memory: on its day, selected, and seen through the same agent and purpose as the request
+ * (a See-as view, which writes no receipt). The owner's own receipts open it without a lens.
+ */
+export function momentHref(r: Pick<Receipt, "client_id" | "purpose">, item: { ref: string; ts: string | null }, kind: ClientKind): string {
+  const lens = kind !== "owner" && r.purpose ? { agent: r.client_id, purpose: r.purpose } : {}
+  return href("/memory", { day: item.ts ? dayKey(new Date(item.ts)) : null, m: item.ref, ...lens })
+}
+
+/** Where a consent request is shown: on its agent's page for an outside agent, otherwise in the list of all requests. */
+export function consentHref(clientId: string, consentId: string, kind: ClientKind): string {
+  return kind === "agent" ? href("/agents", { agent: clientId, request: consentId }) : href("/agents", { view: "requests", request: consentId })
+}
+
+/** The owner's own actions, in words. Only what the receipt itself records. */
+function OwnerSummary({ r }: { r: Receipt }) {
+  if (r.tool === "forget" && r.range) {
+    const idx = r.deleted?.index
+    const wf = idx?.workflow_citations?.workflows
+    return (
+      <p className="text-[13px] leading-snug">
+        You forgot everything from {fmtWhenDay(r.range.from)} to {fmtWhenDay(r.range.to)}.{" "}
+        {idx?.moments != null && <>memoryd deleted {idx.moments} {idx.moments === 1 ? "moment" : "moments"} from its index</>}
+        {wf ? <> and changed {wf} {wf === 1 ? "workflow" : "workflows"} that cited that time</> : null}
+        {idx?.moments != null && "."}
+        {r.deleted?.capture_error && <> The capture service could not be reached: {r.deleted.capture_error}</>}
+      </p>
+    )
+  }
+  if (r.tool === "draft_workflow") {
+    const wid = r.workflow_id ?? r.derived_from?.workflow_id
+    const what = r.kind === "sop" ? "a step-by-step guide" : "a skill"
+    return (
+      <p className="text-[13px] leading-snug">
+        You drafted {what} from{" "}
+        {wid ? (
+          <a className="item-link underline" href={href("/workflows", { wf: wid })}>
+            this workflow
+          </a>
+        ) : (
+          "a workflow"
+        )}
+        .{" "}
+        {r.sent_to_model
+          ? `Its text and the quotes from the ${r.released.length} ${r.released.length === 1 ? "moment" : "moments"} listed below were sent to ${r.model ?? "the model"}.`
+          : (r.note ?? "Nothing was sent to a model.")}
+      </p>
+    )
+  }
+  return null
+}
+
 /** Every field of a receipt, grouped. */
 export function ReceiptSheet({ receipt, onOpenChange }: { receipt: Receipt | null; onOpenChange: (open: boolean) => void }) {
-  const agentName = useAgentName()
+  const whoOf = useWho()
   const r = receipt
+  const who = r ? whoOf(r.client_id) : null
   return (
     <Sheet open={!!r} onOpenChange={onOpenChange}>
       <SheetContent className="w-[460px] gap-0 overflow-y-auto p-0 sm:max-w-[460px]" onOpenAutoFocus={(e) => e.preventDefault()}>
@@ -59,14 +126,28 @@ export function ReceiptSheet({ receipt, onOpenChange }: { receipt: Receipt | nul
                 <DecisionBadge decision={r.decision} />
               </div>
               <SheetDescription>
-                {agentName(r.client_id)} · {r.tool} · {fmtWhen(r.ts)}
+                {who!.name} · {toolLabel(r.tool)} · {fmtWhen(r.ts)}
               </SheetDescription>
             </SheetHeader>
 
+            {who!.kind === "owner" && (
+              <Section title="What happened">
+                <OwnerSummary r={r} />
+              </Section>
+            )}
+
             <Section title="Request">
               <dl>
-                <Field label="Agent">
-                  {agentName(r.client_id)} <span className="font-mono text-xs text-muted-foreground">({r.client_id})</span>
+                <Field label={who!.kind === "owner" ? "Who" : "Agent"}>
+                  {who!.kind === "agent" ? (
+                    <a className="item-link underline" href={href("/agents", { agent: r.client_id })}>
+                      {who!.name}
+                    </a>
+                  ) : (
+                    who!.name
+                  )}{" "}
+                  <span className="font-mono text-xs text-muted-foreground">({r.client_id})</span>
+                  {who!.kind === "memory_layer" && <span className="block text-xs text-muted-foreground">One of Memory Layer's own agents.</span>}
                 </Field>
                 <Field label="Tool" mono>
                   {r.tool}
@@ -81,18 +162,18 @@ export function ReceiptSheet({ receipt, onOpenChange }: { receipt: Receipt | nul
                 </Field>
                 <Field label="Grant">
                   {r.grant?.startsWith("consent:") ? (
-                    <button type="button" className="underline underline-offset-2" onClick={() => navigate("/consent")}>
+                    <a className="item-link underline" href={consentHref(r.client_id, r.grant.slice(8), who!.kind)}>
                       {grantLabel(r.grant)}
-                    </button>
+                    </a>
                   ) : (
                     grantLabel(r.grant)
                   )}
                 </Field>
                 {r.consent_id && (
                   <Field label="Consent request" mono>
-                    <button type="button" className="underline underline-offset-2" onClick={() => navigate("/consent")}>
+                    <a className="item-link underline" href={consentHref(r.client_id, r.consent_id, who!.kind)}>
                       {r.consent_id}
-                    </button>
+                    </a>
                   </Field>
                 )}
                 <Field label="Retrieval" mono>
@@ -101,6 +182,14 @@ export function ReceiptSheet({ receipt, onOpenChange }: { receipt: Receipt | nul
                 {r.derived_from && (
                   <Field label="Derived from">
                     {derivedText(r.derived_from)}
+                    {(r.derived_from.workflow ?? r.derived_from.workflow_id) && (
+                      <a
+                        className="item-link ml-1 underline"
+                        href={href("/workflows", { wf: r.derived_from.workflow ?? r.derived_from.workflow_id })}
+                      >
+                        Open the workflow
+                      </a>
+                    )}
                   </Field>
                 )}
                 <Field label="Latency" mono>
@@ -120,15 +209,28 @@ export function ReceiptSheet({ receipt, onOpenChange }: { receipt: Receipt | nul
               ) : (
                 <ul className="divide-y rounded-md border">
                   {r.released.map((x) => (
-                    <li key={x.ref} className="flex items-center gap-3 px-2.5 py-1.5 text-xs">
-                      <code className="font-mono">{x.ref}</code>
-                      <span className="font-mono text-muted-foreground tabular">{fmtTime(x.ts, true)}</span>
-                      <span className="ml-auto text-muted-foreground tabular">{x.chars} chars</span>
+                    <li key={x.ref}>
+                      <a
+                        href={momentHref(r, x, who!.kind)}
+                        className="flex items-center gap-3 px-2.5 py-1.5 text-xs hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+                        aria-label={`Open ${x.ref} in Memory${who!.kind !== "owner" && r.purpose ? `, as ${who!.name} sees it` : ""}`}
+                      >
+                        <code className="font-mono">{x.ref}</code>
+                        <span className="font-mono text-muted-foreground tabular">{x.ts ? fmtTime(x.ts, true) : "—"}</span>
+                        <span className="ml-auto text-muted-foreground tabular">{x.chars} chars</span>
+                        <ArrowUpRight className="size-3.5 text-muted-foreground" aria-hidden />
+                      </a>
                     </li>
                   ))}
                 </ul>
               )}
-              <p className="text-xs text-muted-foreground">References only. Receipts never store the query or the released text.</p>
+              <p className="text-xs text-muted-foreground">
+                References only. Receipts never store the query or the released text.
+                {r.released.length > 0 &&
+                  (who!.kind !== "owner" && r.purpose
+                    ? ` Each opens the moment in Memory, seen through ${who!.name}'s access for ${purposeLabel(r.purpose)} as it is now.`
+                    : " Each opens the moment in Memory.")}
+              </p>
             </Section>
 
             <Section title="Masked">
@@ -188,15 +290,20 @@ export function ReceiptSheet({ receipt, onOpenChange }: { receipt: Receipt | nul
 
 /** One-line receipt for the popover and the agents page. */
 export function CompactReceipt({ r, onClick, className }: { r: Receipt; onClick?: () => void; className?: string }) {
-  const agentName = useAgentName()
+  const whoOf = useWho()
+  const who = whoOf(r.client_id)
   const detail =
-    r.decision === "allow"
-      ? r.tool === "my_access"
-        ? "checked its access"
-        : `${r.released.length} released${r.withheld.count ? ` · ${r.withheld.count} withheld` : ""}`
-      : r.decision === "pending"
-        ? "asked for consent"
-        : reasonLabel(r.reason)
+    r.tool === "forget"
+      ? "forgot a time range"
+      : r.tool === "draft_workflow"
+        ? `drafted a ${r.kind === "sop" ? "guide" : "skill"}`
+        : r.decision === "allow"
+          ? r.tool === "my_access"
+            ? "checked its access"
+            : `${r.released.length} released${r.withheld.count ? ` · ${r.withheld.count} withheld` : ""}`
+          : r.decision === "pending"
+            ? "asked for consent"
+            : reasonLabel(r.reason)
   return (
     <button
       type="button"
@@ -205,10 +312,10 @@ export function CompactReceipt({ r, onClick, className }: { r: Receipt; onClick?
     >
       <span className="w-11 shrink-0 font-mono text-xs text-muted-foreground tabular">{fmtTime(r.ts)}</span>
       <span className="min-w-0 flex-1 truncate">
-        <b className="font-medium">{agentName(r.client_id)}</b>
+        <b className="font-medium">{who.name}</b>
         <span className="text-muted-foreground">
           {" "}
-          · {r.purpose ? purposeLabel(r.purpose) : r.tool} · {detail}
+          · {r.purpose ? purposeLabel(r.purpose) : toolLabel(r.tool)} · {detail}
         </span>
       </span>
       <DecisionBadge decision={r.decision} />

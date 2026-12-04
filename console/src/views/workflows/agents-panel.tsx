@@ -14,7 +14,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { EmptyState, Pill, SectionLabel, StatusDot, type Tone } from "@/components/bits"
 import { ErrorBlock, LoadingRows, StaleNote } from "@/components/states"
 import { plural, ROLES, RUN_STATE, TASK_NAME } from "./labels"
-import { budgetText, RunButton, useSendAck, useWorkflowAgentGrant } from "./run-button"
+import { budgetText, RunButton, runState, useSendAck, useWorkflowAgentGrant } from "./run-button"
 
 /** One line above the catalog while the agents work (or after they stopped short). */
 export function AgentStrip({ status }: { status: WorkflowAgentsStatus }) {
@@ -36,7 +36,7 @@ export function AgentStrip({ status }: { status: WorkflowAgentsStatus }) {
       <Button size="xs" variant="ghost" onClick={() => navigate("/workflows", { tab: "agents" })}>
         Watch <ArrowRight aria-hidden />
       </Button>
-      <RunButton status={status} size="xs" />
+      <RunButton status={runState(status)} size="xs" />
     </div>
   )
 }
@@ -100,7 +100,7 @@ function RunCard({ status, state }: { status: WorkflowAgentsStatus; state: Async
             <Film aria-hidden /> Replay recorded run
           </Button>
         )}
-        <RunButton status={status} />
+        <RunButton status={runState(status)} />
       </div>
       <p className="mt-1 text-[12.5px] text-muted-foreground">
         Four agents share drafts and hand them to each other. They read your memory only through memoryd, each as its own agent, and can

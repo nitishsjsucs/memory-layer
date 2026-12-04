@@ -143,6 +143,7 @@ def home(rt) -> dict:
             "shared": sum(1 for w in wfs if sharing(w)["shared"]), "revision": cat["revision"],
             "checked_through": cat.get("checkedThrough"), "running": bool((agents or {}).get("running")),
             "enabled": bool(settings.get("enabled")), "schedule_hours": settings.get("schedule_hours"),
+            "resumable": run.get("state") == "incomplete" or ((agents or {}).get("cycle") or {}).get("status") == "paused",
             "last_run": {k: run.get(k) for k in ("state", "started_at", "finished_at", "changes", "error")} if run else None,
         },
     }
