@@ -495,3 +495,7 @@ def register_control(mcp, rt, console_token: str) -> None:
     from .event_stream import register_events  # GET /v1/events: the console's live updates (server-sent events)
 
     register_events(mcp, rt, console_token)
+
+    from .voice import register_voice  # voice answers: /v1/voice, /v1/voice/transcribe, /v1/workflows/{id}/voice/fill
+
+    register_voice(mcp, rt, console_token)

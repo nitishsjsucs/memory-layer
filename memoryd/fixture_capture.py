@@ -22,6 +22,7 @@ from starlette.routing import Route
 
 from .capture import parse_ts
 from .config import REPO_ROOT
+from .voice_sample import sample_transcription_route
 
 DEFAULT_FIXTURE = REPO_ROOT / "fixtures" / "capture_day.json"
 WEEK_FIXTURE = REPO_ROOT / "fixtures" / "work_week.json"
@@ -258,6 +259,7 @@ def build_fixture_app(api_key: str, fixture: Path = DEFAULT_FIXTURE, now: dateti
         Route("/vision/device/start", vision_control, methods=["POST"]),
         Route("/audio/device/status", audio_status), Route("/audio/stop", audio_control, methods=["POST"]),
         Route("/audio/start", audio_control, methods=["POST"]),
+        sample_transcription_route(authorized),  # voice answers: the sample transcript (memoryd/voice_sample.py)
     ])
     app.state.recording = state  # tests read and change it
     app.state.frames = frames

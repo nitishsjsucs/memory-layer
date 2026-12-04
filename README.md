@@ -196,6 +196,7 @@ memoryd/
   bridge.py       `memoryd bridge`: stdio MCP for agents that launch a command, forwarding to memoryd
   runtime.py      wiring, background ingest, notifications
   sampler.py      CPU and memory sampler
+  voice.py        voice answers: the capture service transcribes on this Mac, one checked fill (docs/control-api.md)
   cli.py, demo.py, doctor.py, policy.py, redact.py, clients.py, connect.py, config.py, db.py
 policy/           policy.yaml (ingest rules, purposes with consent scopes, standing grants)
 console/          console v0: React + shadcn, Tauri 2 menu-bar shell
