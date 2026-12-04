@@ -220,6 +220,6 @@ tests/              pytest suite
 
 - Evaluation on a labelled corpus from real capture, at larger scale, and a usability study.
 - Team standards, the "adopted" signal and shared automations (team phase T2).
-- A standalone signed `.app` (the Tauri build has not been tried), Windows, and packaging.
+- A standalone signed `.app` (a release build of the Tauri shell has not been tried), Windows, and packaging.
 - Anchoring the receipt chain's head outside this Mac: the chain shows edits, not a cut-off tail.
 - Checking that a workflow is right, beyond its quotes being true: that is the owner's review.

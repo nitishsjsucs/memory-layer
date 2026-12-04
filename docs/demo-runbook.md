@@ -77,7 +77,7 @@ the sandbox agent's own token, and leave the same receipts.
 | 20 | What the team knows | A teammate's decision arrives; the project agent's sample run drafts your status, every bullet citing checked moments. | 0.5 s | 35 s |
 | 21 | What the team knows | You publish the status; Claude Desktop asks `team_context` (with consent) and gets the teammate's decision. | — | 30 s |
 | 22 | Pause and Forget | Pause: recording stops and Cursor is refused with `paused`, nothing searched. | — | 20 s |
-| 23 | Pause and Forget | Resumed. Eight minutes of one refund case selected on the timeline; the preview lists every store it reaches, including the shared item. | — | 30 s |
+| 23 | Pause and Forget | Resumed. Ten minutes of one refund case selected on the timeline; the preview lists every store it reaches, including the shared item. | — | 30 s |
 | 24 | Pause and Forget | Forgotten: 7 moments, the capture service's frames, the workflow's citations, the shared item withdrawn. | — | 25 s |
 | 25 | Audit | The receipt log verifies; a copy with one receipt edited (deny → allow) fails at that receipt. | — | 30 s |
 | 26 | Wrap-up | The five promises against what the room saw, and what is not done yet. | — | 60 s |
@@ -131,7 +131,7 @@ it goes to the model the panel named (Claude Sonnet through Claude Code, on your
 - **The teammates** (Nina Okafor, Tomas Reyes) are invented; their items are signed and sealed with real keys in a
   sample space folder on this Mac.
 - **Masking, scope, consent, receipts, Forget and the quote checks** are the production code paths. The receipts are in
-  the real ledger file; `memoryd receipts --verify --home ~/.memorylayer-dev` checks them outside the console.
+  the real ledger file; `MEMORYLAYER_HOME=~/.memorylayer-dev uv run memoryd receipts --verify` checks them outside the console.
 - **The models.** See "Recorded or sample" above.
 
 ## Fallbacks

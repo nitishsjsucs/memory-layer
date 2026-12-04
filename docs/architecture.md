@@ -139,8 +139,10 @@ Forget is a promise about every store, so it is not left to each feature. `memor
 `build_runtime` in `memoryd/runtime.py` registers each store with what it holds (`memory`, `owner` or `none`), its
 paths, `forget(start, end)` and `reconcile(reason)` for moments that went for another reason (`excluded` or
 `expired`). Forget runs every store in registration order, each isolated: a failing store is reported on the receipt
-and the others still run. `tests/test_stores.py` plants a marker in memory, lets every feature copy it, forgets it and
-reads every file under the data folder byte by byte.
+and the others still run. `tests/test_stores.py` plants a marker in memory, lets the workflow agents cite it and a skill
+draft repeat it, forgets it and reads every file under the data folder byte by byte; each later feature's own tests do
+the same for its store (`test_skills.py`, `test_automate.py`, `test_assistant.py`, `test_team.py`,
+`test_team_learning.py`).
 
 | Store | Holds | What it keeps | On Forget |
 |---|---|---|---|
