@@ -14,7 +14,7 @@ from datetime import datetime
 
 from .db import iso
 from .gate import MESSAGES, WITHHELD_NOTE, Gate, Resolution, cut_short
-from .policy import scope_lines
+from .policy import PolicyLocked, scope_lines
 from .retrieval import RetrievalError
 from .scope import compile_scope
 
@@ -23,7 +23,12 @@ def lens(gate: Gate, agent_id: str, purpose: str, q: str | None = None, time_ran
          view_from: datetime | None = None, view_to: datetime | None = None, consent_id: str | None = None) -> dict:
     from .tools.memory import search
 
-    policy = gate.policy()
+    try:
+        policy = gate.policy()
+    except PolicyLocked:  # what the agent would get now: the refusal every agent gets while the policy file is invalid
+        if consent_id and gate.ledger.consent.get(consent_id, gate.clock()) is None:
+            raise KeyError(consent_id) from None
+        return {"decision": "deny", "reason": "policy_invalid", "message": MESSAGES["policy_invalid"]}
     if consent_id:
         c = gate.ledger.consent.get(consent_id, gate.clock())
         if c is None:

@@ -12,8 +12,15 @@ is revoked: a run memoryd did not see to its end (a hard kill) leaves no token t
 One at a time. Every run that may use a model holds the one slot for its whole length (a group holds it for its whole
 cycle). There is no persistent queue: once a minute the scheduler looks at the switched-on routines and groups that
 are due, and starts the one that has waited longest (least recently started) if the slot is free; the others are
-still due at the next look. Nothing scheduled starts while memory is paused. An owner's start while the slot is taken
-is refused with the name of what is running, rather than queued behind a 15-minute cycle unseen.
+still due at the next look. An owner's start while the slot is taken is refused with the name of what is running,
+rather than queued behind a 15-minute cycle unseen.
+
+One check. Every start (the schedule, the general routes, a feature's own route or button) claims the slot, and every
+switch-on goes through `configure`; both pass `check`, whatever the caller, so no route can get round a rule. Nothing
+starts while memory is paused or the policy file is invalid (memoryd is locked). A feature declares its own rules with
+`require(condition)`: a condition sees the routine, the action (start or switch_on), the trigger and `via`, the feature
+that asked (None for the general routes and the schedule), and returns a StartRefused to refuse. Refusals are typed:
+a code and a sentence for the owner.
 
 State changes are published as `routine` events: {routine: id, state: running|finished|failed|timed_out|stopped|on|off}
 (a group's cycle as {routine: <group>, state: <cycle state>}). Signals only; the console reads the details here.
@@ -34,6 +41,22 @@ from .declaration import MODELS, Loaded, Routine, RoutineError, default_roots, l
 from .log import RoutineLog
 
 RECENT = 5  # runs listed per routine in the list view
+
+
+class StartRefused(ValueError):
+    """The board will not start a routine, or switch it on, and why: `code` names the rule, the message is the owner's."""
+
+    def __init__(self, code: str, message: str, status: int = 409):
+        super().__init__(message)
+        self.code, self.status = code, status
+
+
+POLICY_INVALID = ("Your policy file has an error, so Memory Layer's agents do not start until it is fixed. Nothing was run.")
+PAUSED = "Memory is paused, so Memory Layer's agents do not start. Resume memory first. Nothing was run."
+
+# condition(routine, action, trigger, via) -> StartRefused, or None to let it pass. Must not take a feature's lock: the
+# board may hold its own while it checks.
+Condition = Callable[[Routine, str, str, "str | None"], "StartRefused | None"]
 
 
 class GroupRunner(Protocol):
@@ -62,11 +85,14 @@ def _parse(ts: str | None) -> datetime | None:
 
 class Routines:
     def __init__(self, home: Path, *, clients, purposes: Callable[[], object], mcp_url: str, clock, events=None,
-                 paused: Callable[[], bool] = lambda: False, loaded: Loaded | None = None,
+                 paused: Callable[[], bool] = lambda: False, locked: Callable[[], bool] = lambda: False,
+                 loaded: Loaded | None = None,
                  legacy_cycles: dict[str, Path] | None = None, driver_factory: Callable[[], runner.Driver] | None = None):
         self.home = Path(home)
         self.dir = secure_dir(self.home / "routines")
         self.clients, self.mcp_url, self.clock, self.events, self.paused = clients, mcp_url, clock, events, paused
+        self.locked = locked  # the policy file is invalid: nothing starts
+        self.conditions: list[Condition] = []  # the features' own rules (require)
         self.driver_factory = driver_factory or runner.ClaudeCode
         loaded = loaded or load(default_roots(self.home), purposes=purposes())
         self.declared: dict[str, Routine] = loaded.routines
@@ -154,9 +180,12 @@ class Routines:
         return self._switch(switch).get("schedule") or self._first(switch).schedule
 
     def configure(self, switch: str, *, on: bool | None = None, model: str | None = None, schedule: str | None = None,
-                  seed: bool = False) -> dict:
-        """Store the owner's choices for a switch. `seed`: only fill what was never set (a migration)."""
+                  seed: bool = False, via: str | None = None) -> dict:
+        """Store the owner's choices for a switch. `seed`: only fill what was never set (a migration). Switching on passes
+        `check` (`via`: the feature that asked; None for the general route)."""
         self._first(switch)
+        if on is True and not seed:
+            self.check(switch, "switch_on", "owner", via)
         if model is not None and model not in MODELS:
             raise ValueError(f"model must be one of {sorted(MODELS)}")
         if schedule is not None:
@@ -188,9 +217,29 @@ class Routines:
                 self.stop(r.id)
             self.clients.revoke(r.client_id)
 
+    # ---------------------------------------------------------------- the one check
+    def require(self, condition: Condition) -> None:
+        """A feature's own rule for starting or switching on its routines, checked on every path (see the module doc)."""
+        self.conditions.append(condition)
+
+    def check(self, holder: str, action: str, trigger: str = "manual", via: str | None = None) -> None:
+        """The one place every start and every switch-on of a routine or a group passes. Raises StartRefused."""
+        r = self.declared.get(holder) or self._first(holder)
+        if action == "start":
+            if self.locked():
+                raise StartRefused("policy_invalid", POLICY_INVALID, 423)
+            if self.paused():
+                raise StartRefused("paused", PAUSED)
+        for condition in list(self.conditions):
+            refused = condition(r, action, trigger, via)
+            if refused is not None:
+                raise refused
+
     # ---------------------------------------------------------------- the one slot
-    def claim(self, holder: str) -> None:
-        """Take the model-using slot for a routine or a group, or refuse (ValueError) naming what holds it."""
+    def claim(self, holder: str, trigger: str = "manual", via: str | None = None) -> None:
+        """Take the model-using slot for a routine or a group (every start does, first passing `check`), or refuse:
+        StartRefused for a rule, ValueError naming what holds the slot."""
+        self.check(holder, "start", trigger, via)
         with self._lock:
             if self._closed:
                 raise ValueError("memoryd is shutting down")
@@ -272,8 +321,9 @@ class Routines:
             self.publish(routine.id, ended)
 
     # ---------------------------------------------------------------- the owner's buttons
-    def start(self, rid: str, trigger: str = "manual", *, kickoff: str | None = None, driver=None) -> dict:
-        """Start a routine now (a grouped routine starts its group's cycle). Refused while another run holds the slot."""
+    def start(self, rid: str, trigger: str = "manual", *, kickoff: str | None = None, driver=None, via: str | None = None) -> dict:
+        """Start a routine now (a grouped routine starts its group's cycle). Refused by `check` (typed), or while another
+        run holds the slot. `via`: the feature asking, from its own route; None for the general route and the schedule."""
         r = self.get(rid)
         if r.group:
             group = self.groups.get(r.group)
@@ -284,7 +334,7 @@ class Routines:
         with self._lock:
             if rid in self._active:
                 return self.view(r)
-            self.claim(rid)
+            self.claim(rid, trigger, via)
             stop = threading.Event()
 
             def go():
@@ -378,7 +428,7 @@ class Routines:
     def tick(self) -> str | None:
         """One look at the schedule: start the switched-on routine or group that is due and has waited longest, if
         memory is not paused and the slot is free. Returns what it started."""
-        if self._closed or self.paused() or self._slot is not None:
+        if self._closed or self.paused() or self.locked() or self._slot is not None:
             return None
         epoch = datetime.min.replace(tzinfo=self.clock().tzinfo)
         switches = list(dict.fromkeys(r.switch for r in self.declared.values()))
@@ -390,6 +440,8 @@ class Routines:
                 else:
                     self.start(s, "schedule")
                 return s
+            except StartRefused:  # a rule says no to this one: look at the next
+                continue
             except ValueError:  # the slot was taken in between: try at the next look
                 return None
         return None
@@ -446,4 +498,4 @@ class Routines:
 
     def status(self) -> dict:
         return {"routines": [self.view(r) for r in self.declared.values()], "refused": self.refused,
-                "running": self._slot, "paused": bool(self.paused()), "models": MODELS}
+                "running": self._slot, "paused": bool(self.paused()), "locked": bool(self.locked()), "models": MODELS}

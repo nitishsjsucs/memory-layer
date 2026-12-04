@@ -17,12 +17,27 @@ from .consent import DURATIONS, ConsentError
 from .connect import connect_snippets
 from .db import iso
 from .frames import FRAME_HEADERS, NO_STORE, THUMBNAIL_WIDTH, FrameError, Frames
-from .own_agents import is_reserved, kind as client_kind
-from .policy import describe_access, scope_lines
+from .own_agents import PREFIXES as OWN_PREFIXES, is_reserved, kind as client_kind
+from .policy import PolicyLocked, describe_access, scope_lines
+from .routines.board import StartRefused
 from .workflows import release as wfrel
 from .workflows.activity import sessions as day_sessions
 from .workflows.catalog import CatalogError, owner_view
 from .workflows.drafting import markdown, skill_targets
+
+
+LOCKED = 423  # HTTP 423 Locked: the policy file is invalid, so this route cannot answer honestly
+
+
+def typed_refusal(e: Exception) -> JSONResponse | None:
+    """The answer for a refusal that carries its reason, on every Control API route: the locked state (423, code
+    policy_invalid, and the policy state /v1/status shows) and a start or switch-on the routines board refused
+    (StartRefused: its own status and code). None for any other error."""
+    if isinstance(e, PolicyLocked):
+        return JSONResponse({"error": str(e), "code": "policy_invalid", "policy": e.state}, status_code=LOCKED)
+    if isinstance(e, StartRefused):
+        return JSONResponse({"error": str(e), "code": e.code}, status_code=e.status)
+    return None
 
 
 def bearer(headers) -> str | None:
@@ -55,6 +70,8 @@ def register_control(mcp, rt, console_token: str) -> None:
                         return JSONResponse({"error": "body is not JSON"}, status_code=400)
                 try:
                     result = await anyio.to_thread.run_sync(lambda: fn(request, body))
+                except (PolicyLocked, StartRefused) as e:
+                    return typed_refusal(e)
                 except KeyError as e:
                     return JSONResponse({"error": f"not found: {e.args[0]}"}, status_code=404)
                 except CatalogError as e:
@@ -72,16 +89,15 @@ def register_control(mcp, rt, console_token: str) -> None:
         return {cid: c.get("display_name", cid) for cid, c in rt.clients.list().items()}
 
     def consent_view(c: dict) -> dict:
-        pol = rt.policy()
+        pol = rt.shown_policy()  # the purpose's words only; a consent's scope is its own snapshot
         g = rt.ledger.consent.grant_of(c)
         return {**{k: v for k, v in c.items() if k != "grant"}, "agent_name": agent_names().get(c["client_id"], c["client_id"]),
-                "purpose_description": pol.purposes.get(c["purpose"], ""), "scope": scope_lines(g), "grant": c["grant"]}
+                "purpose_description": pol.purposes.get(c["purpose"], "") if pol else "", "scope": scope_lines(g), "grant": c["grant"]}
 
     # ---------------------------------------------------------------- status and pause
     @route("/v1/status", ["GET"])
     def status(request, body):
         now = rt.clock()
-        pol = rt.policy()
         agents = [cid for cid, c in rt.clients.list().items() if c.get("status") == "active" and client_kind(cid) == "agent"]
         cat = rt.catalog.read()  # parsed once per change of the file, so polling stays cheap
         current = [w for w in cat["workflows"] if not w.get("archived")]
@@ -90,7 +106,7 @@ def register_control(mcp, rt, console_token: str) -> None:
             "retrieval": s.retrieval,
             "demo": bool(getattr(s, "demo", False)),
             "search": gate.retriever.mode if hasattr(gate.retriever, "mode") else s.retrieval,
-            "policy": {"version": pol.version, "sha256": pol.sha256[:12]},
+            "policy": rt.policy_state(),  # valid, path, version, sha256, error, since: answers whatever the file holds
             "index": {k: v for k, v in rt.index.stats().items() if k != "cursors"},
             "capture": {"ok": rt.capture_error is None and rt.capture_control_error is None, "url": s.capture_url,
                         "error": rt.capture_error or rt.capture_control_error, "recording": rt.recording},
@@ -187,19 +203,20 @@ def register_control(mcp, rt, console_token: str) -> None:
     @route("/v1/agents", ["GET"])
     def agents(request, body):
         now = rt.clock()
-        pol = rt.policy()
+        pol = rt.shown_policy()  # while the file is invalid, the grants it last held (none is in force: see /v1/status)
         out = []
         for cid, c in sorted(rt.clients.list().items()):
             last = rt.ledger.receipts.last_for(cid)
             out.append({
                 "id": cid, "name": c.get("display_name", cid), "status": c.get("status"), "kind": client_kind(cid),
                 "created_at": iso(parse_ts(c["created_at"])) if c.get("created_at") else None,
-                "grants": sorted(pol.grants.get(cid, {})),
+                "grants": sorted(pol.grants.get(cid, {})) if pol else [],
                 "temporary": [{"consent_id": x["id"], "purpose": x["purpose"], "expires_at": x["expires_at"], "uses_left": x["uses_left"]}
                               for x in rt.ledger.consent.active_for(cid, now)],
                 "last_request": {k: last.get(k) for k in ("seq", "ts", "decision", "purpose", "tool")} if last else None,
             })
-        return {"agents": out}
+        # own_prefixes: the ids memoryd reserves for Memory Layer's own agents (own_agents.py), for the console to name
+        return {"agents": out, "own_prefixes": list(OWN_PREFIXES)}
 
     @route("/v1/agents", ["POST"])
     def add_agent(request, body):
@@ -220,9 +237,15 @@ def register_control(mcp, rt, console_token: str) -> None:
     # ---------------------------------------------------------------- policy
     @route("/v1/policy", ["GET"])
     def policy(request, body):
-        pol = rt.policy()
+        """The policy in force. While the file is invalid: `valid` false with the error, and the content of the last valid
+        file for reference (empty when memoryd started locked); none of it is in force then."""
+        st = rt.policy_state()
+        pol = rt.shown_policy()
+        head = {k: st[k] for k in ("valid", "error", "since", "path", "version", "sha256")}
+        if pol is None:
+            return {**head, "purposes": [], "grants": {}, "ingest": {"redact": [], "exclude": {"apps": [], "window_globs": [], "url_domains": []}}}
         return {
-            "version": pol.version, "sha256": pol.sha256[:12], "path": pol.path,
+            **head,
             "purposes": [{"id": p, "description": d, "requestable": pol.requestable(p),
                           "consent_scope": scope_lines(pol.consent_grants[p]) if pol.requestable(p) else None}
                          for p, d in pol.purposes.items()],
@@ -474,7 +497,10 @@ def register_control(mcp, rt, console_token: str) -> None:
                          view_from=_ts(body.get("from")), view_to=_ts(body.get("to")))
 
     # ---------------------------------------------------------------- frames: pixels, for the owner only (memoryd/frames.py)
-    frames = Frames(rt.index, rt.capture, lambda: rt.policy(), lambda: rt.clock(), sample_frames=bool(getattr(s, "demo", False)))
+    # The owner's own pixels: while the policy file is invalid, checked against the last valid file's exclusions and
+    # retention (what is stored was stored under them); with none, refused as locked.
+    frames = Frames(rt.index, rt.capture, lambda: rt.shown_policy() or rt.policy(), lambda: rt.clock(),
+                    sample_frames=bool(getattr(s, "demo", False)))
 
     async def frame(request: Request):
         """The screenshot behind a moment, by its reference: the image, or with /thumbnail a smaller one (`width`
@@ -490,6 +516,8 @@ def register_control(mcp, rt, console_token: str) -> None:
             f = await anyio.to_thread.run_sync(lambda: frames.get(request.path_params["ref"], width=width))
         except FrameError as e:
             return JSONResponse(e.body(), status_code=e.status, headers=NO_STORE)
+        except PolicyLocked as e:
+            return typed_refusal(e)
         return Response(f.data, media_type=f.content_type, headers=FRAME_HEADERS)
 
     mcp.custom_route("/v1/frames/{ref}", methods=["GET"])(frame)

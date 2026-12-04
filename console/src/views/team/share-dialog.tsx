@@ -220,7 +220,7 @@ function Composer({
           <LoadingBlock label="Preparing the preview…" className="py-6" />
         )
       ) : (
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <fieldset className="min-w-0 space-y-3">
             <legend className="mb-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">What to include</legend>
             {p.blocks.map((b) => {

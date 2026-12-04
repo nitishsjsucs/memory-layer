@@ -2,8 +2,8 @@
 // when one of their topics is invalidated.
 //
 // The topics come from memoryd's event stream (GET /v1/events, below): each event invalidates the topic of its kind
-// (memoryd/events.py). `agents` and `policy` are the console's own: memoryd announces neither, so lib/app-data.tsx
-// still derives them, and any change an event did not announce, by diffing /v1/status.
+// (memoryd/events.py). `agents` is the console's own: memoryd does not announce it, so lib/app-data.tsx derives it,
+// and any change an event did not announce (a policy file reloaded while the stream was down), by diffing /v1/status.
 
 import { useSyncExternalStore } from "react"
 import { ApiError, openEventStream } from "./api/transport"
@@ -19,7 +19,7 @@ export type Topic =
   | "assistant" // the owner's assistant produced output
   | "team" // the team library, a roster or the owner's shared items changed
   | "agents" // an agent was connected or revoked (console's own, from the status)
-  | "policy" // the policy file changed (console's own, from the status)
+  | "policy" // the policy file changed, became invalid (memoryd locked) or valid again
 
 const subscribers = new Map<Topic, Set<() => void>>()
 let queued: Set<() => void> | null = null
@@ -69,7 +69,7 @@ export const ALL_TOPICS: readonly Topic[] = [
 /** `live`: events arrive as memoryd publishes them. `connecting`: the first attempt. `down`: lost, retrying. */
 export type LiveState = "connecting" | "live" | "down"
 
-const EVENT_TOPICS = new Set<string>(["ingest", "forget", "receipt", "consent", "pause", "catalog", "routine", "assistant", "team"])
+const EVENT_TOPICS = new Set<string>(["ingest", "forget", "receipt", "consent", "pause", "catalog", "routine", "assistant", "team", "policy"])
 const RETRY_MIN_MS = 1_000
 const RETRY_MAX_MS = 10_000
 const BATCH_MS = 250 // events closer together than this invalidate together: a burst of agent calls refetches once

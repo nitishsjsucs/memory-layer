@@ -6,6 +6,7 @@ import {
   Bot,
   CircleAlert,
   Eraser,
+  FileWarning,
   HandHelping,
   Inbox,
   ListChecks,
@@ -17,7 +18,7 @@ import {
 } from "lucide-react"
 import { api, type AgentToday, type HomeSummary, type HomeWorkflow } from "@/lib/api"
 import { hasSeen, setSeen } from "@/lib/ack"
-import { useAppState, useConnection } from "@/lib/app-data"
+import { useAppState, useConnection, useLocked } from "@/lib/app-data"
 import { fmtAgo, fmtNumber, fmtTime, fmtWhen, purposeLabel, toolCount, toolLabel } from "@/lib/format"
 import { href, useAsync, useNow } from "@/lib/hooks"
 import type { Topic } from "@/lib/live"
@@ -79,8 +80,28 @@ function NeedsYou({ n }: { n: HomeSummary["needs_you"] }) {
   const evidence = n.evidence.items.filter((w) => !(dismissable(w) && hasSeen(seenKey(w))))
   const evidenceCount = n.evidence.count - (n.evidence.items.length - evidence.length)
   const reviewNext = n.changed.items[0] ?? n.evidence.items.find((w) => w.reviewStatus === "unreviewed") ?? n.unreviewed.items[0]
+  const locked = useLocked()
 
-  const groups: { key: string; count: number; quiet: string; node: ReactNode }[] = [
+  const groups: { key: string; count: number; quiet: string; node: ReactNode; wide?: boolean }[] = [
+    {
+      // First while memoryd is locked: nothing else on this list can move until the file is fixed. From the status, so
+      // it appears and clears with memoryd's `policy` event, without waiting for Home to refetch.
+      key: "policy",
+      count: locked ? 1 : 0,
+      quiet: "your policy file is valid",
+      wide: true,
+      node: locked && (
+        <Group
+          icon={FileWarning}
+          tone="bad"
+          title="Fix your policy file"
+          explain="It has an error, so nothing is shared with your agents, nothing new is stored, and Memory Layer's own agents do not start. Once the file is valid, everything resumes by itself."
+        >
+          <li className="[overflow-wrap:anywhere]">{locked.error ?? "It could not be read."}</li>
+          <li className="font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">{locked.path}</li>
+        </Group>
+      ),
+    },
     {
       key: "consent",
       count: n.consent.count,
@@ -239,7 +260,13 @@ function NeedsYou({ n }: { n: HomeSummary["needs_you"] }) {
           </EmptyState>
         </div>
       ) : (
-        <div className="grid gap-3 @2xl/main:grid-cols-2">{busy.map((g) => <div key={g.key}>{g.node}</div>)}</div>
+        <div className="grid grid-cols-1 gap-3 @2xl/main:grid-cols-2">
+          {busy.map((g) => (
+            <div key={g.key} className={cn("min-w-0", g.wide && "@2xl/main:col-span-2")}>
+              {g.node}
+            </div>
+          ))}
+        </div>
       )}
       {busy.length > 0 && quiet.length > 0 && (
         <p className="text-xs text-muted-foreground">Also checked: {quiet.map((g) => g.quiet).join(" · ")}.</p>
@@ -259,18 +286,28 @@ function Group({
 }: {
   icon: LucideIcon
   title: string
-  count: number
+  /** Shown beside the title; none for a group that is one state rather than a list (the policy file). */
+  count?: number
   explain: string
   children: ReactNode
   action?: ReactNode
   tone?: Tone
 }) {
   return (
-    <div className={cn("h-full rounded-xl border bg-card p-4 shadow-xs", tone === "warn" && "border-warn-bd")}>
+    <div
+      className={cn(
+        "h-full rounded-xl border bg-card p-4 shadow-xs",
+        tone === "warn" && "border-warn-bd",
+        tone === "bad" && "border-bad-bd bg-bad-bg",
+      )}
+    >
       <div className="flex items-center gap-2">
-        <Icon className={cn("size-4 shrink-0", tone === "warn" ? "text-warn-fg" : "text-muted-foreground")} aria-hidden />
+        <Icon
+          className={cn("size-4 shrink-0", tone === "warn" ? "text-warn-fg" : tone === "bad" ? "text-bad-fg" : "text-muted-foreground")}
+          aria-hidden
+        />
         <h3 className="min-w-0 flex-1 text-[13.5px] font-semibold">{title}</h3>
-        <span className="text-lg leading-none font-semibold tabular">{fmtNumber(count)}</span>
+        {count != null && <span className="text-lg leading-none font-semibold tabular">{fmtNumber(count)}</span>}
       </div>
       <p className="mt-1 text-xs text-muted-foreground">{explain}</p>
       <ul className="mt-2.5 space-y-2 text-[12.5px]">{children}</ul>
@@ -346,7 +383,7 @@ function AgentsToday({ agents, since }: { agents: AgentToday[]; since: string })
 function AgentRow({ a, now }: { a: AgentToday; now: number }) {
   const tools = Object.entries(a.tools).sort((x, y) => y[1] - x[1])
   return (
-    <li className="grid gap-x-4 gap-y-1.5 px-4 py-3 text-[12.5px] @2xl/main:grid-cols-[200px_1fr_auto] @2xl/main:items-center">
+    <li className="grid grid-cols-1 gap-x-4 gap-y-1.5 px-4 py-3 text-[12.5px] @2xl/main:grid-cols-[200px_1fr_auto] @2xl/main:items-center">
       <div className="flex min-w-0 items-center gap-2.5">
         <AgentAvatar name={a.name} revoked={a.status === "revoked"} />
         <div className="min-w-0">
@@ -409,6 +446,7 @@ function Working({ h }: { h: HomeSummary | null }) {
   const moments = useAppState((s) => s.status?.index.moments ?? null)
   const lastIngest = useAppState((s) => s.status?.index.last_ingest ?? null)
   const first = useAppState((s) => s.status?.index.first ?? null)
+  const locked = useLocked()
   const wf = h?.workflows
   const run = wf?.last_run
 
@@ -422,10 +460,13 @@ function Working({ h }: { h: HomeSummary | null }) {
 
   const memory: [Tone, string, string] = moments == null
     ? ["muted", "—", ""]
-    : [moments ? "ok" : "muted", `${fmtNumber(moments)} moments`, `${first ? `Since ${fmtWhen(first)}. ` : ""}Checked for new ones ${fmtAgo(lastIngest, now)}.`]
+    : locked
+      ? ["bad", `${fmtNumber(moments)} moments, none new`, "Nothing new is stored until your policy file is fixed; what is captured meanwhile is stored then."]
+      : [moments ? "ok" : "muted", `${fmtNumber(moments)} moments`, `${first ? `Since ${fmtWhen(first)}. ` : ""}Checked for new ones ${fmtAgo(lastIngest, now)}.`]
 
   let agents: [Tone, string, ReactNode]
   if (!wf) agents = ["muted", "—", ""]
+  else if (locked) agents = ["bad", "Stopped", "They do not start until your policy file is fixed."]
   else if (wf.running) agents = ["ok", "Updating now", <a href={href("/workflows", { tab: "agents" })} className="item-link">Watch them work</a>]
   else if (!run) agents = ["muted", "Not started", "They have not mapped your work yet."]
   else if (run.state === "failed" || run.state === "incomplete")
@@ -442,7 +483,7 @@ function Working({ h }: { h: HomeSummary | null }) {
       <SectionLabel>
         <span id="home-working">Is it working?</span>
       </SectionLabel>
-      <div className="grid gap-3 @3xl/main:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 @3xl/main:grid-cols-3 [&>*]:min-w-0">
         <Tile icon={CircleAlert} title="Capture" tone={capture[0]} state={capture[1]} detail={capture[2]} />
         <Tile icon={Inbox} title="Memory" tone={memory[0]} state={memory[1]} detail={memory[2]} />
         <Tile
@@ -452,7 +493,7 @@ function Working({ h }: { h: HomeSummary | null }) {
           state={agents[1]}
           detail={agents[2]}
           action={
-            wf && !wf.running && (wf.count === 0 || wf.resumable) ? (
+            wf && !wf.running && !locked && (wf.count === 0 || wf.resumable) ? (
               <RunButton status={{ running: wf.running, resumable: wf.resumable }} startLabel="Map my work" />
             ) : wf?.running ? (
               <Loader2 className="size-4 animate-spin text-sky-600" aria-hidden />

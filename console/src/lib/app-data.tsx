@@ -9,7 +9,18 @@
 
 import { useCallback, useEffect, useRef, useSyncExternalStore, type ReactNode } from "react"
 import { toast } from "sonner"
-import { api, ApiError, memoryVersion, toApiError, type Agent, type ClientKind, type Consent, type Policy, type Status } from "./api"
+import {
+  api,
+  ApiError,
+  memoryVersion,
+  toApiError,
+  type Agent,
+  type ClientKind,
+  type Consent,
+  type Policy,
+  type PolicyState,
+  type Status,
+} from "./api"
 import { shallowEqual } from "./equal"
 import { ALL_TOPICS, invalidate, retryLiveNow, startLive, takeAnnounced, useLiveState, type Topic } from "./live"
 import { useAsync } from "./use-async"
@@ -30,6 +41,8 @@ export interface AppState {
   booting: boolean
   pending: Slice<Consent[]>
   agents: Slice<Agent[]>
+  /** The id prefixes memoryd reserves for its own agents, from GET /v1/agents (empty until it answers). */
+  ownPrefixes: string[]
   policy: Slice<Policy>
 }
 
@@ -37,7 +50,9 @@ const EMPTY: Slice<never> = { data: null, error: null, loading: true, stale: fal
 
 /* ------------------------------------------------------------------ store */
 
-let state: AppState = { status: null, error: null, booting: true, pending: EMPTY, agents: EMPTY, policy: EMPTY }
+const NO_PREFIXES: string[] = []
+
+let state: AppState = { status: null, error: null, booting: true, pending: EMPTY, agents: EMPTY, ownPrefixes: NO_PREFIXES, policy: EMPTY }
 const listeners = new Set<() => void>()
 const reloaders = new Set<() => void>()
 
@@ -47,6 +62,7 @@ function setState(next: AppState) {
     ...next,
     pending: shallowEqual(next.pending, state.pending) ? state.pending : next.pending,
     agents: shallowEqual(next.agents, state.agents) ? state.agents : next.agents,
+    ownPrefixes: next.ownPrefixes.join(" ") === state.ownPrefixes.join(" ") ? state.ownPrefixes : next.ownPrefixes,
     policy: shallowEqual(next.policy, state.policy) ? state.policy : next.policy,
   }
   if (shallowEqual(merged, state)) return
@@ -124,7 +140,20 @@ export function usePolicy(): Policy | null {
   return useAppState((s) => s.policy.data)
 }
 
+/**
+ * The policy file's state while it is invalid (memoryd is locked), else null. From the status, which refetches on
+ * memoryd's `policy` event: the banner and Home's note appear and clear without a reload.
+ */
+export function useLocked(): PolicyState | null {
+  return useAppState((s) => (s.status && !s.error && s.status.policy.valid === false ? s.status.policy : null), shallowEqual)
+}
+
 const NO_AGENTS: Agent[] = []
+
+/** The id prefixes of Memory Layer's own agents, as memoryd states them. */
+export function useOwnPrefixes(): string[] {
+  return useAppState((s) => s.ownPrefixes)
+}
 
 /** An agent's display name from its id (the id itself when unknown). Stable while the agent list is. */
 export function useAgentName(): (id: string | null | undefined) => string {
@@ -151,7 +180,7 @@ export const POLL_MS = 3000
  */
 export const SAFETY_NET_MS = 30_000
 /** Events that move a status figure: the status refetches on them, so the counts on screen follow at once. */
-const STATUS_TOPICS: readonly Topic[] = ["ingest", "forget", "consent", "pause", "catalog", "routine"]
+const STATUS_TOPICS: readonly Topic[] = ["ingest", "forget", "consent", "pause", "catalog", "routine", "policy"]
 
 /** What a new status says changed since the last one, as invalidation topics (lib/live.ts). */
 function changedTopics(prev: Status | null, next: Status, reconnected: boolean): Topic[] {
@@ -165,7 +194,8 @@ function changedTopics(prev: Status | null, next: Status, reconnected: boolean):
   if (prev.receipts !== next.receipts) out.push("receipt")
   if (prev.consent_pending !== next.consent_pending) out.push("consent")
   if (prev.paused !== next.paused || prev.paused_until !== next.paused_until) out.push("pause")
-  if (prev.policy.sha256 !== next.policy.sha256) out.push("policy")
+  const [p, q] = [prev.policy, next.policy]
+  if (p.sha256 !== q.sha256 || p.valid !== q.valid || p.error !== q.error) out.push("policy")
   if (prev.agents !== next.agents) out.push("agents")
   // The catalog's revision rides on the status, so catalog views refetch when it moves instead of polling the catalog.
   if (prev.workflows?.revision !== next.workflows?.revision) out.push("catalog")
@@ -191,7 +221,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     refreshOn: ["consent", "receipt"],
   })
   // Temporary grants run out by the clock, with nothing in the status to say so: check now and then as well.
-  const agents = useAsync(() => api.agents().then((d) => d.agents), [], {
+  const agents = useAsync(() => api.agents(), [], {
     enabled: online,
     intervalMs: 30_000,
     refreshOn: ["agents", "receipt", "consent"],
@@ -233,7 +263,8 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
       error: status.error,
       booting: !status.data && !status.error,
       pending: slice(pending),
-      agents: slice(agents),
+      agents: slice({ ...agents, data: agents.data?.agents ?? null }),
+      ownPrefixes: agents.data?.own_prefixes ?? NO_PREFIXES,
       policy: slice(policy),
     })
   })

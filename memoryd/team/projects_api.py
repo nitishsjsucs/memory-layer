@@ -59,14 +59,23 @@ def _teammate_projects(team) -> set[str]:
 
 
 # ---------------------------------------------------------------------------------------------- views
+def _shown(rt):
+    """These views describe; they release nothing. While the policy file is invalid they describe the last valid file
+    (None if memoryd started locked): the project agent does not start then (the routines board refuses it)."""
+    return rt.shown_policy()
+
+
 def _digest_grant(rt):
-    return rt.policy().grants.get(CLIENT, {}).get(PURPOSE)
+    pol = _shown(rt)
+    return pol.grants.get(CLIENT, {}).get(PURPOSE) if pol else None
 
 
 def readers(rt) -> dict:
     """Which of the owner's agents can read team content, and through what: a standing grant with `team_items`, or an
     approved request for a purpose whose grant has it. Memory Layer's own agents are not counted (none reads it)."""
-    pol, now = rt.policy(), rt.clock()
+    pol, now = _shown(rt), rt.clock()
+    if pol is None:
+        return {"agents": [], "requestable": []}
     out = []
     for cid, c in sorted(rt.clients.list().items()):
         if is_own(cid) or c.get("status") != "active":
@@ -106,9 +115,10 @@ def _holder(rt, busy: str) -> str:
 
 
 def _week(rt, p: dict) -> dict | None:
-    if rt.index is None:
+    pol = _shown(rt)
+    if rt.index is None or pol is None:
         return None
-    return _projects.week_counts(rt.index, p, rt.clock(), _digest_grant(rt), rt.policy().ingest.exclude)
+    return _projects.week_counts(rt.index, p, rt.clock(), _digest_grant(rt), pol.ingest.exclude)
 
 
 def project_view(rt, p: dict, *, full: bool = False) -> dict:
@@ -186,7 +196,8 @@ def start_digest(rt, project_id: str, driver=None) -> dict:
     rt.team.digest.begin(p["id"])
     inner = driver or rt.routines.driver_factory()
     try:
-        view = rt.routines.start(ROUTINE, "manual", kickoff=kickoff(p), driver=BoundDigest(inner, rt.team.digest, p["id"]))
+        view = rt.routines.start(ROUTINE, "manual", kickoff=kickoff(p), driver=BoundDigest(inner, rt.team.digest, p["id"]),
+                                 via="projects")
     except ValueError as e:
         rt.team.digest._set_run(p["id"], state="failed", finished_at=iso(rt.clock()), error=str(e))
         raise

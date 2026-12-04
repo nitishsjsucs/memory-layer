@@ -1,6 +1,6 @@
 // The loading, error and "not current" states every panel shows. Empty states are `EmptyState` in ./bits.
 import type { ReactNode } from "react"
-import { Loader2, RefreshCw, TriangleAlert, type LucideIcon } from "lucide-react"
+import { FileWarning, Loader2, RefreshCw, TriangleAlert, type LucideIcon } from "lucide-react"
 import type { ApiError } from "@/lib/api"
 import { useConnection } from "@/lib/app-data"
 import { fmtTime } from "@/lib/format"
@@ -27,7 +27,7 @@ export function LoadingBlock({ label = "Loading…", className }: { label?: stri
   )
 }
 
-/** A panel that could not load. Offers Retry when it can. */
+/** A panel that could not load, or that memoryd refused because its policy file is invalid. Offers Retry when it can. */
 export function ErrorBlock({
   title,
   error,
@@ -42,6 +42,7 @@ export function ErrorBlock({
   className?: string
 }) {
   const message = typeof error === "string" ? error : error?.message
+  if (typeof error !== "string" && error?.kind === "locked") Icon = FileWarning // it clears by itself once the file is fixed
   return (
     <div role="alert" className={cn("flex flex-col items-center justify-center gap-1.5 px-6 py-10 text-center", className)}>
       <span className="mb-1 grid size-9 place-items-center rounded-full border border-bad-bd bg-bad-bg">

@@ -9,7 +9,7 @@ import { EmptyState, SectionLabel } from "@/components/bits"
 import { ConsentCard } from "@/components/consent-card"
 import { CompactReceipt, ReceiptSheet } from "@/components/receipt-detail"
 import { ErrorBlock, LoadingRows, StaleNote } from "@/components/states"
-import { ConnectionBanner, PauseControl, StatusLine } from "@/components/status"
+import { ConnectionBanner, PauseControl, PolicyBanner, StatusLine } from "@/components/status"
 import { Logo } from "@/components/logo"
 
 /** Menu-bar popover, designed for a 360×520 window. */
@@ -49,6 +49,7 @@ function Popover() {
 
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
         <ConnectionBanner compact />
+        <PolicyBanner compact />
 
         {waiting.length > 0 && (
           <section className="space-y-2" aria-label="Needs you">

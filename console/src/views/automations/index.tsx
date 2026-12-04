@@ -41,7 +41,7 @@ export function AutomationsView() {
             )}
           </div>
         ) : (
-          <div className="grid gap-4 @3xl/main:grid-cols-[1fr_300px]">
+          <div className="grid grid-cols-1 gap-4 @3xl/main:grid-cols-[1fr_300px]">
             <div className="min-w-0 space-y-5">
               <FinderStrip status={s} />
               {s.proposals.length > 0 && (

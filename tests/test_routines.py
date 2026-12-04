@@ -355,6 +355,8 @@ def test_a_run_token_lists_and_runs_only_the_routines_tools(tmp_path, monkeypatc
         def run(self, s):
             seen["scope"] = rt.clients.tools_of(s.token)
             with TestClient(build_app(rt, "mlc_t"), base_url="http://127.0.0.1:7341") as c:
+                seen["init"] = rpc(c, s.token, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                                              "clientInfo": {"name": "t", "version": "0"}})
                 seen["listed"] = [t["name"] for t in rpc(c, s.token, "tools/list")["tools"]]
                 before = rt.ledger.receipts.count()
                 seen["third"] = rpc(c, s.token, "tools/call", {"name": "recent_activity",
@@ -371,6 +373,9 @@ def test_a_run_token_lists_and_runs_only_the_routines_tools(tmp_path, monkeypatc
     assert run(two, "Go.", clients=rt.clients, mcp_url="http://127.0.0.1:9/mcp", driver=Probe()).ended == "finished"
     assert seen["scope"] == {"search_memory", "workflow_workspace"}
     assert seen["listed"] == ["search_memory", "workflow_workspace"]
+    # its handshake's instructions summarise those two tools only, as an ordinary token's summarise every tool it lists
+    assert seen["init"]["instructions"] == REGISTRY.instructions((REGISTRY.tools["search_memory"], REGISTRY.tools["workflow_workspace"]))
+    assert "activity_summary" not in seen["init"]["instructions"]
     assert seen["third"]["isError"] and "Unknown tool" in seen["third"]["content"][0]["text"] and seen["third_receipts"] == 1
     for rec, tool in ((seen["third_receipt"], "recent_activity"), (seen["replay_receipt"], "activity_summary"),
                       (seen["gate_receipt"], "recent_activity")):
@@ -383,6 +388,8 @@ def test_a_run_token_lists_and_runs_only_the_routines_tools(tmp_path, monkeypatc
     assert rt.clients.tools_of(ordinary) is None
     with TestClient(build_app(rt, "mlc_t"), base_url="http://127.0.0.1:7341") as c:
         assert [t["name"] for t in rpc(c, ordinary, "tools/list")["tools"]] == [t.name for t in REGISTRY.visible_to("workflow_discover")]
+        init = rpc(c, ordinary, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}})
+        assert init["instructions"] == REGISTRY.instructions(tuple(REGISTRY.visible_to("workflow_discover")))
 
 
 # ---------------------------------------------------------------------------------------------- declarations

@@ -114,10 +114,11 @@ class Ingestor:
         self.backfill = timedelta(hours=backfill_hours)
         self.page_size, self.max_pages = page_size, max_pages
 
-    def upgrade(self) -> dict | None:
+    def upgrade(self, policy: Policy | None = None) -> dict | None:
         """Once per start: bring an index written by an older memoryd up to date (mask its window titles, URLs and
-        speakers as ingest now does, and scrub the file). None when there was nothing to do."""
-        types = self.policy().ingest.redact
+        speakers as ingest now does, rebuild every chunk's label, and scrub the file). None when there was nothing to do.
+        `policy`: the one to mask with (a locked start passes the first valid one, from inside the policy's lock)."""
+        types = (policy or self.policy()).ingest.redact
         return self.index.upgrade(lambda w, u, sp: mask_fields(w, u, sp, types))
 
     def run_once(self, embed: bool = True) -> IngestReport:

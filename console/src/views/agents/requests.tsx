@@ -62,7 +62,7 @@ export function RequestsView({ highlight }: { highlight: string | null }) {
             </EmptyState>
           </div>
         ) : (
-          <div data-tour="consent-cards" className="grid gap-3 @2xl/main:grid-cols-2">
+          <div data-tour="consent-cards" className="grid grid-cols-1 gap-3 @2xl/main:grid-cols-2">
             {waiting.map((c) => (
               <ConsentCard key={c.id} consent={c} highlight={c.id === highlight} />
             ))}

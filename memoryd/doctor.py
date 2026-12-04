@@ -75,7 +75,9 @@ def run_doctor(s) -> int:
         p = load_policy(s.policy_path)
         ok(f"{s.policy_path} v{p.version}: {sum(len(g) for g in p.grants.values())} grants, default deny")
     except (OSError, PolicyError) as e:
-        bad(f"{s.policy_path}: {e}")
+        bad(f"{e}" if str(s.policy_path) in str(e) else f"{s.policy_path}: {e}")
+        print("        memoryd serve starts locked with this file (a running one locks when the file changes to this): nothing\n"
+              "        is shared with agents, nothing new is stored and Memory Layer's agents do not start until it is fixed.")
 
     print("Memory index and ledger")
     if s.index_path.exists():

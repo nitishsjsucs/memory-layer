@@ -259,7 +259,7 @@ function EditForm({ a, status, onDone }: { a: Automation; status: AutomationsSta
   }
   return (
     <form
-      className="mt-3 grid gap-4 rounded-lg border bg-background/60 p-3 @3xl/main:grid-cols-[1fr_240px]"
+      className="mt-3 grid grid-cols-1 gap-4 rounded-lg border bg-background/60 p-3 @3xl/main:grid-cols-[1fr_240px]"
       onSubmit={(e) => {
         e.preventDefault()
         void save()

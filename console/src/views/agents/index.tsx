@@ -3,16 +3,17 @@
 //   #/agents?agent=<id>           one agent's page (&request=<consent id> points at one of its requests)
 //   #/agents?view=requests        every request (#/consent still lands here)
 //   #/agents?connect=1            the list with the Connect dialog open
-import { memo, useMemo } from "react"
+import { Fragment, memo, useMemo } from "react"
 import { Bot, ChevronRight, Clock, Plus } from "lucide-react"
 import { isOwnAgent, type Agent } from "@/lib/api"
-import { refreshAppData, useAgents, useConnection, usePending } from "@/lib/app-data"
+import { refreshAppData, useAgents, useConnection, useOwnPrefixes, usePending } from "@/lib/app-data"
 import { fmtAgo, fmtIn, purposeLabel, toolLabel } from "@/lib/format"
 import { href, navigate, replaceRoute, useNow, useRoute } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { AgentAvatar, DecisionBadge, EmptyState, PageHeader, Pill } from "@/components/bits"
 import { ErrorBlock, LoadingRows, StaleNote } from "@/components/states"
+import { panel } from "@/views/assistant/store"
 import { AgentPage } from "./agent-page"
 import { ConnectDialog } from "./connect"
 import { RequestsView } from "./requests"
@@ -81,11 +82,7 @@ export function AgentsView() {
                 <span className="font-mono">{agentId}</span> is not connected
                 {agents.some((a) => a.id === agentId) ? (
                   <>
-                    : it is one of Memory Layer's own agents, managed on{" "}
-                    <a href={href("/workflows", { tab: "agents" })} className="item-link underline">
-                      Workflows
-                    </a>
-                    .
+                    : it is one of Memory Layer's own agents. <ManagedWhere />
                   </>
                 ) : (
                   "."
@@ -149,29 +146,79 @@ function AgentList({ agents }: { agents: Agent[] }) {
           </EmptyState>
         </div>
       ) : (
-        <div data-tour="agent-cards" className="grid gap-3 @3xl/main:grid-cols-2">
+        <div data-tour="agent-cards" className="grid grid-cols-1 gap-3 @3xl/main:grid-cols-2">
           {outside.map((a) => (
             <AgentCard key={a.id} agent={a} waiting={pending.filter((c) => c.client_id === a.id).length} />
           ))}
         </div>
       )}
-      {own.length > 0 && (
-        <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-card px-4 py-3 text-[13px] shadow-xs">
-          <Bot className="size-4 text-sky-600" aria-hidden />
-          <div className="min-w-0 flex-1">
-            <h2 className="font-semibold">Memory Layer's own agents are not listed here</h2>
-            <p className="text-xs text-muted-foreground">
-              {own.map((a) => a.name.replace("Workflow agent: ", "")).join(", ")}: the workflow agents. They pass the same gate
-              and write receipts like any agent, but are not counted as yours. memoryd tells them apart by their ids, which
-              start with “workflow_”, and no outside agent can be connected under such an id.
-            </p>
-          </div>
-          <Button size="sm" variant="outline" onClick={() => navigate("/workflows", { tab: "agents" })}>
-            Manage on Workflows
-          </Button>
-        </div>
-      )}
+      {own.length > 0 && <OwnAgentsNote own={own} />}
     </div>
+  )
+}
+
+const WORKFLOW_AGENT = "Workflow agent: "
+
+/** "the workflow agents (Discover, Review), Skill learner and Your assistant": every own agent by its name. */
+function ownNames(own: Agent[]): string {
+  const workflow = own.filter((a) => a.name.startsWith(WORKFLOW_AGENT)).map((a) => a.name.slice(WORKFLOW_AGENT.length))
+  const names = [
+    ...(workflow.length ? [`the workflow agents (${workflow.join(", ")})`] : []),
+    ...own.filter((a) => !a.name.startsWith(WORKFLOW_AGENT)).map((a) => a.name),
+  ]
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0]
+}
+
+/** Memory Layer's own agents, as memoryd lists them, and where each kind is managed. */
+function OwnAgentsNote({ own }: { own: Agent[] }) {
+  const prefixes = useOwnPrefixes()
+  const names = ownNames(own)
+  return (
+    <div className="flex items-start gap-3 rounded-xl border bg-card px-4 py-3 text-[13px] shadow-xs">
+      <Bot className="mt-0.5 size-4 shrink-0 text-sky-600" aria-hidden />
+      <div className="min-w-0 flex-1 space-y-1">
+        <h2 className="font-semibold">Memory Layer's own agents are not listed here</h2>
+        <p className="text-xs text-muted-foreground">
+          {names.charAt(0).toUpperCase() + names.slice(1)}. They pass the same gate and write receipts like any agent, but are not
+          counted as yours. memoryd tells them apart by their ids
+          {prefixes.length > 0 && <>, which start with {prefixes.map((p) => `“${p}”`).join(" or ")}</>}, and no outside agent can be
+          connected under such an id.
+        </p>
+        <p className="text-xs">
+          <ManagedWhere />
+        </p>
+      </div>
+    </div>
+  )
+}
+
+const MANAGED: [string, string][] = [
+  ["Workflows", href("/workflows", { tab: "agents" })],
+  ["Skills", href("/skills")],
+  ["Automations", href("/automations")],
+  ["Team", href("/team")],
+  ["Projects", href("/projects")],
+]
+
+/** Where Memory Layer's own agents are managed: each on the screen of the feature it serves. */
+function ManagedWhere() {
+  return (
+    <>
+      Managed on{" "}
+      {MANAGED.map(([label, to], i) => (
+        <Fragment key={label}>
+          <a href={to} className="item-link underline">
+            {label}
+          </a>
+          {i < MANAGED.length - 2 ? ", " : i === MANAGED.length - 2 ? " and " : ""}
+        </Fragment>
+      ))}
+      , and in the{" "}
+      <button type="button" className="item-link cursor-pointer underline" onClick={() => panel.open()}>
+        assistant panel
+      </button>
+      .
+    </>
   )
 }
 

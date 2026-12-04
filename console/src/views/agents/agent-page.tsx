@@ -63,7 +63,7 @@ export function AgentPage({ agent, highlight }: { agent: Agent; highlight: strin
       </header>
 
       <Waiting agent={agent} highlight={highlight} />
-      <div className="grid gap-4 @3xl/main:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 @3xl/main:grid-cols-2">
         <Grants agent={agent} />
         <Temporary agent={agent} now={now} />
       </div>
@@ -166,7 +166,7 @@ function Waiting({ agent, highlight }: { agent: Agent; highlight: string | null 
       <h3 id="agent-waiting" className="text-[13px] font-semibold text-warn-fg">
         {mine.length === 1 ? "1 request waits for you" : `${mine.length} requests wait for you`}
       </h3>
-      <div className="grid gap-3 @2xl/main:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 @2xl/main:grid-cols-2">
         {mine.map((c) => (
           <ConsentCard key={c.id} consent={c} highlight={c.id === highlight} />
         ))}

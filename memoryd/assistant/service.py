@@ -33,7 +33,8 @@ from datetime import datetime
 from ..capture import parse_ts
 from ..db import iso
 from ..gate import Release
-from ..policy import Grant, scope_lines
+from ..policy import Grant, PolicyLocked, scope_lines
+from ..routines.board import StartRefused
 from ..routines import MODELS
 from ..tools import assistant as tool
 from ..tools import describe_call
@@ -95,7 +96,21 @@ class Assistant:
         self.lock = threading.RLock()
         self._live: Live | None = None
         tool.attach(rt.gate, self.propose)
+        rt.routines.require(self._rule)  # the board checks it on every start and switch-on, whatever the route
         self._recover()
+
+    def _rule(self, routine, action: str, trigger: str, via: str | None) -> StartRefused | None:
+        """The board's condition for the assistant: it starts only from a question asked in its panel, and only while it
+        is switched on; it is switched on only in its panel, which shows what it sends where first."""
+        if routine.id != ROUTINE:
+            return None
+        if via != "assistant":
+            if action == "start":
+                return StartRefused("question_only", "Your assistant starts only from a question you ask in its panel.")
+            return StartRefused("disclosure", "Switch your assistant on in its panel, which shows what it sends where first.")
+        if action == "start" and not self.rt.routines.is_on(routine.switch):
+            return StartRefused("off", "Your assistant is off. Switch it on in the panel first.")
+        return None
 
     # ---------------------------------------------------------------- what the panel shows first
     def routine(self):
@@ -119,12 +134,18 @@ class Assistant:
         problem = rt.routines.driver_factory().available()
         paused = rt.ledger.pause.is_paused(rt.clock())
         busy = rt.routines.busy()
-        g = self.grant()
+        try:
+            g, locked = self.grant(), False
+        except PolicyLocked:  # the disclosure describes the last valid file's grant; no question is answered meanwhile
+            shown = rt.shown_policy()
+            g, locked = shown.grants.get(CLIENT, {}).get(PURPOSE) if shown else None, True
         with self.lock:
             live = self._live
         running = {"chat_id": live.chat_id, "turn_id": live.turn_id, "stopping": live.stop.is_set()} if live else None
         why, code = None, None
-        if not on:
+        if locked:
+            why, code = "Your policy file has an error, so your assistant cannot read your memory until you fix it.", "policy_invalid"
+        elif not on:
             why, code = "Your assistant is off. Read what it sends where, then switch it on.", "off"
         elif problem:
             why, code = problem, "no_claude"
@@ -148,7 +169,8 @@ class Assistant:
         if on is True and disclosure != DISCLOSURE:
             raise Refused("Read what your assistant sends where first: the panel shows it before you switch it on.", 400,
                           "disclosure")
-        self.rt.routines.configure(r.switch, on=on, model=model)  # off: the board stops a running turn, revokes the token
+        # off: the board stops a running turn and revokes the token; on: the board's check sees it came from the panel
+        self.rt.routines.configure(r.switch, on=on, model=model, via="assistant")
         return self.status()
 
     # ---------------------------------------------------------------- conversations
@@ -234,7 +256,9 @@ class Assistant:
             if self._live is not None:
                 raise Refused("Your assistant is still answering. Stop it or wait for the answer.", 409, "answering")
             try:
-                rt.routines.claim(ROUTINE)
+                rt.routines.claim(ROUTINE, "question", via="assistant")
+            except StartRefused as e:  # a rule of the board's (memory paused, the policy file invalid, switched off)
+                raise Refused(str(e), e.status, e.code) from None
             except ValueError:
                 busy = rt.routines.busy()
                 raise Refused(f"{_holder(rt, busy) if busy else 'Another routine'} {'are' if busy == 'workflows' else 'is'} "

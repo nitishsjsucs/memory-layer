@@ -9,9 +9,9 @@
 To add a routine: see the steps in docs/control-api.md ("Routines") and the format in declaration.py.
 """
 
-from .board import GroupRunner, Routines
+from .board import GroupRunner, Routines, StartRefused
 from .declaration import BUILTIN, MODELS, Loaded, Root, Routine, RoutineError, default_roots, load, parse
 from .runner import ClaudeAsk, ClaudeCode, Driver, Outcome, RunResult, Session, ask, run
 
-__all__ = ["Routines", "GroupRunner", "Routine", "Root", "Loaded", "RoutineError", "MODELS", "BUILTIN", "load", "parse",
+__all__ = ["Routines", "GroupRunner", "StartRefused", "Routine", "Root", "Loaded", "RoutineError", "MODELS", "BUILTIN", "load", "parse",
            "default_roots", "run", "ask", "RunResult", "Outcome", "Session", "Driver", "ClaudeCode", "ClaudeAsk"]

@@ -25,7 +25,7 @@ import {
 } from "@/components/ui/sidebar"
 import { StatusDot } from "@/components/bits"
 import { Logo } from "@/components/logo"
-import { ConnectionBanner, ForgetControl, LIVE_TEXT, PauseControl, statusText, statusTone } from "@/components/status"
+import { ConnectionBanner, ForgetControl, LIVE_TEXT, PauseControl, PolicyBanner, statusText, statusTone } from "@/components/status"
 import { SCREENS, type Screen } from "@/screens"
 import { tour, useTour } from "@/tour/store"
 import { AssistantButton, AssistantDock } from "@/views/assistant" // the owner's assistant: top-bar button, docked panel
@@ -118,9 +118,10 @@ export function ConsoleLayout({ screen, children }: { screen: Screen; children: 
   )
 }
 
+/** Above every screen: memoryd unreachable, or else its policy file invalid (which renders nothing while it is valid). */
 function TopBanner() {
   const { error } = useConnection()
-  return error ? <ConnectionBanner className="mx-4 mt-3 w-auto" /> : null
+  return error ? <ConnectionBanner className="mx-4 mt-3 w-auto" /> : <PolicyBanner className="mx-4 mt-3 w-auto" />
 }
 
 /** In the top bar, only on the sandbox (memoryd dev), and not while the demo runs. */
@@ -195,7 +196,12 @@ function TopStatus() {
 function DaemonCard() {
   const { error, online } = useConnection()
   const tone = useAppState((s) => statusTone(s.status, s.error))
-  const policy = useAppState((s) => (s.status ? `v${s.status.policy.version} · ${s.status.policy.sha256.slice(0, 7)}` : null))
+  const policy = useAppState((s) => {
+    const p = s.status?.policy
+    if (!p) return null
+    return p.valid ? `v${p.version} · ${(p.sha256 ?? "").slice(0, 7)}` : "error · locked"
+  })
+  const policyOk = useAppState((s) => s.status?.policy.valid ?? true)
   const captureOk = useAppState((s) => s.status?.capture.ok ?? true)
   // CPU and memory figures move on every poll; round them so this card redraws only when what it shows changes.
   const capture = useAppState((s) => {
@@ -216,7 +222,7 @@ function DaemonCard() {
       </div>
       {online ? (
         <dl className="mt-1.5 space-y-0.5 text-muted-foreground">
-          <Row k="Policy" v={policy} />
+          <Row k="Policy" v={<span className={cn(!policyOk && "text-bad-fg")}>{policy}</span>} />
           <Row k="Capture" v={<span className={cn(!captureOk && "text-warn-fg")}>{captureOk ? (capture ?? "ok") : "unreachable"}</span>} />
           {memoryd && <Row k="memoryd" v={memoryd} />}
           <Row k="Excluded" v={`${fmtNumber(excluded)} never stored`} />

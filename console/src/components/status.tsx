@@ -1,8 +1,8 @@
 import { useState } from "react"
-import { ChevronDown, Eraser, Pause, Play, PlugZap, Radio, RefreshCw, ShieldAlert } from "lucide-react"
+import { ChevronDown, Eraser, FileWarning, Pause, Play, PlugZap, Radio, RefreshCw, ShieldAlert } from "lucide-react"
 import { api, TRANSPORT, type ApiError, type Status } from "@/lib/api"
-import { POLL_MS, refreshAppData, runAction, useAppState, useConnection } from "@/lib/app-data"
-import { fmtIn, fmtNumber, fmtTime } from "@/lib/format"
+import { POLL_MS, refreshAppData, runAction, useAppState, useConnection, useLocked } from "@/lib/app-data"
+import { fmtAgo, fmtIn, fmtNumber, fmtTime } from "@/lib/format"
 import { navigate, useNow } from "@/lib/hooks"
 import { useLiveState } from "@/lib/live"
 import { cn } from "@/lib/utils"
@@ -22,6 +22,7 @@ import { ForgetDialog, type ForgetTarget } from "./forget"
 export function statusTone(s: Status | null, error: ApiError | null): Tone {
   if (error) return "bad"
   if (!s) return "muted"
+  if (!s.policy.valid) return "bad"
   if (s.paused) return "warn"
   if (!s.capture.ok) return "warn"
   return "ok"
@@ -32,6 +33,7 @@ export function statusText(s: Status | null, error: ApiError | null): string {
   if (error?.kind === "unauthorized") return "Not authorised"
   if (error) return "Error"
   if (!s) return "Connecting…"
+  if (!s.policy.valid) return "Locked: policy file error"
   if (s.paused) return s.paused_until ? `Paused until ${fmtTime(s.paused_until)}` : "Paused until you resume"
   return "Active"
 }
@@ -191,6 +193,36 @@ export function ForgetControl({
       </DropdownMenu>
       <ForgetDialog target={target} onOpenChange={(o) => !o && setTarget(null)} />
     </>
+  )
+}
+
+/**
+ * Above every screen while memoryd's policy file is invalid: what is wrong (the error and the file), what has stopped,
+ * and that it clears by itself once the file is valid again. Not dismissible: it goes when the lock does.
+ * `compact` for the menu-bar window.
+ */
+export function PolicyBanner({ className, compact }: { className?: string; compact?: boolean }) {
+  const locked = useLocked()
+  const now = useNow(30_000)
+  if (!locked) return null
+  return (
+    <Alert role="alert" className={cn("border-bad-bd bg-bad-bg text-bad-fg", className)}>
+      <FileWarning />
+      <AlertTitle className="line-clamp-none">Your policy file has an error</AlertTitle>
+      <AlertDescription className="min-w-0 text-bad-fg/90">
+        <p className="[overflow-wrap:anywhere]">
+          {locked.error ?? "It could not be read."}
+          {locked.since && <span className="text-bad-fg/75"> · since {fmtAgo(locked.since, now)}</span>}
+        </p>
+        <p className="font-mono text-xs [overflow-wrap:anywhere]">{locked.path}</p>
+        <p>
+          {compact
+            ? "Nothing is shared with agents or stored until you fix it."
+            : "Until you fix it, nothing is shared with any agent, nothing new is stored, and Memory Layer's own agents do not start. Search, receipts, Forget and Pause still work."}{" "}
+          This clears by itself once the file is valid: no restart.
+        </p>
+      </AlertDescription>
+    </Alert>
   )
 }
 

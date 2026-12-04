@@ -56,6 +56,10 @@ def dispatch(gate, token: str | None, name: str, args: dict | None, *, strict: b
         raise KeyError(name)
     values = tool.parse(args, strict=strict)
     call = Call(gate, tool, token)
+    if call.locked is not None:  # the policy file is invalid: no handler runs; refused through admission, one receipt
+        purpose = values.get("purpose")
+        call.admit(purpose if isinstance(purpose, str) else None)
+        return call.refuse()
     out = tool.handler(call, **values)
     if call.record is None:
         call.fail("internal_error", f"{name} wrote no receipt")

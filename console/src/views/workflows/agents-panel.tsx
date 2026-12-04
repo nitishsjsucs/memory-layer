@@ -58,7 +58,7 @@ export function WorkflowAgentsPanel({ agents }: { agents: AsyncState<WorkflowAge
     )
   }
   return (
-    <div className="grid gap-4 @3xl/main:grid-cols-[1fr_340px]">
+    <div className="grid grid-cols-1 gap-4 @3xl/main:grid-cols-[1fr_340px]">
       <div className="min-w-0 space-y-4">
         <RunCard status={status} state={agents} />
         <Drafts drafts={status.drafts} />

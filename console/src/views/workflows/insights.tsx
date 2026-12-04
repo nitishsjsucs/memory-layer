@@ -40,7 +40,7 @@ export function Insights({ w }: { w: CatalogWorkflow }) {
   ]
   if (!w.bottlenecks.length && lists.every(([, l]) => !l.length)) return null
   return (
-    <section data-tour="workflow-variations" aria-label="Where it slows down, variations and limits" className="grid gap-4 rounded-xl border bg-card p-4 shadow-xs @xl/main:grid-cols-2">
+    <section data-tour="workflow-variations" aria-label="Where it slows down, variations and limits" className="grid grid-cols-1 gap-4 rounded-xl border bg-card p-4 shadow-xs @xl/main:grid-cols-2">
       {w.bottlenecks.length > 0 && (
         <div className="@xl/main:col-span-2">
           <SectionLabel>Where it slows down</SectionLabel>

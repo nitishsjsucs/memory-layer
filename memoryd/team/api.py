@@ -18,7 +18,9 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from ..control import bearer
+from ..control import bearer, typed_refusal
+from ..policy import PolicyLocked
+from ..routines.board import StartRefused
 from ..db import iso
 from ..routines import Outcome
 from ..workflows.catalog import ANSWERS_HEADER, CatalogError
@@ -27,6 +29,22 @@ from .projection import ProjectionError, project_workflow
 from .service import NOTICE, TeamError
 
 ROUTINE = "team-learn"
+# The two team agents' runs are each bound to what the owner picked (a teammate's item, a project); started any other
+# way they would run the model with nothing to work on. The routines board checks this on every start (start_rule).
+BOUND_STARTS = {
+    ROUTINE: ("team", "The team learning agent starts from a teammate's item on Team, which tells it what to compare."),
+    "team-digest": ("projects", "The project agent starts from a project on Projects, which tells it what to read."),
+}
+
+
+def start_rule(routine, action: str, trigger: str, via: str | None) -> StartRefused | None:
+    """The board's condition for the team agents (see BOUND_STARTS)."""
+    bound = BOUND_STARTS.get(routine.id)
+    if bound is None or action != "start" or via == bound[0]:
+        return None
+    return StartRefused("needs_item", bound[1])
+
+
 MATCH = 0.3  # token overlap at which a teammate's workflow counts as the same job as one of yours
 SKILL_MATCH = 0.5  # share of a skill's name and description words found in one of your workflows
 
@@ -195,7 +213,8 @@ def start_suggestions(rt, workflow_id: str, item_id: str, driver=None) -> dict:
     wid, iid = run["workflow_id"], run["item_id"]
     inner = driver or rt.routines.driver_factory()
     try:
-        view = rt.routines.start(ROUTINE, "manual", kickoff=kickoff(wid, iid), driver=BoundDriver(inner, rt.team.learning, wid, iid))
+        view = rt.routines.start(ROUTINE, "manual", kickoff=kickoff(wid, iid), driver=BoundDriver(inner, rt.team.learning, wid, iid),
+                                 via="team")
     except ValueError as e:
         rt.team.learning._set_run(wid, iid, state="failed", finished_at=iso(rt.clock()), error=str(e))
         raise
@@ -265,6 +284,8 @@ def register_team(mcp, rt, console_token: str) -> None:
                         return JSONResponse({"error": "body is a JSON object"}, status_code=400)
                 try:
                     result = await anyio.to_thread.run_sync(lambda: fn(request, body))
+                except (PolicyLocked, StartRefused) as e:
+                    return typed_refusal(e)
                 except TeamError as e:
                     return JSONResponse({"error": str(e)}, status_code=e.status)
                 except CatalogError as e:

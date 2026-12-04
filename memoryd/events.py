@@ -17,6 +17,9 @@ Kinds in use (add new ones here, in one place):
               shared items, the team learning agent's      added?, updated?, removed?}
               suggestions, the owner's projects or the
               project agent's drafts changed
+  policy      the policy file became invalid (memoryd is   {valid}
+              locked), valid again, or changed; the
+              console reads /v1/status for why
 """
 
 from __future__ import annotations
@@ -27,7 +30,7 @@ import threading
 import time
 from collections import deque
 
-KINDS = frozenset({"ingest", "receipt", "consent", "pause", "forget", "catalog", "routine", "assistant", "team"})
+KINDS = frozenset({"ingest", "receipt", "consent", "pause", "forget", "catalog", "routine", "assistant", "team", "policy"})
 _FORBIDDEN = frozenset({"text", "quote", "query", "window", "url", "title", "label", "detail", "note"})
 
 

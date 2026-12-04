@@ -41,6 +41,7 @@ import yaml
 from ..db import iso
 from ..files import read_json, secure_dir, write_atomic, write_json
 from ..policy import scope_lines
+from ..routines.board import StartRefused
 from ..redact import redact
 from ..routines.declaration import MODELS
 from ..workflows.distinctive import TOKEN, identifiers, pieces
@@ -105,10 +106,12 @@ def _texts(rec: dict, fields) -> list[str]:
     return out
 
 
-class AccessEnded(ValueError):
-    """The owner ended this automation's access on Agents: it stays off (a repair the owner approves gives it a new grant)."""
+class AccessEnded(StartRefused):
+    """The owner ended this automation's access on Agents: it stays off (a repair the owner approves gives it a new grant).
+    The routines board refuses to start it or switch it on, on every route (AutomationService._rule)."""
 
-    status = 409
+    def __init__(self, message: str | None = None):
+        super().__init__("access_ended", message or ACCESS_ENDED, 409)
 
 
 ACCESS_ENDED = ("You ended this automation's access on Agents, so every read it tried would be refused. An ended grant "
@@ -125,6 +128,7 @@ class AutomationService:
         self._submitted: dict[str, str] = {}  # sha of a finder run's token -> the proposal it submitted (one per run)
         self._finder_run: str | None = None
         rt.routines.hooks.append(self._hook)
+        rt.routines.require(self._rule)  # the board checks it on every start and switch-on, whatever the route
         rt.gate.automations = self  # the internal tool (tools/automate.py) reaches the service through the gate
 
     @classmethod
@@ -433,25 +437,31 @@ class AutomationService:
         self._save_meta(m)
         self.board.reload(self.rt.policy().purposes)
 
+    def _rule(self, routine, action: str, trigger: str, via: str | None) -> StartRefused | None:
+        """The board's condition for an automation: one whose access the owner ended neither starts nor switches on."""
+        if not routine.id.startswith(PREFIX):
+            return None
+        try:
+            m = self.meta(routine.id)
+        except KeyError:
+            return None
+        return AccessEnded() if m.get("access_ended") else None
+
     def switch(self, aid: str, on: bool) -> dict:
         if not isinstance(on, bool):
             raise ValueError("on must be true or false")
-        m = self.meta(aid)
+        self.meta(aid)
         if self._routine(aid) is None:
             raise ValueError("This automation is not loaded; it cannot be switched on.")
-        if on and m.get("access_ended"):
-            raise AccessEnded(ACCESS_ENDED)
-        self.board.configure(aid, on=on)
+        self.board.configure(aid, on=on, via="automations")  # the board refuses one whose access ended (_rule)
         return self.view(aid)
 
     def test_run(self, aid: str, driver=None) -> dict:
-        """Run it once now (the board's one slot; refused while something else holds it)."""
-        m = self.meta(aid)
+        """Run it once now (the board's one slot; refused while something else holds it, or by _rule)."""
+        self.meta(aid)
         if self._routine(aid) is None:
             raise ValueError("This automation is not loaded; it cannot run.")
-        if m.get("access_ended"):
-            raise AccessEnded(ACCESS_ENDED)
-        self.board.start(aid, "test", driver=driver)
+        self.board.start(aid, "test", driver=driver, via="automations")
         return self.view(aid)
 
     def delete(self, aid: str) -> dict:
@@ -747,8 +757,8 @@ class AutomationService:
 
     def status(self) -> dict:
         r = self.board.declared.get(FINDER)
-        pol = self.rt.policy()
-        g = pol.grants.get(FINDER_CLIENT, {}).get(FINDER_PURPOSE)
+        pol = self.rt.shown_policy()  # a description: while the file is invalid, the last valid one (no agent starts then)
+        g = pol.grants.get(FINDER_CLIENT, {}).get(FINDER_PURPOSE) if pol else None
         return {"finder": self.board.view(r) if r else None,
                 "finder_scope": scope_lines(g) if g else None,
                 "proposals": [self.proposal_view(p) for p in self.proposals() if p["status"] == "pending"],
