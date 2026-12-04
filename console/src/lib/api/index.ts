@@ -19,6 +19,7 @@ import { skillsApi } from "./skills" // skill learning
 import { statusApi } from "./status"
 import { workflowAgentsApi } from "./workflow-agents"
 import { workflowsApi } from "./workflows"
+import { automationsApi } from "./automations" // Automate my work
 
 export const api = {
   ...statusApi,
@@ -31,6 +32,7 @@ export const api = {
   ...workflowsApi,
   ...workflowAgentsApi,
   ...skillsApi, // skill learning
+  ...automationsApi, // Automate my work
   // Sandbox only (memoryd dev)
   ...demoApi,
 }
@@ -47,3 +49,4 @@ export * from "./workflows"
 export * from "./workflow-agents"
 export * from "./demo"
 export * from "./skills" // skill learning
+export * from "./automations" // Automate my work

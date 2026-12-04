@@ -503,3 +503,7 @@ def register_control(mcp, rt, console_token: str) -> None:
     from .skills.routes import register_skills  # skill learning: /v1/skills (the Skills screen), /v1/demo/skills/replay
 
     register_skills(mcp, rt, console_token)
+
+    from .automate.routes import register_automations  # Automate my work: /v1/automations (and its sandbox triggers)
+
+    register_automations(mcp, rt, console_token)

@@ -159,6 +159,7 @@ export const DURATION_LABEL: Record<string, string> = {
   "1h": "1 hour",
   today: "Today",
   "7d": "7 days",
+  automation: "Until you delete the automation", // Automate my work: an approved automation's standing grant
 }
 
 export function grantLabel(grant: string | null | undefined): string {

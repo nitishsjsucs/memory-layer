@@ -1,0 +1,24 @@
+{
+ "description": "The test run of the sample automation (the finder run's proposal) on the sample week, written for the sandbox so the guided demo needs no model.",
+ "calls": [
+  {
+   "tool": "search_memory",
+   "args": {
+    "purpose": "automation",
+    "query": "refund approval charge order total",
+    "time_range": "last_7d",
+    "limit": 10
+   }
+  },
+  {
+   "tool": "search_memory",
+   "args": {
+    "purpose": "automation",
+    "query": "refund issued",
+    "time_range": "last_7d",
+    "limit": 10
+   }
+  }
+ ],
+ "text": "# Refund approval cases, last 7 days\n\n- Ticket #4806 · ORD-20937 · charge $139.00 vs order total $129.00 · finance: partial, keep shipping · refund: $129.00 issued\n\n1 case; 0 still waiting on finance."
+}

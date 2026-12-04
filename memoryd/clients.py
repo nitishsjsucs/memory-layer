@@ -68,6 +68,15 @@ class ClientRegistry:
             self._save(data)
             return True
 
+    def remove(self, client_id: str) -> bool:
+        """Take a client out of the registry altogether (a deleted automation): no token, no entry. Receipts keep its id."""
+        with self._lock:
+            data = self._load()
+            if data["clients"].pop(client_id, None) is None:
+                return False
+            self._save(data)
+            return True
+
     def identify(self, token: str | None) -> tuple[str | None, frozenset[str] | None]:
         """The agent id for a valid, active token and the tools it was minted for (None: not scoped), else
         (None, None). Compares hashes in constant time."""

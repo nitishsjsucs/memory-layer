@@ -1,8 +1,9 @@
 import { useState } from "react"
-import { Archive, ArchiveRestore, ArrowRight, Check, CircleAlert, Clock, Download, Pencil, Repeat } from "lucide-react"
+import { Archive, ArchiveRestore, ArrowRight, Check, CircleAlert, Clock, Download, Pencil, Repeat, Wand2 } from "lucide-react"
 import { api, type CatalogWorkflow, type ReviewStatus, type Sharing, type WorkflowEdit } from "@/lib/api"
 import { runAction, useConnection } from "@/lib/app-data"
 import { fmtWhen } from "@/lib/format"
+import { href } from "@/lib/hooks"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
@@ -144,6 +145,14 @@ export function Header({ w, sharing, onChanged }: { w: CatalogWorkflow; sharing?
           ))}
         </ToggleGroup>
         <span className="flex-1" />
+        {w.reviewStatus === "reviewed" && !w.archived && (
+          // Automate my work: the finder, started for this workflow from the Automations screen
+          <Button size="xs" variant="outline" asChild>
+            <a href={href("/automations", { workflow: w.id })}>
+              <Wand2 aria-hidden /> Automate this
+            </a>
+          </Button>
+        )}
         <Button size="xs" variant="outline" onClick={exportMd} disabled={!online}>
           <Download aria-hidden /> Markdown
         </Button>

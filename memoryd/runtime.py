@@ -503,4 +503,10 @@ def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capt
     rt.skills = gate.skills = SkillLearning.for_runtime(rt)
     rt.stores.register("skills", holds="memory", forget=rt.skills.forget_range, reconcile=rt.skills.reconcile,
                        paths=rt.skills.store_paths)
+
+    # Automate my work: proposals, approved automations and their results (after the index: it checks what is gone).
+    from .automate import AutomationService
+
+    auto = AutomationService.for_runtime(rt, notify=macos_banner if want_notify and sys.platform == "darwin" else None)
+    rt.stores.register("automations", holds="memory", forget=auto.forget_range, reconcile=auto.reconcile, paths=auto.store_paths)
     return rt

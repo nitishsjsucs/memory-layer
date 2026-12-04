@@ -100,6 +100,13 @@ purposes:
   # Skill learning: Memory Layer's own skill learner only (no consent_grant, so no outside agent can ask for it).
   skill_learning:
     description: "Learn small reusable skills for your agents from methods you repeat (drafts you review)"
+  # Automate my work: the automation finder (ml_automate) reads under find_automations; an automation you approved reads
+  # under automation, with the scope you approved for it (kept in the consent ledger, narrowed from the finder's grant
+  # below to the apps of the steps it covers and the last 7 days). Neither can be requested by an outside agent.
+  find_automations:
+    description: "Find one repeated workflow worth automating and propose it to you"
+  automation:
+    description: "Run an automation you approved: read memory inside the scope you approved and return one result"
 
 clients:
   cursor:
@@ -181,4 +188,18 @@ clients:
         fields: [time, source, app, window, text]
         max_items: 20
         max_chars: 8000
+        redact: [EMAIL, PHONE, API_KEY, CARD]
+  # Automate my work: the automation finder. No token, so no access, until you press "Find something to automate";
+  # then it sends what this scope releases to the model you chose (Claude, through your own Claude Code login).
+  ml_automate:
+    grants:
+      find_automations:
+        sources: [screen, input]
+        allow_apps: [Google Chrome, Safari, Arc, Slack, Terminal, iTerm2, Code, Cursor, Linear, Notion]
+        allow_url_domains: [orbitpay.dev, stripe.com, github.com, gitlab.com, atlassian.net, linear.app, notion.so, figma.com]
+        deny_window_globs: ["*bank*", "*1password*", "*private*", "*incognito*", "*.env*", "*secret*"]
+        max_lookback_hours: 720
+        fields: [time, app, window, url, text]
+        max_items: 20
+        max_chars: 12000
         redact: [EMAIL, PHONE, API_KEY, CARD]

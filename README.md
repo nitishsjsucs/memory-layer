@@ -214,6 +214,12 @@ Still to come: `capture/` (the Rust capture service, with Yashwanth). After 295A
 and RRF behind a flag, retention and delete-range, packaging, and Windows. The evaluation in Phase 3 compares
 push-down against the post-filter baseline kept here (`--retrieval capture`).
 
+Automate my work (`memoryd/automate/`, the Automations screen): the automation finder, a routine that is off until the
+owner starts it, reads the reviewed workflows and proposes one read-only automation through its own tool
+(`automation_workspace`, `memoryd/tools/automate.py`); memoryd checks the proposal, and only the owner's approval creates
+it, switched off, in `<home>/routines/<id>/` with its own client and a standing grant in the consent ledger. Its results
+are a registered store that Forget, exclusions and retention reach. Routes: docs/control-api.md, "Automations".
+
 ## Phase 1 owners
 
 - Yashwanth: ingestor (time cursors, exclusion re-check), CPU and memory sampler, capture service set-up.

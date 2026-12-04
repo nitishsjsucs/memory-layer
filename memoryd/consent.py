@@ -200,6 +200,22 @@ class ConsentQueue:
         return self._decide(consent_id, now, frm=("pending",), sets="status = 'approved', decided_at = ?, duration = ?, expires_at = ?, uses_left = ?",
                             params=(to_us(now), duration, to_us(exp), uses))
 
+    def grant_standing(self, client_id: str, purpose: str, grant: Grant, now: datetime, duration: str, reason: str | None = None) -> dict:
+        """An approval the owner gave in the console for one of Memory Layer's own agents (an automation they approved):
+        recorded here like any approval, with the scope snapshot, but with no expiry. It lasts until it is revoked (the
+        automation is deleted, or the owner ends its access). Agents cannot reach this: no request leads to it."""
+        cid = "c_" + secrets.token_urlsafe(6)
+        with self.db.tx(immediate=True) as c:
+            c.execute(
+                "INSERT INTO consents(id, client_id, purpose, status, requested_at, request_expires_at, decided_at, duration, grant_json, reason) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (cid, client_id, purpose, "approved", to_us(now), to_us(now), to_us(now), duration,
+                 json.dumps(grant.to_dict(), sort_keys=True), clean_reason(reason)),
+            )
+            out = self._out(c.execute("SELECT * FROM consents WHERE id = ?", (cid,)).fetchone())
+        self._tell(out)
+        return out
+
     def deny(self, consent_id: str, now: datetime) -> dict:
         return self._decide(consent_id, now, frm=("pending",), sets="status = 'denied', decided_at = ?", params=(to_us(now),))
 

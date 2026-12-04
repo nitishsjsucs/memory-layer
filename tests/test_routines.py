@@ -411,7 +411,8 @@ def write_routine(root: Path, rid: str, *, client="workflow_tester", purpose="wo
 
 
 def test_the_workflow_agents_are_declared_as_routines_and_send_the_same_prompts():
-    assert sorted(BUILTIN) == sorted([*(f"workflow-{t}" for t in TASKS), "skill-learner"])
+    assert sorted(r for r in BUILTIN if r.startswith("workflow-")) == sorted(f"workflow-{t}" for t in TASKS)
+    assert {"skill-learner", "automate"} <= set(BUILTIN)
     for t in TASKS:
         r = BUILTIN[f"workflow-{t}"]
         assert r.prompt == system_prompt(t)  # byte for byte, still assembled from prompts/shared.md and the role's file
@@ -576,9 +577,10 @@ def test_routines_over_the_control_api(owned):
     held.release.set()
     c = TestClient(build_app(rt, "mlc_t"), base_url="http://127.0.0.1:7341", headers={"Authorization": "Bearer mlc_t"})
     out = c.get("/v1/routines").json()
-    assert [r["id"] for r in out["routines"]] == ["skill-learner", "workflow-deepen", "workflow-discover", "workflow-maintain",
-                                                 "workflow-review", "hourly-check"]
-    one = out["routines"][2]
+    ids = [r["id"] for r in out["routines"]]
+    assert ids[-1] == "hourly-check" and ids[:-1] == sorted(ids[:-1])  # the built-in routines by id, then this test's own
+    assert {"automate", "skill-learner", "workflow-deepen", "workflow-discover", "workflow-maintain", "workflow-review"} <= set(ids)
+    one = next(r for r in out["routines"] if r["id"] == "workflow-discover")
     assert one["switch"] == "workflows" and one["on"] is False and one["schedule"] == "every 24h" and one["last_run"] is None
     assert one["tools"] and "prompt" not in one and out["refused"] == [] and out["running"] is None
     assert c.post("/v1/routines/workflow-discover/switch", json={"on": True}).json()["on"] is True
