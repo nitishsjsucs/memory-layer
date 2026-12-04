@@ -9,6 +9,10 @@ What it keeps under `<home>/team/` (folder 0700, files 0600):
   library/        accepted copies, the owner's own included                     (memory-derived: registered for Forget)
   suggestions.json  the team learning agent's suggestions and the owner's choices on them (learning.py)
                                                                                  (memory-derived: registered for Forget)
+  projects.json   the owner's projects: a name and a scope in the owner's own words (projects.py); only the name ever
+                  travels, inside a note the owner shares                      (the owner's words: no memory content)
+  drafts.json     the project agent's status drafts, each bullet with the moments it cites (digest.py)
+                                                                                 (memory-derived: registered for Forget)
   .lock           an exclusive lock (fcntl) held by every operation that writes any of the above, so a running memoryd
                   and the `memoryd team` command on the same home never interleave         (empty)
 
@@ -24,6 +28,9 @@ The promises, as they apply here:
   without citing it, and the catalog scrubs that prose (workflows/catalog.py), so the shared copy may hold it. A
   withdrawal that cannot reach an unmounted folder is kept as a content-free pending entry and retried on the next
   scan or share.
+- A note shared from a draft (source `draft`) keeps, in its record, the moments the draft's bullets cite when it is
+  shared, so Forget of a range one of them is in, or an exclusion or retention that removes one, withdraws the note as
+  it withdraws a workflow; the citations never leave the machine.
 - A shared item whose source changes (an agent rewrote the workflow, the owner edited it or marked it not reviewed)
   stays shared at the version the owner reviewed and shared; `shared()` marks it "changed since you shared it", and
   nothing new is published until the owner reviews it and shares it again.
@@ -107,9 +114,14 @@ class TeamService:
         self.lock_path = self.dir / ".lock"
         self.lock_wait = lock_wait
         self._held, self._fd = 0, None
+        from .digest import Digest  # the project agent's drafts: part of the team store for Forget, like the suggestions
         from .learning import Learning  # the suggestion store: part of the team store for Forget, lives beside it
+        from .projects import Projects  # the owner's project definitions: the owner's own words, never shared
 
         self.learning = Learning(self.dir / "suggestions.json", self)
+        self.projects = Projects(self.dir / "projects.json", clock=lambda: self.clock(), write=self._writing,
+                                 publish=lambda change: self._publish(None, change))
+        self.digest = Digest(self.dir / "drafts.json", self)
 
     @classmethod
     def for_runtime(cls, rt) -> "TeamService":
@@ -395,7 +407,7 @@ class TeamService:
             raise TeamError("Share a workflow, a skill or a note: {kind, id} or {kind: 'note', type, project, text}.")
         try:
             if source["kind"] == "note":
-                return project_note({k: v for k, v in source.items() if k != "kind"}, options)
+                return self._note(source, options)
             w = self._resolve_workflow(source.get("id") or "")
             # The owner's rendering of the record: a quote whose moment is gone from the index is not there to share.
             shown = self._owner_record(w) if self._owner_record is not None else w
@@ -406,6 +418,20 @@ class TeamService:
         except ProjectionError as e:
             raise TeamError(str(e)) from e
         proj.timestamps, proj.refs = cited(w)  # every citation of the stored record, for Forget and exclusions
+        return proj
+
+    def _note(self, source: dict, options: dict | None) -> Projection:
+        """A note. From a draft (`draft`: its id), the record keeps the moments its bullets cite now, for Forget: the
+        owner may have rewritten every word, but what the agent drew the note from is what Forget must reach."""
+        did = source.get("draft")
+        proj = project_note({k: v for k, v in source.items() if k not in ("kind", "draft")}, options)
+        if did is None:
+            return proj
+        dr = self.digest.get(did if isinstance(did, str) else "")
+        if dr is None:
+            raise ProjectionError("That draft no longer exists (Forget or an exclusion may have removed it). Write the note again.")
+        proj.timestamps, proj.refs = self.digest.citations(dr["id"])
+        proj.source = {**proj.source, "draft": dr["id"], "project_id": dr["project_id"]}
         return proj
 
     def _content(self, proj: Projection, item_id: str, version: int, ident: Identity) -> dict:
@@ -494,6 +520,8 @@ class TeamService:
             rid = self._receipt(tool="team_share", reason="owner_share", item=item_id, version=version, space=sid, kind=proj.kind,
                                 size=len(plaintext), source=proj.source, recipients=sorted(recips), blocks=content["blocks"],
                                 edited=content["edited"], masked=proj.mask_counts, released=proj.quotes)
+            if (proj.source or {}).get("draft"):
+                self.digest.mark_published(proj.source["draft"], item_id, version)
             self._publish(sid, "shared")
             self._publish(sid, "library", added=1)
             return {"space": sid, "item_id": item_id, "version": version, "kind": proj.kind, "size": len(plaintext),
@@ -816,13 +844,15 @@ class TeamService:
 
     # ================================================================== Forget and exclusions (stores.py)
     def store_paths(self) -> list[Path]:
-        return ([self.shared_path] if self.shared_path.exists() else []) + self.library.paths() + self.learning.paths()
+        return (([self.shared_path] if self.shared_path.exists() else []) + self.library.paths() + self.learning.paths()
+                + self.digest.paths())
 
     def forget_range(self, start: datetime, end: datetime) -> dict | None:
-        """Forget: shared items (below) and the team learning agent's suggestions built on the range (learning.py)."""
+        """Forget: shared items (below), the team learning agent's suggestions built on the range (learning.py) and the
+        project agent's draft bullets citing it (digest.py)."""
         out = self._forget_shared(start, end) or {}
-        n = self.learning.forget_range(start, end)
-        return {**out, "suggestions": n} if n else out or None
+        n, b = self.learning.forget_range(start, end), self.digest.forget_range(start, end)
+        return {**out, **({"suggestions": n} if n else {}), **({"draft_bullets": b} if b else {})} or None
 
     def _forget_shared(self, start: datetime, end: datetime) -> dict | None:
         """Forget: withdraw every shared item whose source cited a moment in [start, end], or whose source workflow this
@@ -833,17 +863,26 @@ class TeamService:
             items = self._shared()["items"]
             hits = [(i, r) for i, r in items.items()
                     if any((t := _parse(ts)) is not None and start <= t <= end for ts in r.get("timestamps") or [])
-                    or self._lost_since_shared(r)]
+                    or self._lost_since_shared(r) or self._note_lost(r)]
             if not hits:
                 return None
             outs = [self._withdraw(i, r, "owner_forget", pending_ok=True) for i, r in hits]
             return {"withdrawn": sum(1 for o in outs if o["folder_written"]), "pending": sum(1 for o in outs if not o["folder_written"])}
 
+    def _note_lost(self, rec: dict) -> bool:
+        """A note shared from a draft cites a moment the index no longer holds: Forget reached it through a merged
+        moment that began before the range (the index store has already run), so its timestamp alone does not say so."""
+        if (rec.get("source") or {}).get("kind") != "note" or not rec.get("refs") or self.resolve_refs is None:
+            return False
+        alive = self.resolve_refs(set(rec["refs"]))
+        return not all(x in alive for x in rec["refs"])
+
     def reconcile(self, reason: str) -> dict | None:
-        """The index lost moments: shared items (below) and suggestions (learning.py) that cite them."""
+        """The index lost moments: shared items (below), suggestions (learning.py) and draft bullets (digest.py) that
+        cite them."""
         out = self._reconcile_shared(reason) or {}
-        n = self.learning.reconcile(reason)
-        return {**out, "suggestions": n} if n else out or None
+        n, b = self.learning.reconcile(reason), self.digest.reconcile(reason)
+        return {**out, **({"suggestions": n} if n else {}), **({"draft_bullets": b} if b else {})} or None
 
     def _reconcile_shared(self, reason: str) -> dict | None:
         """The index lost moments. "excluded": withdraw every shared item citing one (the owner said it should never have

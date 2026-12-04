@@ -162,8 +162,9 @@ To add a tool, write a module in `memoryd/tools/` that declares it in a `TOOLS` 
 summary, arguments, handler, both activity-label forms; see `memoryd/tools/registry.py`) and add the module's name to
 `REGISTRY` in `memoryd/tools/__init__.py`. To add a part to `get_context` (what teammates published, say), write a
 class with the `ContextPart` shape in `memoryd/tools/context.py` (name, what, source, follow_up, weight, max_items and
-`gather(ask, rel, items) -> Found`) and call `register(part)` from a module memoryd imports at start-up; the tool,
-its budget division and its receipt need no change. The console's Control API is specified in
+`gather(ask, rel, items) -> Found`, and optionally `applies(ask)` to leave the part out for some grants) and call
+`register(part)` from a module memoryd imports at start-up; the tool, its budget division and its receipt need no
+change. The console's Control API is specified in
 [docs/control-api.md](docs/control-api.md); it uses a per-start token in `run/console.token`.
 
 <!-- Team (learning from each other) -->
@@ -173,6 +174,13 @@ a teammate's version, and Memory Layer's team learning agent (routine `team-lear
 a comparison) suggests at most three things to adopt, each quoting the teammate's step word for word or dropped by
 memoryd. Adopt adds a line to your notes on that workflow; nothing is shared without your preview and press.
 `memoryd dev` adds two invented teammates at Orbit.
+
+**Projects.** A project is a name and a scope (apps, sites, window titles, keywords) kept on your Mac; teammates'
+decisions, statuses and handoffs for a project with the same name show on the Projects screen. Memory Layer's project
+agent (routine `team-digest`, off by default, started by you for one project) reads only your moments inside that scope
+and drafts a status whose every bullet cites moments memoryd checked; you edit it and press Share, or not. An agent
+reads team content through `team_context`, or `get_context`, only with a grant that has `team_items`
+([Projects](docs/control-api.md#projects-shared-project-context)).
 
 ## Layout
 

@@ -521,6 +521,9 @@ def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capt
     # Team learning: the suggestion agent's tools (tools/team_learning.py) reach the team library through the gate, and
     # the sandbox (memoryd dev) gets its invented teammates, once.
     gate.team = rt.team
+    # Shared project context: the owner's project definitions are the owner's own words (no memory), kept beside the team
+    # state; the project agent's drafts are part of the team store above.
+    rt.stores.register("projects", holds="owner", paths=rt.team.projects.paths)
     if getattr(settings, "demo", False):
         from .team.sandbox import ensure_team
 

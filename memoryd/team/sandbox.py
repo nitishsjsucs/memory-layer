@@ -12,14 +12,23 @@ A restart finds the marker and changes nothing.
 The demo triggers (`/v1/demo/team/…`) act as a teammate (`publish_next`, `withdraw_one`) or replay the recorded
 suggestion run (`run_recorded`, `fixtures/team_suggest_run.json`) through a scripted driver that calls the same tools,
 with the same checks and receipts, as a real run. Everything here is invented sample data.
+
+Shared project context (`ensure_projects`, once, marker `<home>/sandbox-team/projects.json`): the owner's sample project
+"Refunds policy" (its definition is the owner's, on this machine only), Nina's status and Tomas's handoff to the owner
+for it, published through the real share path and scanned in. Its triggers: Nina's decision arriving
+(`publish_decision`), the project agent's hand-written sample run (`run_digest`, `fixtures/team_digest_run.json`,
+replayed through `DigestScript`), the owner's Share of the draft it leaves (`publish_draft`: the same preview, confirm
+token and seal as the owner's press), and an outside agent asking team_context (`ask_team_context`).
 """
 
 from __future__ import annotations
 
 import json
 import logging
+from datetime import timedelta
 from pathlib import Path
 
+from ..db import iso
 from ..files import read_json, secure_dir, write_json
 from ..routines import Outcome
 from .library import item_title
@@ -30,6 +39,7 @@ log = logging.getLogger(__name__)
 FIXTURES = Path(__file__).resolve().parent.parent.parent / "fixtures"
 SAMPLE = FIXTURES / "team_sample.json"
 RUN = FIXTURES / "team_suggest_run.json"
+DIGEST_RUN = FIXTURES / "team_digest_run.json"
 
 
 def _sample() -> dict:
@@ -59,9 +69,12 @@ def _share(svc: TeamService, space: str, spec: dict) -> dict:
 
 
 def ensure_team(rt) -> dict | None:
-    """Create the sandbox team once. Never stops the sandbox from starting: a failure is logged and nothing more."""
+    """Create the sandbox team, and its sample project, once. Never stops the sandbox from starting: a failure is
+    logged and nothing more."""
     try:
-        return create_team(rt)
+        record = create_team(rt)
+        ensure_projects(rt)
+        return record
     except Exception as e:  # noqa: BLE001 - the sandbox serves without its sample team rather than not at all
         log.warning("sandbox team not created: %s", e)
         return None
@@ -209,3 +222,145 @@ def run_recorded(rt, workflow_id: str | None = None, item_id: str | None = None)
         dw, di = _default_pair(rt)
         workflow_id, item_id = workflow_id or dw, item_id or di
     return start_suggestions(rt, workflow_id, item_id, driver=recorded_driver(rt, workflow_id, item_id))
+
+
+# ---------------------------------------------------------------------------------------------- the sample project
+def _projects_marker(rt) -> Path:
+    return _root(rt) / "projects.json"
+
+
+def _note(svc: TeamService, space: str, note: dict) -> dict:
+    return _share(svc, space, {"source": {"kind": "note", **note}})
+
+
+def ensure_projects(rt) -> dict:
+    """The owner's sample project and the teammates' first notes for it: created on the first start, the marker's
+    record on every later one."""
+    marker = _projects_marker(rt)
+    done = read_json(marker, None)
+    if done:
+        return done
+    record = create_team(rt)
+    sample = _sample()
+    owner = rt.team
+    p = owner.projects.named(sample["project"]["name"]) or owner.projects.create(sample["project"])
+    out = {"project_id": p["id"], "notes": [], "later": []}
+    for m in sample["members"]:
+        svc = teammate(rt, m)
+        before = {(s.get("source") or {}).get("type") for s in svc.shared(record["space"]) if s["kind"] == "note"}
+        for note in m.get("notes") or []:
+            if note["type"] in before:  # a first start that stopped half-way already shared it
+                continue
+            out["notes"].append({"member": m["key"], "type": note["type"], **_note(svc, record["space"], note)})
+    owner.scan(record["space"])
+    write_json(marker, out)
+    return out
+
+
+def publish_decision(rt) -> dict:
+    """A teammate publishes the sample decision for the sample project, and the owner's Memory Layer scans it in."""
+    record, notes = create_team(rt), ensure_projects(rt)
+    sent = {(i["member"], i["type"]) for i in notes.get("later") or []}
+    for m in _sample()["members"]:
+        for note in m.get("notes_later") or []:
+            if (m["key"], note["type"]) in sent:
+                continue
+            got = _note(teammate(rt, m), record["space"], note)
+            notes.setdefault("later", []).append({"member": m["key"], "type": note["type"], **got})
+            write_json(_projects_marker(rt), notes)
+            scan = rt.team.scan(record["space"])
+            return {"member": m["name"], "item_id": got["item_id"], "type": note["type"], "project": note["project"],
+                    "added": scan["added"]}
+    raise ValueError("The sample teammates have published every note they have.")
+
+
+class DigestScript(ScriptedDriver):
+    """Replays the hand-written sample run of the project agent. A citation {find, app} is filled in, as a model would
+    copy it, from the moments this run's own project_moments calls returned (their time and app). One marked `outside`
+    names a moment the run never read: it is looked up in the owner's index here, in the sandbox, only to build the
+    citation, and memoryd's check then drops it like any citation outside the project. Nothing is released by that."""
+
+    def __init__(self, gate, calls: list[dict], final: str | None, index):
+        super().__init__(gate, calls, final, {})
+        self.index = index
+        self.read: list[dict] = []
+
+    def _cite(self, c):
+        if not isinstance(c, dict) or "find" not in c:
+            return c
+        want, app = str(c["find"]).lower(), c.get("app")
+        for it in self.read:
+            if it.get("app") == app and want in (it.get("text") or "").lower():
+                return {"timestamp": it["time"], "app": it["app"]}
+        if c.get("outside") and self.index is not None:
+            now = self.gate.clock()
+            for m in reversed(self.index.read_window(None, now - timedelta(days=8), now).moments):
+                if (m.app or "") == app and want in (m.text or "").lower():
+                    return {"timestamp": iso(m.ts), "app": m.app}
+        return {"timestamp": "2000-01-01T00:00:00+00:00", "app": app or "?"}  # names nothing: memoryd drops the bullet
+
+    def run(self, s) -> Outcome:
+        from ..tools import dispatch
+
+        for c in self.calls:
+            if s.stop.is_set():
+                return Outcome("stopped")
+            args = c["args"]
+            if c["tool"] == "project_draft":
+                args = {**args, "bullets": [{**b, "cites": [self._cite(x) for x in b.get("cites") or []]} for b in args.get("bullets") or []]}
+            s.on_call(c["tool"], args)
+            try:
+                out = dispatch(self.gate, s.token, c["tool"], args, strict=True, listed=True)
+            except KeyError:
+                s.on_result(c["tool"], False, f"unknown tool {c['tool']}", {})
+                continue
+            if c["tool"] == "project_moments" and isinstance(out, dict):
+                self.read += out.get("items") or []
+            ok = not (isinstance(out, dict) and (out.get("ok") is False or out.get("decision") in ("deny", "error")))
+            s.on_result(c["tool"], ok, (out or {}).get("error") if isinstance(out, dict) and not ok else None, {})
+        return Outcome("finished", self.final)
+
+
+def digest_driver(rt) -> DigestScript:
+    rec = json.loads(DIGEST_RUN.read_text(encoding="utf-8"))
+    return DigestScript(rt.gate, rec["calls"], rec.get("final"), rt.index)
+
+
+def _sample_project(rt) -> str:
+    pid = ensure_projects(rt)["project_id"]
+    if rt.team.projects.get(pid) is None:
+        raise TeamError("The sample project was deleted. Add a project named “Refunds policy” to try this again.", 404)
+    return pid
+
+
+def run_digest(rt, project_id: str | None = None) -> dict:
+    """Start the project agent on a project (the sample project by default) with the hand-written sample run."""
+    from .projects_api import start_digest
+
+    return start_digest(rt, project_id or _sample_project(rt), driver=digest_driver(rt))
+
+
+def publish_draft(rt, draft_id: str | None = None) -> dict:
+    """Act as the owner pressing Share on a draft (the newest of the sample project by default): the same preview,
+    confirm token and seal, so the note's record keeps the draft's citations for Forget."""
+    from .projects_api import draft_source
+
+    if draft_id is None:
+        drafts = rt.team.digest.drafts(_sample_project(rt))
+        if not drafts:
+            raise ValueError("There is no draft yet: ask for one first.")
+        draft_id = drafts[0]["id"]
+    dr = rt.team.digest.get(draft_id)
+    if dr is None:
+        raise TeamError("No draft with that id.", 404)
+    src = draft_source(dr)
+    p = rt.team.preview(None, src)
+    out = rt.team.share(None, src, confirm=p["confirm"])
+    return {**out, "draft_id": dr["id"]}
+
+
+def ask_team_context(rt, agent: str = "claude_desktop") -> dict:
+    """A sample outside agent asks team_context for the sample project's decisions. The first ask waits for the owner's
+    consent (team_context is requestable, never granted by default); ask again once it is approved."""
+    name = _sample()["project"]["name"]
+    return rt.demo_agent(agent, "team_context", {"purpose": "team_context", "project": name, "kinds": ["decision"]})

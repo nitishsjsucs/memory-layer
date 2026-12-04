@@ -1,7 +1,9 @@
 {
-  "description": "Sample teammates for the sandbox's team space (memoryd dev): two invented colleagues at Orbit, the invented company of fixtures/work_week.json, and the reviewed workflows and skill they share. Everything is invented sample data. memoryd/team/sandbox.py publishes them through the real share path (preview, confirm, seal), so the owner's Memory Layer verifies and opens them like any teammate's items.",
+  "description": "Sample teammates for the sandbox's team space (memoryd dev): two invented colleagues at Orbit, the invented company of fixtures/work_week.json, the reviewed workflows and skill they share, and their notes for the owner's sample project \"Refunds policy\" (`project`: the owner's own definition of it, which never leaves the machine). Everything is invented sample data. memoryd/team/sandbox.py publishes them through the real share path (preview, confirm, seal), so the owner's Memory Layer verifies and opens them like any teammate's items.",
   "space": {"name": "Orbit support and platform (sample)"},
   "owner": {"name": "Jordan Avery"},
+  "project": {"name": "Refunds policy", "apps": ["Notion", "Slack"],
+              "sites": ["support.orbitpay.dev", "admin.orbitpay.dev", "dashboard.stripe.com"], "keywords": ["refund"]},
   "members": [
     {
       "key": "nina",
@@ -56,6 +58,14 @@
       "share": [
         {"demo": "refund", "source": {"kind": "workflow", "id": "wf-sample-nina-refund"}, "options": {"blocks": {"timing": true}}},
         {"source": {"kind": "skill", "id": "wf-sample-nina-refund"}}
+      ],
+      "notes": [
+        {"type": "status", "project": "Refunds policy", "state": "in_progress",
+         "text": "Writing the partial-refunds section of the refunds policy for Thursday's review with finance. Open question: do we refund shipping when only part of an order comes back?"}
+      ],
+      "notes_later": [
+        {"type": "decision", "project": "Refunds policy",
+         "text": "Partial refunds: refund the order total and keep shipping, unless the item arrived damaged; then refund shipping too. Agreed with finance, so a refund needs #finance approval only above $500."}
       ]
     },
     {
@@ -126,6 +136,10 @@
       ],
       "later": [
         {"source": {"kind": "workflow", "id": "wf-sample-tomas-merchant"}}
+      ],
+      "notes": [
+        {"type": "handoff", "project": "Refunds policy", "to": "Jordan Avery",
+         "text": "Stripe refund webhooks retry with backoff since v1.4.7, so a refund can show as pending for up to an hour. Please add a line to the policy: wait an hour before re-issuing a refund that still shows pending."}
       ]
     }
   ]

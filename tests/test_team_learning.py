@@ -307,7 +307,7 @@ def test_withdrawing_or_unpinning_deletes_the_suggestions_built_on_that_item(own
     assert len(owner.team.learning.suggestions()) == 3
     owner.team.learning.keep(next(e["id"] for e in owner.team.library.entries() if e["kind"] == "skill"), True)
     out = client(owner).post(f"/v1/team/members/{svc.identity()['member_id']}/unpin", json={}).json()
-    assert out["suggestions_removed"] == 3 and out["removed_from_library"] == 2
+    assert out["suggestions_removed"] == 3 and out["removed_from_library"] == 3  # her workflow, skill and project status
     assert files_with(team_dir, WORDS + NINA) == {} and owner.team.learning.kept() == {}
 
 
@@ -377,9 +377,10 @@ def test_no_read_route_changes_state_and_every_route_needs_the_console_token(own
         assert c.get(path).status_code == 200, path
     assert c.post("/v1/team/preview", json={"source": {"kind": "workflow", "id": wid}}).status_code == 200  # a read too
     assert snapshot(*roots) == before and owner.ledger.receipts.count() == seq and q.empty()
-    # every GET route under /v1/team is in the list above
+    # every GET route under /v1/team is in the list above (the Projects screen's: test_projects.py, the same way)
     app = build_app(owner, TOKEN)
-    gets = {r.path for r in app.routes if getattr(r, "path", "").startswith("/v1/team") and "GET" in (getattr(r, "methods", None) or ())}
+    gets = {r.path for r in app.routes if getattr(r, "path", "").startswith("/v1/team") and "GET" in (getattr(r, "methods", None) or ())
+            and not r.path.startswith("/v1/team/projects")}
     assert {p.split("?")[0].replace(wid, "{wid}").replace(iid, "{iid}").replace(skill, "{iid}") for p in reads} == gets
     anon = TestClient(app, base_url="http://127.0.0.1:7341")
     for r in app.routes:
@@ -411,7 +412,8 @@ def test_the_sandbox_team_is_created_once_and_is_the_same_on_restart(tmp_path, m
     rt = demo_rt(home)
     rec = marker(rt)
     lib = sorted((e["author_name"], e["kind"], e["version"]) for e in rt.team.library.entries())
-    assert lib == [("Nina Okafor", "skill", 1), ("Nina Okafor", "workflow", 1), ("Tomas Reyes", "workflow", 1)]
+    assert lib == [("Nina Okafor", "note", 1), ("Nina Okafor", "skill", 1), ("Nina Okafor", "workflow", 1), ("Tomas Reyes", "note", 1),
+                   ("Tomas Reyes", "workflow", 1)]  # the notes: shared project context's sample project (test_projects.py)
     assert rt.team.identity()["name"] == "Jordan Avery" and len(rt.team.roster(rec["space"])) == 2
     nina = rt.team.library.find(nina_item(rt))["content"]["workflow"]
     assert nina["timing"]["average_minutes"] == 3.5 and "timing" not in rt.team.library.find(tomas_item(rt))["content"]["workflow"]

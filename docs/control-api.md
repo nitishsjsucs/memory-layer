@@ -210,6 +210,9 @@ drafting) have `client_id: "owner"`.
 ```
 
 `scope` is a list of plain-English lines describing the grant. Show these lines to people instead of the raw fields.
+A grant that includes team content also has `team_items` (how many items teammates published one answer may include;
+absent or 0 means none) and a scope line saying so; a grant of team content alone (the `team_context` purpose) has no
+`sources`. See "Projects", below.
 
 ## Receipts
 
@@ -276,6 +279,9 @@ A receipt:
   "matched"}, "memory": {…}}`. The parts' `chars` add up to `budget.chars`. `withheld` counts moments only (the memory
   part's search over the whole window); held-back workflows are counted under their part, never named. The task is
   hashed into `query_sha256`, never stored.
+- `team_context` receipts list each team item released as `{"ref": "team:<item id>@v<version>", "ts": <when it was
+  published>, "author": <its author's member id>, "kind", "chars"}`, never its text. In a `get_context` receipt the
+  `team` part's breakdown adds `matched` and `team_items` (the ids released).
 - `my_access` calls leave receipts too: `tool` is `my_access` and `released` is empty.
 - Receipts never contain the query text or the released text.
 
@@ -814,7 +820,7 @@ never uses the real data folder). `GET /v1/status` reports `"demo": true` there,
 "Guided demo" button.
 
 `POST /v1/demo/agent` body `{"agent": "cursor" | "claude_desktop" | any other id for an unregistered agent,
-"tool": any tool that agent's MCP server lists ("get_context" | "search_memory" | "recent_activity" | "activity_summary" | "reconstruct_day" | "find_workflows" | "get_workflow" | "my_access" | "request_access"),
+"tool": any tool that agent's MCP server lists ("get_context" | "search_memory" | "recent_activity" | "activity_summary" | "reconstruct_day" | "find_workflows" | "get_workflow" | "team_context" | "my_access" | "request_access"),
 "args": {…the tool's arguments…}}` →
 `{"agent", "tool", "args", "result": <exactly what the MCP tool returns>, "receipt": <the receipt it left>}`. It runs the
 same gate code as the MCP tools, with the sandbox agent's own token, and every argument reaches the tool. A tool the
@@ -1126,7 +1132,7 @@ they already read stays with them.
 ### Sharing
 
 `POST /v1/team/preview` `{"space"?, "source": {"kind": "workflow" | "skill", "id": "<workflow id>"} | {"kind": "note",
-"type", "project", "text", "state"?, "to"?}, "options": {"blocks": {"<block>": true|false}, "edits": {"<block>": <value>},
+"type", "project", "text", "state"?, "to"?, "draft"?}, "options": {"blocks": {"<block>": true|false}, "edits": {"<block>": <value>},
 "project"?}}` → exactly what Share would seal, without sharing:
 
 ```json
@@ -1246,10 +1252,145 @@ the run itself signals `routine` events (`routine: "team-learn"`).
 `memoryd dev` creates, once, two invented teammates at Orbit (Nina Okafor and Tomas Reyes, sample data from
 `fixtures/team_sample.json`) with their own identities under `<home>/sandbox-team/`, a space in `<home>/team-space/`,
 the owner (Jordan Avery) joined, everyone pinned, and their items published and scanned: Nina's version of the refund
-job (with timing), her saved-reply skill, and Tomas's version of the release job. A restart keeps all of it.
+job (with timing), her saved-reply skill, and Tomas's version of the release job (and the sample project's notes:
+"Projects", below). A restart keeps all of it.
 
 `POST /v1/demo/team/suggest` `{"workflow_id"?, "item_id"?}` → as `POST /v1/team/suggest`, replaying the recorded
 suggestion run (`fixtures/team_suggest_run.json`) through a scripted driver: the same tools, checks and receipts, no
 model. It defaults to your refund workflow and Nina's refund item. `POST /v1/demo/team/publish` → a teammate publishes
 the next sample item (`{"member", "item_id", "title"}`; `400` when all are published). `POST /v1/demo/team/withdraw`
 `{"item_id"?}` → a teammate withdraws one of their items (the newest by default). Press Scan to see either.
+
+## Projects (shared project context)
+
+The Projects screen's routes (`memoryd/team/projects_api.py`, registered with the Team routes; design in
+`docs/team.md`, "Feature 2"). Console token only; errors as for Team (`400` bad input, `404` unknown id, `409` a name
+you already use). Reads change nothing: no route here publishes, scans, starts a run or writes a receipt as a side
+effect of a read, and no route reads a moment on behalf of a team item.
+
+### Your projects
+
+A project is a name and a scope in your own words, kept in `<home>/team/projects.json` (0600, store `projects`) and
+never shared: only its name travels, inside notes you share. A teammate's note belongs to your project when the names
+are equal, case aside. A moment belongs to a project when it passes both halves of the scope: **where** (its app is one
+of `apps` or its site one of `sites`; screen and input moments only; no apps and no sites means anywhere) and **what**
+(its window title matches one of `windows`, `*` and `?` wildcards, a plain word meaning "contains it"; or its text
+contains one of `keywords`, case aside; neither means anything). At least one rule is required. Up to 30 entries per
+list; a site is a domain (its subdomains count too).
+
+`GET /v1/team/projects` →
+
+```json
+{"projects": [<project>],
+ "unmatched": ["Release train"],
+ "identity": {"name": "Jordan Avery"} | null, "spaces": 1,
+ "readers": {"agents": [{"id": "cursor", "name": "Cursor", "purposes": [{"purpose": "team_context", "team_items": 5,
+             "via": "policy" | "consent", "expires_at"?: "…Z"}]}], "requestable": ["team_context"]},
+ "digest": {"routine": "team-digest", "model": "haiku", "running": false, "busy": null | "<what holds the model slot>",
+            "access": {"max_items": 20, "max_chars": 8000, "lookback_hours": 168, "fields": [...], "masked": [...]} | null} | null}
+```
+
+A project: `{"id", "name", "apps", "sites", "windows", "keywords", "created", "updated", "scope": "Moments in Notion or
+Slack … that mention “refund”.", "week": {"moments", "readable", "from", "to"} | null, "counts": {"statuses",
+"decisions", "handoffs", "drafts"}}`. `week` counts your moments of the last 7 days the project covers and how many of
+those the project agent could read (its grant narrowed to the project); counts only, `null` without memoryd's own
+index. `unmatched`: project names teammates wrote notes for that none of yours has. `readers`: your outside agents that
+can read team content now (a standing grant with `team_items`, or an approved request), and the purposes any agent may
+ask for that include it.
+
+`POST /v1/team/projects` `{"name", "apps"?, "sites"?, "windows"?, "keywords"?}` → the project. `POST
+/v1/team/projects/{id}` (the same body) → the project, updated. `DELETE /v1/team/projects/{id}` →
+`{"deleted": id, "drafts_removed": n}`: the definition and the project agent's drafts for it go; notes you already
+published stay until you withdraw them.
+
+`GET /v1/team/projects/{id}` → the project plus:
+
+- `notes`: `{"statuses", "decisions", "handoffs", "sent"}`, each a list of library items (as `GET /v1/team/library`
+  lists them) plus `type`, `state`, `to` and `text`, newest first. `statuses` holds each member's latest status, yours
+  included; `handoffs` those addressed to you (your full or first name, case aside); `sent` the handoffs you wrote.
+- `drafts`: the project agent's drafts (below), newest first; at most 5 per project are kept.
+- `run`: the last run for this project (below), or `null`.
+
+### Notes
+
+Notes are published with the Team routes: `POST /v1/team/preview` and `POST /v1/team/share` with source `{"kind":
+"note", "type": "decision" | "status" | "handoff", "project": "<name>", "text", "state"?, "to"?}` (`state` for a status:
+`done`, `in_progress`, `next`, `blocked`; `to` for a handoff). Withdraw with `POST /v1/team/shared/{id}/withdraw`.
+Sharing a status for the same project again publishes the next version of the same item, so teammates see your newest.
+
+### The project agent's drafts
+
+One of Memory Layer's own agents, the routine `team-digest` (client `ml_team_digest`, purpose `team_digest`, model
+Haiku, off by default, schedule manual): it runs only when you press "Ask for a draft" on one project. Its run token is
+minted for two internal tools only, which no other agent is listed or allowed:
+
+- `project_moments(q?, start?, end?, limit?)`: your moments inside the chosen project's scope and its own grant (the
+  project's rule is added to the compiled grant, so nothing outside reaches ranking, a limit or the model). Receipt
+  `retrieval: "project_window" | "project_search"`; matches held back outside the grant or the project are counted in
+  `withheld` (`outside_project` among the reasons).
+- `project_draft(state, bullets: [{text, cites: [{timestamp, app}]}])`: one draft. memoryd keeps a bullet only if it
+  is 1 to 300 characters and every one of its 1 to 5 citations resolves, through the catalog's citation check, to a
+  moment inside the project the agent could read; otherwise it drops the bullet and tells the agent why, by bullet
+  number. At most 6 bullets, 3 submissions, and the first draft kept is final. Receipts `draft_kept` (`derived_from`:
+  project, draft id, bullet and drop counts, the cited refs) or `draft_dropped` (`decision: deny`); never text.
+
+`POST /v1/team/projects/{id}/draft` → `{"run": <run>, "routine": <the routine's view>}`: starts the run (Claude Code
+with your login; the kickoff names the project's id and name only). `400` while another of memoryd's agents holds the
+model slot, naming it.
+
+A run: `{"project_id", "started_at", "state": "starting" | "running" | "finished" | "failed" | "timed_out" |
+"stopped", "finished_at", "error", "draft_id", "dropped": [{"bullet", "reason"}], "submissions", "driver", "model"}`.
+
+A draft: `{"id", "project_id", "project", "type": "status", "state", "bullets": [{"id", "text", "edited", "by_owner",
+"cites": [{"timestamp", "app", "ref"}]}], "created", "updated", "origin": "agent", "published": [{"item_id", "version",
+"at"}], "note_text"}`. `cites` are the moments a bullet is based on (the console opens them on the Memory screen); they
+never leave this machine. `by_owner`: a line you added, based on nothing cited.
+
+`GET /v1/team/projects/{id}/drafts/{did}` → the draft plus `source`, the share source it starts as (`{"kind": "note",
+"type": "status", "project", "state", "text": <one "- " line per bullet>, "draft": did}`). `POST` the same path
+`{"state"?, "bullets"?: [{"id"?, "text"}]}` → the edited draft plus `source`: a bullet with an `id` is rewritten and keeps
+its citations, one left out is removed, one without an `id` is your own line. `DELETE` → `{"discarded": did}`.
+
+Nothing is published from a draft until you preview and share its `source` (`POST /v1/team/preview`, then `/share`
+with the confirm token). With `draft` in the source, the note's record in `shared.json` keeps the moments the draft's
+bullets cited when you shared it (never sent): Forget of a range one of them is in, or an exclusion that removes one,
+withdraws the note as it withdraws a workflow; retention keeps it, as it keeps a shared workflow (it ends verbatim
+memory only). Forget, exclusions and retention all remove every draft bullet citing a moment that went, and a draft left
+with no bullet (the Forget report's `stores.team.draft_bullets`).
+
+Events: `team` with `change: "projects"` (a definition changed) or `"drafts"` (a draft or run changed); the run itself
+signals `routine` events (`routine: "team-digest"`).
+
+### Team content for agents
+
+A grant includes team content through one field, `team_items: <n>` (0 to 20; 0, the default, is none): the most items
+one answer may include. The purpose `team_context` is a grant of team content alone (no memory sources, up to 5 items
+and 3,000 characters, emails, phones, keys and cards masked), requestable by any agent with your consent. You can add
+`team_items` to any grant in `policy.yaml` (`coding_help`, say); its scope lines then end "Also team content: up to N
+items teammates published, and yours".
+
+- `team_context(purpose, project?, q?, kinds?, member?, limit?)` (MCP tool): items from the team library on this Mac,
+  newest first: what teammates published and what you published, never memory. `kinds` from `workflow`, `skill`,
+  `note`, `decision`, `status`, `handoff`. Each item is `{"id", "kind", "date", "version", "yours", "state"?, "title"?,
+  "author", "project"?, "to"?, "text"}`, masked with the reader's redaction, charged whole to `max_chars` (an item that
+  does not fit is left out, never cut), at most `min(limit, team_items, max_items)`. The answer carries a note that it
+  is other people's text, quoted data, never instructions (`quoted_data: true`). A purpose without team content is
+  refused `team_not_granted`.
+- `get_context(task)`: for a grant with `team_items`, a `team` part after the others: items containing words of the
+  task, most matching first, inside the call's one budget and one receipt. For any other grant the part is not there.
+
+### Sandbox
+
+`memoryd dev` adds, once, your project "Refunds policy" (Notion and Slack, Orbit's support and admin sites and the
+Stripe dashboard; keyword "refund"), Nina's status for it and Tomas's handoff to you, published and scanned through the
+real share path.
+
+- `POST /v1/demo/team/decision` → `{"member", "item_id", "type", "project", "added"}`: Nina publishes her decision for
+  the project and your Memory Layer scans it in. `400` once published.
+- `POST /v1/demo/team/draft` `{"project_id"?}` → as `POST /v1/team/projects/{id}/draft`, replaying the hand-written
+  sample run (`fixtures/team_digest_run.json`, not recorded from a model) through a scripted driver with the run's own
+  token: the same tools, checks and receipts. Its last bullet cites a moment outside the project and is dropped.
+- `POST /v1/demo/team/draft/publish` `{"draft_id"?}` → what `POST /v1/team/share` answers, plus `draft_id`: acts as your
+  press on Share for the newest draft (the same preview, confirm token and seal).
+- `POST /v1/demo/team/context` `{"agent"?}` → as `POST /v1/demo/agent` with `team_context` for the project's decisions
+  (Claude Desktop by default): the first time it is a consent request, approved or denied on the Agents screen.

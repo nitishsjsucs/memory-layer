@@ -99,7 +99,7 @@ export interface UnpinResult {
 
 export type ShareSource =
   | { kind: "workflow" | "skill"; id: string }
-  | { kind: "note"; type: "decision" | "status" | "handoff"; project: string; text: string; state?: string; to?: string }
+  | { kind: "note"; type: "decision" | "status" | "handoff"; project: string; text: string; state?: string; to?: string; draft?: string }
 
 export type BlockId =
   | "overview"
@@ -198,7 +198,7 @@ export interface SharedItem {
   size: number
   shared_at: string | null
   updated_at: string | null
-  source: { kind: string; id?: string; revision?: number; type?: string } | null
+  source: { kind: string; id?: string; revision?: number; type?: string; draft?: string; project_id?: string } | null
   source_title: string | null
   title: string | null
   recipients: { member_id: string; name: string }[]

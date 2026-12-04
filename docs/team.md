@@ -146,7 +146,7 @@ first.
   project agent (purpose `team_digest`, limited to the project's scope) to draft one. A drafted note's bullets each
   cite moments, which memoryd checks; the citations stay on the author's machine so the author can open what each
   bullet is based on. A draft is never published without the owner's press, unless the owner turned on "publish
-  without asking" for that one project.
+  without asking" for that one project (not built: see "Implementation notes (Feature 2)" below).
 - **For agents.** A tool `team_context(purpose, project?, q?, kinds?, member?, limit?)` returns teammates' published
   items and your own, each attributed to its author with its date. It reads only the local library, needs the
   `team_context` purpose (requestable like any other), and leaves a receipt listing item ids and authors. The
@@ -297,3 +297,48 @@ the console's `views/team/`. Routes: [control-api.md](control-api.md), "Team". D
   with real identities and homes of their own, a space in `<home>/team-space`, the owner (Jordan Avery) joined and
   everyone pinned, and their items shared through the real preview and confirm path. `fixtures/team_suggest_run.json`
   is a hand-written run (not captured from a model) replayed through a scripted driver with the run's own token.
+
+## Implementation notes (Feature 2: shared project context)
+
+Code: `memoryd/team/projects.py` (definitions and the scope rule), `memoryd/team/digest.py` (drafts and the run
+binding), `memoryd/team/projects_api.py` (routes), `memoryd/tools/team_digest.py` (the project agent's two internal
+tools), `memoryd/tools/team_context.py` (`team_context` and the `get_context` team part),
+`memoryd/routines/builtin/team-digest/routine.md` (the agent) and the console's `views/projects/`. Routes:
+[control-api.md](control-api.md), "Projects". Decisions the design left open:
+
+- **A project is a name and a two-part rule.** Where (apps or sites; screen and input moments only) and what (window
+  patterns or keywords); a moment belongs when it passes both, and an empty half passes everything. The same rule
+  exists in Python (`covers`) and SQL (`clause`, reason `outside_project`), held equal by a test. Definitions live in
+  `<home>/team/projects.json`, a store of its own (`projects`, the owner's words, no memory content). A teammate's note
+  joins your project by name, case aside; names teammates use that none of yours has are listed, one press to add.
+- **A grant says it includes team content with one field, `team_items: <n>`** (0 to 20, default 0). Team items are
+  masked with the grant's own redaction, released whole or not at all, charged to its `max_chars` and capped by both
+  `team_items` and `max_items`. Look-back limits memory, not team items. The `team_context` purpose is a grant of team
+  content alone (no sources, 5 items, 3,000 characters), requestable with consent; adding `team_items` to any other
+  grant extends it, and its scope lines say so. `get_context` includes a `team` part only for such a grant.
+- **The project agent is a routine.** `team-digest`: client `ml_team_digest`, purpose `team_digest` (never requestable),
+  Haiku, off by default, `manual`; it runs only when the owner presses "Ask for a draft" on one project, after a
+  first-use disclosure. Its grant is the workflow agents' sources, apps, sites and deny globs over 7 days, 20 items and
+  8,000 characters per read. Its run token is minted for `project_moments` and `project_draft` only, so it has no
+  general read tool; the run's token is bound to the chosen project in memory for the run's length (`BoundDigest`).
+- **The model proposes, memoryd checks.** `project_draft` keeps a bullet only if every citation resolves through the
+  catalog's `Resolver`, narrowed to the project (`ProjectResolver.sees`). A bullet with one bad citation is dropped
+  whole; the agent is told which citation and why, the run's record keeps the bullet number and reason only. Out of
+  scope and nonexistent citations get the same reason, so the agent learns nothing about what lies outside. At most 3
+  submissions; the first draft kept is final; 5 drafts kept per project.
+- **Nothing is published by the agent.** A draft is shared only through the ordinary preview and Share. "Publish
+  without asking" is not built: it would publish model-written words the owner has not read, which cannot be explained
+  in one sentence as safe, so every note leaves only by the owner's press.
+- **Citations stay home, and Forget reaches through them.** A note shared from a draft (`draft` in the source) keeps
+  the draft's cited moments in the sharer's record, never in the item; Forget of a range containing one, or an
+  exclusion that removes one, withdraws the note. Retention keeps it, as it keeps a shared workflow (retention ends
+  verbatim memory, not what the owner chose to publish). Forget, exclusions and retention all remove draft bullets
+  citing a moment that went, and a draft with none left; lines the owner added cite nothing and stay.
+- **Statuses replace.** A member's status for a project is one item: sharing a newer one publishes the next version,
+  and the screen shows each member's latest. Handoffs addressed to the owner (full or first name) are listed for them.
+- **Reads change nothing,** and no route or tool reads a moment on behalf of a team item. The Projects screen shows
+  which outside agents can read team content and through what, with a link to the Agents screen.
+- **The sandbox.** `memoryd dev` adds the owner's "Refunds policy" project, Nina's status and Tomas's handoff once
+  (`<home>/sandbox-team/projects.json` marks it), and four triggers (a teammate's decision arrives, a sample draft run,
+  sharing the newest draft, an outside agent asking `team_context`). `fixtures/team_digest_run.json` is a hand-written
+  run (not captured from a model); its fourth bullet cites a moment outside the project and is dropped.

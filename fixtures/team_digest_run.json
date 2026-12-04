@@ -1,0 +1,22 @@
+{
+  "description": "A hand-written sample run of the project agent (routine team-digest) for the sandbox's \"Refunds policy\" project on the sample week of fixtures/work_week.json. Not recorded from a model: written by hand in the shape a run takes and replayed by POST /v1/demo/team/draft through a scripted driver, with the same tools, checks and receipts as a real run. A citation {find, app} is filled in from the moments this run's project_moments calls returned (their time and app), as a model copies them; one marked outside names a moment the run never read (the calendar invite, which is outside the project), so the sandbox shows memoryd dropping that bullet.",
+  "calls": [
+    {"tool": "project_moments", "args": {}},
+    {"tool": "project_moments", "args": {"q": "refunds policy partial shipping"}},
+    {"tool": "project_moments", "args": {"q": "refund approval finance"}},
+    {"tool": "project_draft", "args": {
+      "state": "in_progress",
+      "bullets": [
+        {"text": "Drafted the refunds policy in Notion: partial refunds keep shipping unless the item arrived damaged.",
+         "cites": [{"find": "partial refunds keep shipping", "app": "Notion"}]},
+        {"text": "Refunds that include shipping still wait on #finance: ticket #4806 needed approval because the charge was above the order total.",
+         "cites": [{"find": "needs approval", "app": "Slack"}]},
+        {"text": "Kept the refund queue moving: #4812 and #4820 were refunded in Stripe and answered the same morning.",
+         "cites": [{"find": "refunded ord-20958", "app": "Slack"}, {"find": "refunded ord-20977", "app": "Slack"}]},
+        {"text": "The policy review with finance is at 16:00 today; partial refunds and approvals are on the agenda.",
+         "cites": [{"find": "refunds policy review", "app": "Calendar", "outside": true}]}
+      ]
+    }}
+  ],
+  "final": "memoryd kept 3 of 4 bullets as a draft for the owner to edit."
+}

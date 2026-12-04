@@ -208,6 +208,9 @@ export const TOOL_LABEL: Record<string, [string, string]> = {
   workflow_workspace: ["workspace action", "workspace actions"],
   forget: ["Forget", "Forgets"],
   draft_workflow: ["draft", "drafts"],
+  team_context: ["team read", "team reads"],
+  project_moments: ["project read", "project reads"],
+  project_draft: ["status draft", "status drafts"],
 }
 
 export function toolCount(tool: string, n: number): string {

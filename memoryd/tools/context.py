@@ -8,6 +8,8 @@ where it came from and which tool gives more:
              find_workflows and get_workflow shape them (the same code: workflows/release.py)
   recent     what the user did in the last 24 hours that relates to the task, newest first
   memory     the moments most relevant to the task, best first, over the agent's whole window
+  team       what teammates published that relates to the task (tools/team_context.py), only for a grant that
+             includes team content
 
 It is deterministic and local: matching uses the index's keyword and embedding search (the grant compiled into the
 query, as for search_memory) and the catalog. No model.
@@ -21,6 +23,8 @@ breakdown by part under `derived_from.parts`.
 Adding a part (a teammate's published work, say) needs no change here: write a class with the `ContextPart` shape and
 call `register(part)` from a module that memoryd imports at start-up. The part gets the admitted call, the task and the
 window (`Ask`), the shared `Release` with its character share already applied, and its item share; it returns `Found`.
+A part that only some grants may have defines `applies(ask)`; where it says no, the part is not in the answer at all
+and takes no share of the budget.
 """
 
 from __future__ import annotations
@@ -103,6 +107,8 @@ class ContextPart(Protocol):
         """Release at most `items` entries through `rel` (its character share is already applied: an entry that does
         not fit is refused by `rel`). Cite every moment drawn on (`rel.cite`, or `rel.moment` which cites)."""
         ...
+
+    # Optional: `applies(ask) -> bool`, whether this call's grant may have the part at all (see `_parts`).
 
 
 PARTS: list[ContextPart] = []
@@ -341,6 +347,11 @@ def _gather(ask: Ask, rel: SharedRelease, parts: list[ContextPart]) -> list[tupl
     return out
 
 
+def _parts(ask: Ask) -> list[ContextPart]:
+    """The parts this call's grant may have: every registered part, less any whose `applies` says no."""
+    return [p for p in PARTS if getattr(p, "applies", None) is None or p.applies(ask)]
+
+
 def get_context(call: Call, task: str, purpose: str, time_range=None) -> dict:
     if call.admit(purpose, query=task).decision != "allow":
         return call.refuse()
@@ -350,7 +361,7 @@ def get_context(call: Call, task: str, purpose: str, time_range=None) -> dict:
     lo, hi = gate.window(g, time_range)
     ask, rel = Ask(call, task, lo, hi), SharedRelease(g)
     try:
-        done = _gather(ask, rel, list(PARTS))
+        done = _gather(ask, rel, _parts(ask))
     except RetrievalError as e:
         return call.fail(e.reason, str(e))
     answer, breakdown, withheld = [], {}, Counter()
@@ -376,8 +387,9 @@ TOOLS = (
         name="get_context",
         description="The context a task needs, in one call, inside your access for one purpose: the reviewed workflows that best match\n"
                     "the task (shaped by your access, the best one in full when it fits), what the user did in the last 24 hours that\n"
-                    "relates to it, and the most relevant moments from memory. Each part says what it is, where it came from and which\n"
-                    "tool gives more. Start here; follow up with get_workflow, recent_activity or search_memory.",
+                    "relates to it, and the most relevant moments from memory; when your access includes team content, also what\n"
+                    "teammates published that relates to it. Each part says what it is, where it came from and which tool gives more.\n"
+                    "Start here; follow up with get_workflow, recent_activity, search_memory or team_context.",
         summary="start here: the context a task needs in one call (matching workflows, related recent activity, the most relevant moments).",
         args=(Arg("task", str, "What you are about to do, in plain words, e.g. 'refund an order that arrived damaged'.", required=True,
                   max_length=500),
