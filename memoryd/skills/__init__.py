@@ -4,7 +4,7 @@ drafts one small reusable skill for the owner's agents. The owner decides whethe
 - rules.py    what memoryd requires of a proposed skill (form, sizes, nothing private or occasion-specific)
 - store.py    learned drafts and dismissed names under <home>/skills/ (a registered store), and the learner's state
 - service.py  the learner's inventory and save checks, the owner's Skills screen, Forget
-- replay.py   a scripted learner run (the sandbox's recorded run, and tests): no model
+- replay.py   a scripted learner run (the sandbox's sample run, written by hand, and tests): no model
 - routes.py   the Control API routes of the Skills screen
 
 The learner itself is declared in memoryd/routines/builtin/skill-learner/routine.md; its two tools are in

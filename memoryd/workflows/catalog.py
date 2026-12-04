@@ -28,7 +28,10 @@ When cited moments leave the index (memoryd/stores.py):
     removed, an optional text is blanked, and a required name is replaced ("Untitled workflow", "Step 2"), with
     `textRemoved` recording which fields and why, so the console can say so.
   The owner's own words are never touched: fields the owner edited (userEdits, edited steps and details),
-  userCorrection, the review note, and the profile.
+  userCorrection, the review note, and the profile. Forget only points them out: the same pass finds the details that
+  only the forgotten moments held in the owner's text too (every record and saved version, the profile, star notes,
+  and other stores' owner text through `owner_texts`), and returns where they are as `owner_words`, so the owner can
+  remove them by hand.
 - retention only ends how long verbatim memory is kept: quotes and evidence from expired moments go the same way, but
   the prose, step structure and timing numbers stay, marked expired, and a reviewed workflow stays reviewed.
 
@@ -59,7 +62,7 @@ from ..files import read_json, secure_dir, write_atomic, write_json
 from . import frame_layout as frames
 from . import variables as vm
 from . import workspace as wsm
-from .distinctive import found, identifiers, vocabulary
+from .distinctive import TOKEN, found, identifiers, vocabulary
 from .evidence import (EVIDENCE_KEYS, NOTE_NO_PROCEDURE, NOTE_NO_SEQUENCE, NOTE_ONE_DAY, EvidenceError, OUTPUT_CONTRACT, Resolver,
                        Sources, cited_refs, distinct_days, frequency, live_ref, normalize_workflow, parse_ts, quality, quoted,
                        stage_refs)
@@ -610,6 +613,88 @@ def _strip(w: dict, rm: Removal, lost: bool, standing: Callable[[set[str]], set[
     return {"reason": rm.reason, "fields": sorted(fields), "renamed": renamed, "prose": bool(gone & prose)}
 
 
+# ---------------------------------------------------------------------------------------------- the owner's own words
+def _owner_strings(w: dict):
+    """(field path, text) for every string in one record that the owner typed: their edited fields, steps and details,
+    their notes and answers (userCorrection, where an applied assistant proposal's learning lands too), the review note,
+    and their variables' names and descriptions. Forget never changes these; it can only point them out."""
+    owner = w.get("userEdits") or {}
+    names = {v.get("name") for v in w.get("variables") or []}
+
+    def text(t):
+        return vm.unreferenced(t, names) if isinstance(t, str) else None
+
+    for f in TEXT_FIELDS:
+        if _owners(owner.get(f)):
+            yield f, text(w.get(f))
+    for i, s in enumerate(w.get("stages") or []):
+        if _owners(s.get("userEdited")):
+            yield f"stages[{i}].name", text(s.get("name"))
+            yield f"stages[{i}].description", text(s.get("description"))
+        for j, p in enumerate(s.get("procedure") or []):
+            if _owners(p.get("userEdited")):
+                yield f"stages[{i}].procedure[{j}]", text(p.get("text"))
+    yield "userCorrection", w.get("userCorrection")
+    yield "reviewNote", w.get("reviewNote")
+    for i, v in enumerate(w.get("variables") or []):
+        yield f"variables[{i}].name", v.get("name")
+        yield f"variables[{i}].description", v.get("description")
+
+
+def _owner_places(cat: dict, profile: dict, stars: list[dict], extra: list[dict]) -> list[dict]:
+    """Every place the owner typed text, as {where, id, title, field, version, text}: workflows (current records, then
+    saved versions, `version` their revision), the profile, star notes, then `extra` (other stores' owner text)."""
+    out: list[dict] = []
+    titles = {w["id"]: w.get("title") for w in cat.get("workflows") or []}
+    for w in cat.get("workflows") or []:
+        out += [{"where": "workflow", "id": w["id"], "title": w.get("title"), "field": f, "version": None, "text": t}
+                for f, t in _owner_strings(w) if t]
+    for wid, snaps in (cat.get("versions") or {}).items():
+        for v in snaps:
+            out += [{"where": "workflow", "id": wid, "title": titles.get(wid, v["workflow"].get("title")), "field": f,
+                     "version": v.get("revision"), "text": t} for f, t in _owner_strings(v["workflow"]) if t]
+    if (profile or {}).get("about"):
+        out.append({"where": "profile", "id": None, "title": None, "field": "about", "version": None, "text": profile["about"]})
+    out += [{"where": "star", "id": s.get("id"), "title": None, "field": "note", "version": None, "text": s["note"]}
+            for s in stars if s.get("note")]
+    out += [{"version": None, **p} for p in extra if isinstance(p.get("text"), str) and p["text"]]
+    return out
+
+
+MAX_DETAILS = 5
+
+
+def _details(text: str, gone: set[str]) -> list[str]:
+    """The tokens of `text` that hold one of `gone`, as the owner wrote them (case kept), each once."""
+    out: list[str] = []
+    for m in TOKEN.finditer(text or ""):
+        tok = m.group(0).rstrip(".-")
+        if tok not in out and found(tok, gone):
+            out.append(tok)
+    return out
+
+
+def owner_words(places: list[dict], gone: set[str]) -> list[dict]:
+    """The places whose owner-typed text still holds a detail only the forgotten moments held. One entry per (where,
+    id, field): `current` when the live text holds it, `versions` the saved versions that do, `details` at most
+    MAX_DETAILS of the tokens as written. The owner removes them by hand; memoryd never rewrites the owner's words."""
+    if not gone:
+        return []
+    out: dict[tuple, dict] = {}
+    for p in places:
+        details = _details(p["text"], gone)
+        if not details:
+            continue
+        e = out.setdefault((p["where"], p["id"], p["field"]), {"where": p["where"], "id": p["id"], "title": p["title"],
+                                                               "field": p["field"], "current": False, "versions": [], "details": []})
+        if p["version"] is None:
+            e["current"] = True
+        elif p["version"] not in e["versions"]:
+            e["versions"].append(p["version"])
+        e["details"] += [d for d in details if d not in e["details"]][:MAX_DETAILS - len(e["details"])]
+    return list(out.values())
+
+
 def _scrub_workspace(ws: dict, rm: Removal, standing: Callable[[set[str]], set[str]] | None = None) -> tuple[int, int]:
     """Drafts citing removed moments, or repeating what only they said (_repeats), lose their payload (an open one is
     closed), with the notes on them. Uncited notes go whenever they could hold what was removed (Removal.note_gone).
@@ -734,6 +819,9 @@ class WorkflowCatalog:
         self.clock = clock
         self.sources = sources  # the index, to render and re-validate references (None in a bare catalog)
         self.on_change = on_change  # told after every saved change (memoryd publishes a "catalog" event)
+        # Other stores' text the owner typed (an edited automation prompt), as {where, id, title, field, text}: Forget
+        # points out the details in it that only the forgotten moments held (owner_words). Set by the runtime.
+        self.owner_texts: Callable[[], list[dict]] | None = None
         self.lock = threading.RLock()
         self._cache: tuple | None = None  # (stat of catalog.json, parsed catalog, the bytes it was parsed from)
         self.loads = 0  # how often the file was parsed (polling must not re-parse an unchanged catalog)
@@ -1299,7 +1387,8 @@ class WorkflowCatalog:
         resolves, classified by `expired_before`). Stars overlapping the range go too.
 
         Returns counts plus `ids`, the workflows that changed or were deleted, so the caller can drop skill drafts and
-        guides built from them."""
+        guides built from them, and `owner_words`: the places the owner typed a detail that only the forgotten moments
+        held (owner_words()). The owner's words are never changed; this only says where to look."""
         out = self._remove(Removal("forget", span=(start, end), expired_before=expired_before))
         with self.lock:
             stars = self.stars()
@@ -1320,9 +1409,15 @@ class WorkflowCatalog:
         being removed is known; then the agents' text (_strip), against the tokens of all of them; then each record's
         status, deleting what has no evidence left. The workspace follows, then one write of main file and backup."""
         now = self.clock()
+        # Forget only: other stores' owner text, read before the catalog's lock (their own locks may wait on this one).
+        extra = list(self.owner_texts() or []) if rm.span and self.owner_texts is not None and self.sources is not None else []
+        owner_tokens: set[str] = set()
         with self.lock:
             if not (self.path.exists() or self.backup.exists()):
-                return {"workflows": 0, "deleted": 0, "drafts": 0, "notes": 0, "ids": []}
+                out = {"workflows": 0, "deleted": 0, "drafts": 0, "notes": 0, "ids": []}
+                if rm.span:
+                    out["owner_words"] = self._owner_words_without_catalog(rm, extra)
+                return out
             cat = self._mutable()
             records = [*cat["workflows"], *(v["workflow"] for vs in cat["versions"].values() for v in vs)]
             moments: dict = {}
@@ -1332,7 +1427,11 @@ class WorkflowCatalog:
                     wanted = identifiers(t for r in records for t in _agent_text(r) if isinstance(t, str))
                     wanted |= identifiers(t for r in records for t in vm.strings(r))
                     wanted |= identifiers(_prose([d.get("payload") for d in drafts]))
-                    rm.doomed, rm.tokens = self.sources.doomed(*rm.span, wanted)
+                    # The owner's words are only checked, never changed: their candidates are kept apart, so rm.tokens
+                    # (what the agents' text loses) is exactly what it would be without them.
+                    mine = identifiers(p["text"] for p in _owner_places(cat, self.profile(), self._kept_stars(rm.span), extra))
+                    rm.doomed, tokens = self.sources.doomed(*rm.span, wanted | mine)
+                    rm.tokens, owner_tokens = tokens & wanted, tokens & mine
                 moments = self.sources.moments(set().union(*(cited_refs(r) | vm.refs(r) | frames.layout_refs(r) for r in records)))
                 rm.live, rm.sources = set(moments) - rm.doomed, self.sources
             gone = {id(r): _scrub(r, rm) for r in records}
@@ -1396,7 +1495,26 @@ class WorkflowCatalog:
                 cat["agentWorkspace"] = ws
                 cat["revision"] += 1
             self._write(cat, scrub=True, notify=changed)  # also rewrites the backup, which may hold the removed copy
-        return {"workflows": len(touched), "deleted": len(deleted), "drafts": drafts, "notes": notes, "ids": touched}
+            out = {"workflows": len(touched), "deleted": len(deleted), "drafts": drafts, "notes": notes, "ids": touched}
+            if rm.span:  # after the pass: a workflow deleted with its versions took the owner's text there with it
+                gone_owner = owner_tokens - standing(owner_tokens) if owner_tokens else set()
+                out["owner_words"] = owner_words(_owner_places(cat, self.profile(), self._kept_stars(rm.span), extra), gone_owner)
+        return out
+
+    def _kept_stars(self, span: tuple[datetime, datetime]) -> list[dict]:
+        """The stars a Forget of `span` keeps (the rest go with it, notes and all)."""
+        return [s for s in self.stars() if not _overlaps(s, *span)]
+
+    def _owner_words_without_catalog(self, rm: Removal, extra: list[dict]) -> list[dict]:
+        """owner_words when no catalog file exists yet: the profile, star notes and other stores' owner text."""
+        if self.sources is None or not rm.span:
+            return []
+        places = _owner_places({}, self.profile(), self._kept_stars(rm.span), extra)
+        mine = identifiers(p["text"] for p in places)
+        if not mine:
+            return []
+        _, tokens = self.sources.doomed(*rm.span, mine)
+        return owner_words(places, tokens - self.sources.holds(tokens, rm.span)) if tokens else []
 
     # ------------------------------------------------------------------ stars and profile (the owner's own words)
     def stars(self) -> list[dict]:

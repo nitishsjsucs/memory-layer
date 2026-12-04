@@ -393,3 +393,83 @@ def test_the_sandbox_replays_propose_approve_and_test_run_without_a_model(tmp_pa
     view = c.get(f"/v1/automations/{a['id']}").json()
     assert view["last_result"]["text"].startswith("# Refund approval cases") and len(view["last_result"]["receipts"]) == 2
     assert view["last_run"]["driver"] == "replay"
+
+
+def test_forget_points_out_the_owners_own_words_that_repeat_a_forgotten_detail_and_never_changes_them(rt):
+    """Forget never rewrites what the owner typed. When that text repeats a detail only the forgotten day held, Forget's
+    answer says where (owner_words), so the owner can remove it by hand; the receipt holds none of it."""
+    start, end = tw.at(-4, "00:00:00"), tw.at(-4, "23:59:59")
+    inside, outside = set(), set()
+    for m in rt.index.read_window(None, NOW - tw.timedelta(days=60), NOW + tw.timedelta(days=1)).moments:
+        (inside if start <= m.ts <= end else outside).update(tw.specifics(m.text, m.window, m.url))
+    assert "ORD-20911" in inside - outside and "Orbit" in outside  # one detail only that day held, one memory keeps
+
+    aid, _ = approved(rt)
+    c = api(rt)
+    prompt = "List refunds like ORD-20911 whose card charge differs from the order total, with finance's answer, in Orbit Admin."
+    assert c.post(f"/v1/automations/{aid}/edit", json={"prompt": prompt}).status_code == 200
+    wid = wf(rt, "refund")["id"]
+    w = rt.catalog.get(wid)
+    rt.catalog.edit(wid, {"trigger": "A customer asked about ORD-20911 in Orbit Support", "expected_revision": w["revision"]})
+    w = rt.catalog.get(wid)
+    rt.catalog.edit(wid, {"outcome": "The refund is issued and logged in Orbit Admin", "expected_revision": w["revision"]})
+    w = rt.catalog.get(wid)
+    with_trigger = next(v["revision"] for v in rt.catalog.read()["versions"][wid] if "ORD-20911" in (v["workflow"].get("trigger") or ""))
+    rt.catalog.set_profile("I run refunds at Orbit, ORD-20911 was the odd one.")
+    star = rt.catalog.star(tw.at(-1, "09:00:00"), tw.at(-1, "10:00:00"), note="Same as ORD-20911")
+    owner_text = (w["trigger"], w["outcome"], rt.catalog.profile()["about"], prompt)
+    files = {p: p.read_bytes() for p in (rt.catalog.profile_path, rt.catalog.stars_path)}
+
+    out = c.post("/v1/forget", json={"from": start.isoformat(), "to": end.isoformat()}).json()
+    places = {(x["where"], x["id"], x["field"]): x for x in out["owner_words"]}
+    trig = places[("workflow", wid, "trigger")]
+    assert trig["current"] and trig["versions"] == [with_trigger] and trig["details"] == ["ORD-20911"]
+    assert places[("profile", None, "about")]["details"] == ["ORD-20911"]
+    assert places[("star", star["id"], "note")]["details"] == ["ORD-20911"]
+    assert places[("automation", aid, "prompt")]["details"] == ["ORD-20911"]
+    assert ("workflow", wid, "outcome") not in places  # "Orbit Admin" is still in memory: not a forgotten detail
+    assert not any("Orbit" in d for x in out["owner_words"] for d in x["details"])
+
+    after = rt.catalog.get(wid)  # detection only: every word the owner typed is still there, byte for byte
+    assert (after["trigger"], after["outcome"], rt.catalog.profile()["about"], rt.automations.meta(aid)["prompt"]) == owner_text
+    assert all(p.read_bytes() == b for p, b in files.items())
+    receipt = rt.ledger.receipts.read(1, newest_first=True)[0]
+    assert receipt["tool"] == "forget" and "owner_words" not in json.dumps(receipt) and "ORD-20911" not in json.dumps(receipt)
+    again = c.post("/v1/forget", json={"from": start.isoformat(), "to": end.isoformat()}).json()
+    assert again["owner_words"] == []  # nothing of that day is left to compare with: the list is about this Forget
+
+
+def test_ending_an_automations_access_on_agents_switches_it_off_and_says_why(rt):
+    """Agents > End access revokes the automation's grant. Left on, it would only run to have every read refused: it is
+    switched off, its card says why, and switching it on or test-running it is refused with that reason."""
+    aid, _ = approved(rt)
+    c = api(rt)
+    assert c.post(f"/v1/automations/{aid}/switch", json={"on": True}).json()["on"] is True
+    consent = rt.automations.meta(aid)["consent_id"]
+    assert c.get(f"/v1/automations/{aid}").json()["access_ended"] is None
+
+    assert c.post(f"/v1/consent/{consent}/revoke").json()["status"] == "revoked"  # what Agents' End access sends
+    view = c.get(f"/v1/automations/{aid}").json()
+    assert view["on"] is False and rt.routines.is_on(aid) is False
+    assert view["access_ended"]["consent_id"] == consent and view["access_ended"]["at"]
+    again = c.post(f"/v1/automations/{aid}/switch", json={"on": True})
+    assert again.status_code == 409 and "ended this automation's access on Agents" in again.json()["error"]
+    assert c.post(f"/v1/automations/{aid}/run").status_code == 409
+    assert c.post(f"/v1/automations/{aid}/switch", json={"on": False}).status_code == 200  # off is always allowed
+    assert rt.routines.is_on(aid) is False
+
+
+def test_a_repair_or_a_delete_ending_the_old_grant_is_not_the_owner_ending_access(rt):
+    aid, _ = approved(rt)
+    c = api(rt)
+    broken = Script(rt, [], text="")
+    rt.routines.driver_factory = lambda: broken
+    for _ in range(3):
+        rt.automations.test_run(aid)
+        rt.routines.wait(aid, 10)
+    c.post(f"/v1/automations/{aid}/switch", json={"on": True})
+    propose(rt, proposal(rt, action="repair", repairs=aid, prompt=proposal(rt)["prompt"] + " Read two searches."))
+    [p] = rt.automations.status()["proposals"]
+    fixed = c.post(f"/v1/automations/proposals/{p['id']}/approve", json={}).json()
+    assert fixed["access_ended"] is None and fixed["on"] is True  # its old grant ended, its switch stays as it was
+    assert c.delete(f"/v1/automations/{aid}").json() == {"deleted": aid}

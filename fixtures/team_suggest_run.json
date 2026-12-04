@@ -1,5 +1,6 @@
 {
-  "description": "The team learning agent's tool calls for the sandbox's refund comparison (the owner's \"Handle a customer refund request\" from the recorded workflow run beside Nina Okafor's sample \"Handle a refund request\"), written by hand in the shape a run takes and replayed by POST /v1/demo/team/suggest through a scripted driver: the same tools, checks and receipts as a real run, and no model. The second suggestion misquotes Nina's step on purpose, so the demo shows memoryd dropping it. {workflow_id} and {item_id} are filled in when it is replayed. Invented sample data.",
+  "made": "by_hand",
+  "description": "A sample run of the team learning agent, written by hand (not recorded from a model): its tool calls for the sandbox's refund comparison (the owner's \"Handle a customer refund request\" from the recorded workflow run beside Nina Okafor's sample \"Handle a refund request\"), in the shape a run takes, replayed by POST /v1/demo/team/suggest through a scripted driver: the same tools, checks and receipts as a real run, and no model. The second suggestion misquotes Nina's step on purpose, so the demo shows memoryd dropping it. {workflow_id} and {item_id} are filled in when it is replayed. Invented sample data.",
   "calls": [
     {"tool": "get_workflow", "args": {"purpose": "team_learning", "workflow_id": "{workflow_id}"}},
     {"tool": "team_item", "args": {"item_id": "{item_id}"}},

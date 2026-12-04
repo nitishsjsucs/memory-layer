@@ -1,5 +1,6 @@
 {
- "description": "A skill-learner run on the sample week (fixtures/work_week.json), written by hand as the learner is meant to work: it reads the inventory and the week, follows one lead, and saves one skill whose quotes come from two different days. Replayed through the learner's own token, tools and checks (memoryd/skills/replay.py); no model. '@<day>T<hh:mm:ss>' is a local time on a day relative to today, as in the sample week. Everything is invented.",
+ "made": "by_hand",
+ "description": "A sample run of the skill learner on the sample week (fixtures/work_week.json), written by hand as the learner is meant to work (not recorded from a model): it reads the inventory and the week, follows one lead, and saves one skill whose quotes come from two different days. Replayed through the learner's own token, tools and checks (memoryd/skills/replay.py); no model. '@<day>T<hh:mm:ss>' is a local time on a day relative to today, as in the sample week. Everything is invented.",
  "calls": [
   {
    "tool": "skill_inventory",

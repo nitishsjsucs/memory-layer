@@ -1,7 +1,8 @@
 """A scripted skill-learner run: the same tool calls a model would make, issued through memoryd's tools with the run's
 own token, so the gate, the learner's grant, memoryd's checks and the receipts are exactly those of a real run.
 
-The sandbox's guided demo replays fixtures/skill_run/sample_week.json with it, and tests script runs with it. Times in a
+The sandbox's guided demo replays fixtures/skill_run/sample_week.json with it (a sample run written by hand, not
+recorded from a model: its `made` field says so), and tests script runs with it. Times in a
 script may be written `@<day>T<hh:mm:ss>`: a local time on a day relative to today (`@-4T15:13:00`), the way
 fixtures/work_week.json places its moments, so a script made on one day replays on any other.
 """

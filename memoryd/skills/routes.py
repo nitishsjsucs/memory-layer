@@ -5,7 +5,7 @@
   POST /v1/skills/{id}/install    into the folders GET /v1/workflows/skill-targets lists (the owner confirmed them)
   POST /v1/skills/{id}/dismiss    the draft goes, and its name is never saved again
   POST /v1/skills/learner         the learner's schedule (its switch, start and stop are the /v1/routines routes)
-  POST /v1/demo/skills/replay     sandbox only: the recorded learner run on the sample week, no model
+  POST /v1/demo/skills/replay     sandbox only: the sample learner run on the sample week (written by hand), no model
 """
 
 from __future__ import annotations
@@ -81,12 +81,13 @@ def register_skills(mcp, rt, console_token: str) -> None:
     if getattr(rt.settings, "demo", False):  # sandbox only: memoryd dev never uses the real data folder
         @route("/v1/demo/skills/replay", ["POST"])
         def demo_replay(request, body):
-            """The recorded learner run on the sample week, through the learner's own token, tools and checks."""
+            """The sample learner run on the sample week (written by hand), through the learner's own token, tools and
+            checks."""
             pace = body.get("pace", 0.35)
             if not isinstance(pace, (int, float)) or isinstance(pace, bool) or not 0 <= pace <= 5:
                 raise ValueError("pace must be a number of seconds from 0 to 5")
             holder = rt.routines.busy()
             if holder is not None:
                 raise ValueError(f"the {holder} routine is running; replay when it has finished")
-            skills.store.clear()  # the recording starts from no learned drafts
+            skills.store.clear()  # the sample run starts from no learned drafts
             return rt.routines.start(ROUTINE, "demo", driver=recorded(rt.gate, pace_s=float(pace)))

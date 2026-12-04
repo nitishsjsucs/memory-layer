@@ -1,5 +1,6 @@
 {
- "description": "The automation finder's run on the sample week (fixtures/work_week.json), written for the sandbox so the guided demo needs no model. `{workflow}` is the reviewed refund workflow's id.",
+ "made": "by_hand",
+ "description": "A sample run of the automation finder on the sample week (fixtures/work_week.json), written by hand for the sandbox (not recorded from a model) so the guided demo needs no model. `{workflow}` is the reviewed refund workflow's id.",
  "calls": [
   {
    "tool": "automation_workspace",

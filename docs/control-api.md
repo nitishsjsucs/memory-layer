@@ -82,7 +82,7 @@ A timed pause restarts recording when it runs out. memoryd checks every 5 second
 restarts the recording it stopped itself. Audio devices can take a couple of seconds to come back.
 
 `POST /v1/forget` body `{"last_minutes": 60}` or `{"from": "…Z", "to": "…Z"}` →
-`{"from", "to", "index": {"moments": 12, "by_source": {…}, "scrubbed": true}, "capture": {"frames_deleted": 40, …} | null, "capture_error": null | "…", "receipt_id": 31}`.
+`{"from", "to", "index": {"moments": 12, "by_source": {…}, "scrubbed": true}, "capture": {"frames_deleted": 40, …} | null, "capture_error": null | "…", "receipt_id": 31, "owner_words": […]}`.
 - It permanently deletes the range from memory.sqlite (moments, chunks, vectors) and from the capture service.
 - The deleted text is gone from the files too (zeroed pages, full-text terms removed, write-ahead log truncated).
   `scrubbed: false` means a reader held the write-ahead log for 10 s; memoryd truncates it on its next ingest pass.
@@ -102,6 +102,15 @@ restarts the recording it stopped itself. Audio devices can take a couple of sec
     routine's whole log, not only runs inside the forgotten range: a label or a note does not say which moments it came
     from.
   - Every running routine is stopped first (a running agent update can be resumed).
+- Text the owner typed is never changed: their edits to a workflow (fields, steps, details), its notes and answers
+  (applied assistant proposals land there), the review note, their variables, the profile, star notes and an edited
+  automation prompt. `owner_words` lists the places where that text, in the current record or a saved version, still
+  holds a detail (an identifier, as Forget's prose check finds them) that only the forgotten moments held, so the owner
+  can remove it by hand: `[{"where": "workflow" | "profile" | "star" | "automation", "id": "wf-…" | null, "title": "…" | null,
+  "field": "trigger" | "stages[1].description" | "stages[1].procedure[0]" | "userCorrection" | "reviewNote" |
+  "variables[0].description" | "about" | "note" | "prompt" | …, "current": true, "versions": [3], "details": ["ORD-20911"]}]`
+  (`current`: the live text holds it; `versions`: revisions of saved versions that do; `details`: at most 5, as the
+  owner wrote them). Always present, empty when nothing matches. It is in this answer only: never on the receipt.
 
 `GET /v1/forget/preview?from=…Z&to=…Z` (or `?last_minutes=60`) → what that Forget would remove, without removing
 anything or writing a receipt:
@@ -524,15 +533,19 @@ the `{name}` references and never copy a value.
 - `GET /v1/workflows/agents`: `{"settings": {"enabled", "model", "schedule_hours"}, "models", "running", "run": {"state":
   "queued|processing|complete|incomplete|failed", "current": {"task", "label"}, "activity": [{"at", "task", "label",
   "status"}], "runs": [{"task", "status", "calls"}], "changes", "error", "error_code", "driver", "model"}, "cycle",
-  "ready", "drafts": [{"id", "status", "assignee", "title", "history", "rejections", "workflowId"}]}`. Activity labels
-  never contain memory content.
+  "ready", "drafts": [{"id", "status", "assignee", "title", "history", "rejections", "workflowId"}], "sample": {"made",
+  "model"} | null}`. Activity labels never contain memory content. `sample` (sandbox only, else null) says how the run
+  the sandbox replays was made, read from its fixture's `made` field: `{"made": "recorded" | "by_hand", "model": "opus" |
+  null}`. The console calls a replay "recorded" only when its fixture says `made: "recorded"`, and "sample run"
+  otherwise; the same `sample` (or `samples`) field is on the Skills, Automations and Team reads below.
 - `POST /v1/workflows/agents/run`, `/stop`, `/settings` `{"enabled"?, "model"?: sonnet|opus|haiku, "schedule_hours"?}`.
   Turning updates off stops a running cycle and revokes the four agents' tokens. `run` while another routine holds
   the model slot is a 400 naming it (see [Routines](#routines-memory-layers-own-agents)).
 - The four agents are routines of the group `workflows`: `enabled`, `model` and `schedule_hours` are that group's
   switch, model and schedule (`every <n>h`), stored once in `routines/settings.json`; `run` is the group's last cycle,
   kept in the routines' log (`routines/runs.json`, which replaced `workflows/last-run.json`).
-- Sandbox only: `POST /v1/demo/workflows/replay` `{"pace"}` replays the recorded run; `POST /v1/demo/workflows/record`
+- Sandbox only: `POST /v1/demo/workflows/replay` `{"pace"}` replays the recorded run (a real run of the agents, recorded
+  from Claude Opus: `fixtures/workflow_run/sample_week.json`, `made: "recorded"`); `POST /v1/demo/workflows/record`
   `{"model"}` runs the real agents from an empty catalog and records it (`memoryd workflows record`).
 
 Each agent is its own client (`workflow_discover`, `workflow_deepen`, `workflow_review`, `workflow_maintain`) with a
@@ -881,7 +894,8 @@ and the tools themselves refuse anyone else (`not_the_skill_learner`).
  "installed": [{"name", "source": "learned" | "workflow", "skillId" | "workflowId",
                 "locations": [{"root", "path", "state": "matches" | "differs" | "missing" | "draft_deleted", "installedAt"}]}],
  "dismissed": [{"name", "at"}], "targets": ["…/.claude/skills", …],
- "learner": <the routine's entry as in GET /v1/routines, plus "available" and "client_id">,
+ "learner": <the routine's entry as in GET /v1/routines, plus "available", "client_id" and, in the sandbox, "sample":
+             {"made": "by_hand" | "recorded", "model"} (null elsewhere)>,
  "removals": [{"at", "reason": "forget" | "excluded" | "expired", "count"}]}
 ```
 
@@ -899,9 +913,9 @@ Quotes are rendered from memory as it is now (`detail`, `window`); a moment memo
   (`dismissed`) from then on. Installed copies are left alone.
 - `POST /v1/skills/learner` `{"schedule": "every 6h" | "daily" | "manual" | …}` → the learner's view. The switch, start
   and stop are the routine routes (`/v1/routines/skill-learner/switch|start|stop`).
-- `POST /v1/demo/skills/replay` `{"pace"?: 0–5 s}` (sandbox only) → the routine's view. Replays the recorded learner run
-  on the sample week (`fixtures/skill_run/sample_week.json`) through the routine with the learner's own token, tools and
-  checks; no model runs. It clears learned drafts first. 400 while another routine holds the slot.
+- `POST /v1/demo/skills/replay` `{"pace"?: 0–5 s}` (sandbox only) → the routine's view. Replays the sample learner run
+  on the sample week (`fixtures/skill_run/sample_week.json`, written by hand, not recorded from a model: `made:
+  "by_hand"`) through the routine with the learner's own token, tools and checks; no model runs. It clears learned drafts first. 400 while another routine holds the slot.
 
 ### Forget, exclusions and retention
 
@@ -964,30 +978,40 @@ a new one; its schedule and switch stay.
 **An automation** (`GET /v1/automations/{id}` adds `prompt`, `file`, `results` newest first, `runs`):
 `{"id", "client_id", "name", "loaded", "refused", "created_at", "approved_at", "repaired_at", "workflow_id", "workflow",
 "steps", "title", "does", "result", "benefit", "success_test", "coverage", "owner_keeps", "confidence",
-"suggested_schedule", "tools", "owner_fields", "evidence", "cost_total": {"usd", "runs"}, "text_removed", "on",
-"schedule", "model", "next_due", "state": "running|idle", "last_run", "health": "new|ok|failing|empty", "access":
-{"consent_id", "status", "purpose", "scope"}, "last_result", "results_count", "receipts": {"agent": <client id, the
-Receipts filter>}, "can_do"}`. A result: `{"run_id", "trigger", "state", "started_at", "finished_at", "text", "empty",
+"suggested_schedule", "tools", "owner_fields", "evidence", "cost_total": {"usd", "runs"}, "text_removed",
+"access_ended": {"at", "consent_id"} | null, "on", "schedule", "model", "next_due", "state": "running|idle", "last_run",
+"health": "new|ok|failing|empty", "access": {"consent_id", "status", "purpose", "scope"}, "last_result",
+"results_count", "receipts": {"agent": <client id, the Receipts filter>}, "can_do"}`. A result: `{"run_id", "trigger", "state", "started_at", "finished_at", "text", "empty",
 "cost", "receipts": [seq…], "denied", "moments_read", "text_removed"}`; the last 20 are kept, with the moments the run
 was released and the windows its summaries covered.
 
 `POST /v1/automations/{id}/edit` `{"prompt"?, "tools"? (narrowing only), "schedule"?, "model"?}` → the full view. An
 owner-edited prompt is the owner's words and is never scrubbed. `POST /v1/automations/{id}/switch` `{"on"}` → the view.
-`POST /v1/automations/{id}/run` → the view (a test run now, through the board's one slot). `DELETE /v1/automations/{id}`
+`POST /v1/automations/{id}/run` → the view (a test run now, through the board's one slot).
+- **Ending its access.** When the owner ends an automation's grant (Agents > End access: `POST /v1/consent/{id}/revoke`),
+  memoryd switches the automation off and records `access_ended: {"at", "consent_id"}` on it, because every read it
+  tried would be refused. Switching it on and a test run then answer 409 with the reason (switching it off is always
+  allowed). An ended grant is not given back: the owner deletes it, and the finder can propose it again. A repair the
+  owner approves records a new grant and clears `access_ended`; a repair or a delete ending the old grant itself does
+  not count as the owner ending access.
+
+`DELETE /v1/automations/{id}`
 → `{"deleted"}`: stops it, removes its folder, results, runs, switch and client, revokes its grant, and leaves one
 owner receipt (`delete_automation`). Receipts it left stay, as every receipt does.
 
 - **Events.** `routine` events: `{routine: "automate", state: proposed|dismissed}`, `{routine: <id>, state:
-  approved|edited|deleted}`, and the board's own run and switch events.
+  approved|edited|deleted|access_ended}`, and the board's own run and switch events.
 - **Forget, exclusions, retention.** The automations store is registered after the index. A result is deleted when a
   moment its run was released, or a window one of its summaries covered, is forgotten, excluded or expired. Proposals,
   automations and kept results lose every identifier memory held when they were written and no longer holds; an
   automation whose text changed is switched off until the owner reads it.
 
-Sandbox only (`memoryd dev`): `POST /v1/demo/automations/propose` `{"pace"?}` replays the recorded finder run on the
+Sandbox only (`memoryd dev`): `POST /v1/demo/automations/propose` `{"pace"?}` replays the sample finder run on the
 sample week (the refund workflow must be reviewed): same tool, same checks, a real proposal.
-`POST /v1/demo/automations/{id}/run` `{"pace"?}` replays the recorded test run through that automation's own token and
-tools. Recordings: `fixtures/automate/`.
+`POST /v1/demo/automations/{id}/run` `{"pace"?}` replays the sample test run through that automation's own token and
+tools. Both runs were written by hand, not recorded from a model (`fixtures/automate/`, `made: "by_hand"`). In the
+sandbox `GET /v1/automations` adds `"samples": {"finder": {"made", "model"}, "test": {"made", "model"}}` (null
+elsewhere), read from those fixtures.
 
 ## The owner's assistant
 
@@ -1095,7 +1119,8 @@ Reads never change anything: no route shares, pins, withdraws, scans or writes a
  "shared_before": false,
  "notice": "Withdrawing an item makes every Memory Layer delete its copy. It cannot erase a copy a teammate made …",
  "last_scan": <the last scan report, below> | null,
- "suggest": {"routine": "team-learn", "model": "haiku", "running": false, "busy": null | "<what holds the model slot>"}}
+ "suggest": {"routine": "team-learn", "model": "haiku", "running": false, "busy": null | "<what holds the model slot>",
+             "sample": {"made": "by_hand", "model": null} | null}}
 ```
 
 - `fingerprint` is the member id in eight groups of four: read it to a teammate in person or on a call before they pin you.
@@ -1217,7 +1242,8 @@ started, and only for the pair the owner chose.
 model slot, naming it; `400` unless the workflow is yours and reviewed and the item is a teammate's workflow.
 
 `GET /v1/team/suggestions?workflow=&item=` →
-`{"suggestions": [<suggestion>], "run": <run> | null, "running": false, "model": "haiku", "routine": "team-learn"}`:
+`{"suggestions": [<suggestion>], "run": <run> | null, "running": false, "model": "haiku", "routine": "team-learn",
+"sample": {"made", "model"} | null}` (`sample`: sandbox only, how the replayable suggestion run was made):
 
 ```json
 {"id", "workflow_id", "item_id", "author_name", "item_title", "item_version",
@@ -1229,7 +1255,7 @@ model slot, naming it; `400` unless the workflow is yours and reviewed and the i
 
 A run is `{"workflow_id", "item_id", "started_at", "state": "running" | "finished" | "failed" | "timed_out" |
 "stopped" | "starting", "finished_at", "error", "accepted": 3, "dropped": [{"their_step", "reason"}], "driver",
-"model"}`. `dropped` says in plain words why memoryd refused a suggestion (never the suggestion's text).
+"model", "made": "by_hand" | "recorded" | null}` (`made`: for a replayed run, from its fixture). `dropped` says in plain words why memoryd refused a suggestion (never the suggestion's text).
 
 `POST /v1/team/suggestions/{id}/adopt` → `{"suggestion", "note", "workflow_id"}`. A suggestion changes nothing by
 itself: Adopt appends `Adopted from <author>'s "<title>": <what>` to your notes on that workflow through the catalog's
@@ -1248,8 +1274,8 @@ the run itself signals `routine` events (`routine: "team-learn"`).
 the owner (Jordan Avery) joined, everyone pinned, and their items published and scanned: Nina's version of the refund
 job (with timing), her saved-reply skill, and Tomas's version of the release job. A restart keeps all of it.
 
-`POST /v1/demo/team/suggest` `{"workflow_id"?, "item_id"?}` → as `POST /v1/team/suggest`, replaying the recorded
-suggestion run (`fixtures/team_suggest_run.json`) through a scripted driver: the same tools, checks and receipts, no
+`POST /v1/demo/team/suggest` `{"workflow_id"?, "item_id"?}` → as `POST /v1/team/suggest`, replaying the sample
+suggestion run (`fixtures/team_suggest_run.json`, written by hand, not recorded from a model) through a scripted driver: the same tools, checks and receipts, no
 model. It defaults to your refund workflow and Nina's refund item. `POST /v1/demo/team/publish` → a teammate publishes
 the next sample item (`{"member", "item_id", "title"}`; `400` when all are published). `POST /v1/demo/team/withdraw`
 `{"item_id"?}` → a teammate withdraws one of their items (the newest by default). Press Scan to see either.
