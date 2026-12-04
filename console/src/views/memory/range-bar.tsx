@@ -55,7 +55,8 @@ export function RangeBar({
         Drag across the timeline to mark a stretch of time, or type exact times. Nothing is deleted until you confirm in the
         next step, which first shows what the time holds.
       </p>
-      <div className="grid gap-1">
+      {/* 16rem: a 12-hour locale's date, time to the second and AM/PM, plus the picker icon, without clipping */}
+      <div className="grid min-w-0 gap-1">
         <Label htmlFor={`${id}-from`} className="text-xs">
           From
         </Label>
@@ -63,12 +64,12 @@ export function RangeBar({
           id={`${id}-from`}
           type="datetime-local"
           step={1}
-          className="h-8 w-[210px] text-[13px]"
+          className="h-8 w-64 max-w-full text-[13px] tabular"
           value={a !== null ? toInput(a) : ""}
           onChange={(e) => set(0, e.target.value)}
         />
       </div>
-      <div className="grid gap-1">
+      <div className="grid min-w-0 gap-1">
         <Label htmlFor={`${id}-to`} className="text-xs">
           To
         </Label>
@@ -76,7 +77,7 @@ export function RangeBar({
           id={`${id}-to`}
           type="datetime-local"
           step={1}
-          className="h-8 w-[210px] text-[13px]"
+          className="h-8 w-64 max-w-full text-[13px] tabular"
           value={b !== null ? toInput(b) : ""}
           onChange={(e) => set(1, e.target.value)}
         />

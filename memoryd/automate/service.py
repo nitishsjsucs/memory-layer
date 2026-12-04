@@ -105,12 +105,23 @@ def _texts(rec: dict, fields) -> list[str]:
     return out
 
 
+class AccessEnded(ValueError):
+    """The owner ended this automation's access on Agents: it stays off (a repair the owner approves gives it a new grant)."""
+
+    status = 409
+
+
+ACCESS_ENDED = ("You ended this automation's access on Agents, so every read it tried would be refused. An ended grant "
+                "is not given back: delete it, and let the automation finder propose it again if you want it back.")
+
+
 class AutomationService:
     def __init__(self, rt, notify: Callable[[str], None] | None = None):
         self.rt, self.notify = rt, notify
         self.dir = secure_dir(Path(rt.settings.home) / "routines")
         self.proposals_path = self.dir / PROPOSALS
         self.lock = threading.RLock()
+        self._ending: set[str] = set()  # grants this service ends itself (a repair, a delete): not the owner ending access
         self._submitted: dict[str, str] = {}  # sha of a finder run's token -> the proposal it submitted (one per run)
         self._finder_run: str | None = None
         rt.routines.hooks.append(self._hook)
@@ -425,17 +436,21 @@ class AutomationService:
     def switch(self, aid: str, on: bool) -> dict:
         if not isinstance(on, bool):
             raise ValueError("on must be true or false")
-        self.meta(aid)
+        m = self.meta(aid)
         if self._routine(aid) is None:
             raise ValueError("This automation is not loaded; it cannot be switched on.")
+        if on and m.get("access_ended"):
+            raise AccessEnded(ACCESS_ENDED)
         self.board.configure(aid, on=on)
         return self.view(aid)
 
     def test_run(self, aid: str, driver=None) -> dict:
         """Run it once now (the board's one slot; refused while something else holds it)."""
-        self.meta(aid)
+        m = self.meta(aid)
         if self._routine(aid) is None:
             raise ValueError("This automation is not loaded; it cannot run.")
+        if m.get("access_ended"):
+            raise AccessEnded(ACCESS_ENDED)
         self.board.start(aid, "test", driver=driver)
         return self.view(aid)
 
@@ -462,10 +477,33 @@ class AutomationService:
     def _end_grant(self, consent_id: str) -> None:
         from ..consent import ConsentError
 
+        self._ending.add(consent_id)
         try:
             self.rt.ledger.consent.revoke(consent_id, self.rt.clock())
         except (KeyError, ConsentError):  # already revoked by the owner, or gone with a sandbox reset
             pass
+        finally:
+            self._ending.discard(consent_id)
+
+    def access_ended(self, c: dict) -> None:
+        """A consent changed (the ledger's listener). When it is an automation's grant and the owner revoked it (Agents >
+        End access), switch the automation off and record why on it: without its grant every read it tries is refused,
+        so leaving it on would only run it to fail. A repair the owner approves gives it a new grant and clears this."""
+        if c.get("status") != "revoked" or c.get("id") in self._ending or not str(c.get("client_id") or "").startswith(CLIENT_PREFIX):
+            return
+        with self.lock:
+            for aid in self.ids():
+                try:
+                    m = self.meta(aid)
+                except KeyError:
+                    continue
+                if m.get("consent_id") != c["id"] or m.get("access_ended"):
+                    continue
+                m["access_ended"] = {"at": self.now(), "consent_id": c["id"]}
+                self._save_meta(m)
+                if self._on(aid):
+                    self.board.configure(aid, on=False)
+                self.publish(aid, "access_ended")
 
     # ---------------------------------------------------------------- results (a board hook)
     def _last_seq(self) -> int:
@@ -531,6 +569,19 @@ class AutomationService:
                 pass
 
     # ---------------------------------------------------------------- Forget, exclusions, retention (a registered store)
+    def owner_texts(self) -> list[dict]:
+        """Prompts the owner edited: their words, which Forget leaves alone and only points out (catalog.owner_words).
+        Read without this store's lock: the catalog asks while holding its own, and some of ours wait on the catalog."""
+        out = []
+        for aid in self.ids():
+            try:
+                m = self.meta(aid)
+            except (KeyError, OSError, ValueError):
+                continue
+            if "prompt" in (m.get("owner_fields") or []) and isinstance(m.get("prompt"), str):
+                out.append({"where": "automation", "id": aid, "title": m.get("title"), "field": "prompt", "text": m["prompt"]})
+        return out
+
     def store_paths(self) -> list[Path]:
         out = [self.proposals_path] if self.proposals_path.exists() else []
         for aid in self.ids():
@@ -672,7 +723,8 @@ class AutomationService:
         last = res[-1] if res else None
         out = {k: m.get(k) for k in ("id", "client_id", "created_at", "approved_at", "repaired_at", "workflow_id", "steps", "title",
                                      "does", "result", "benefit", "success_test", "coverage", "owner_keeps", "schedule_reason",
-                                     "confidence", "suggested_schedule", "tools", "owner_fields", "evidence", "cost_total", "text_removed")}
+                                     "confidence", "suggested_schedule", "tools", "owner_fields", "evidence", "cost_total", "text_removed",
+                                     "access_ended")}
         out.update({"name": r.name if r else None, "loaded": r is not None,
                     "refused": next((x["reason"] for x in self.board.refused if x.get("id") == aid), None),
                     "workflow": self._workflow_brief(self.rt.catalog.get(m.get("workflow_id")), m.get("steps") or []),

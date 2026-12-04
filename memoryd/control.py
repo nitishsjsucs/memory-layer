@@ -334,7 +334,10 @@ def register_control(mcp, rt, console_token: str) -> None:
 
     @route("/v1/workflows/agents", ["GET"])
     def workflow_agents(request, body):
-        return rt.agents.status()
+        """The workflow agents' status; in the sandbox, `sample` says how the run Replay plays was made (samples.py)."""
+        from .samples import for_settings
+
+        return {**rt.agents.status(), "sample": for_settings(s, rt.WORKFLOW_RECORDING)}
 
     @route("/v1/workflows/agents/run", ["POST"])
     def workflow_agents_run(request, body):

@@ -261,7 +261,7 @@ export function MemoryView() {
           <StaleNote state={dayData} />
           <div className="ml-auto flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
             {(["screen", "audio", "input"] as Source[]).map((s) => (
-              <span key={s} className="hidden items-center gap-1 sm:inline-flex">
+              <span key={s} className="hidden items-center gap-1 @xl/main:inline-flex">
                 <span className="h-2.5 w-0.5 rounded-[1px]" style={{ background: `var(--src-${s})` }} aria-hidden />
                 {SOURCE_LABEL[s]}
               </span>
@@ -401,7 +401,7 @@ export function MemoryView() {
         <aside
           data-tour="side-panel"
           aria-label={lensChoice ? "What the agent would see" : "Moment"}
-          className="hidden w-[340px] shrink-0 flex-col overflow-hidden rounded-xl border bg-card shadow-xs lg:flex"
+          className="hidden w-[280px] shrink-0 flex-col overflow-hidden rounded-xl border bg-card shadow-xs @xl/main:flex @4xl/main:w-[340px]"
         >
           {lensChoice ? (
             <>

@@ -7,6 +7,7 @@ import { errorText, useConnection } from "@/lib/app-data"
 import { fmtNumber } from "@/lib/format"
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { PathText } from "@/components/path"
 
 export function Disclosure({
   status,
@@ -80,7 +81,7 @@ export function Disclosure({
           the workflow's words. The workflow changes only if you press Apply.
         </Item>
         <Item term="What is kept">
-          Conversations stay on this Mac, in <span className="font-mono text-xs break-all">{d.store}</span>. Forget, a new
+          Conversations stay on this Mac, in <PathText path={d.store} />. Forget, a new
           exclusion and your retention setting remove every answer that used memory that is gone. Screenshots are never
           sent or kept.
         </Item>

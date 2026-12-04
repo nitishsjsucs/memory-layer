@@ -9,8 +9,9 @@
   Memory Layer verifies and opens them exactly as it would a real teammate's.
 A restart finds the marker and changes nothing.
 
-The demo triggers (`/v1/demo/team/…`) act as a teammate (`publish_next`, `withdraw_one`) or replay the recorded
-suggestion run (`run_recorded`, `fixtures/team_suggest_run.json`) through a scripted driver that calls the same tools,
+The demo triggers (`/v1/demo/team/…`) act as a teammate (`publish_next`, `withdraw_one`) or replay the sample
+suggestion run (`run_recorded`, `fixtures/team_suggest_run.json`, written by hand, not recorded from a model: its `made`
+field says so) through a scripted driver that calls the same tools,
 with the same checks and receipts, as a real run. Everything here is invented sample data.
 """
 
@@ -144,9 +145,9 @@ def withdraw_one(rt, item_id: str | None = None) -> dict:
     return {"member": m["name"], "item_id": item["item_id"], "title": item.get("title")}
 
 
-# ---------------------------------------------------------------------------------------------- the recorded suggestion run
+# ---------------------------------------------------------------------------------------------- the sample suggestion run
 class ScriptedDriver:
-    """Replays a recorded run's tool calls in-process with the run's own token: the same tools, checks and receipts as a
+    """Replays a sample run's tool calls in-process with the run's own token: the same tools, checks and receipts as a
     real run, and no model. `{workflow_id}` and `{item_id}` in the arguments are the pair the owner chose."""
 
     name = "replay"
@@ -202,7 +203,7 @@ def _default_pair(rt) -> tuple[str, str]:
 
 
 def run_recorded(rt, workflow_id: str | None = None, item_id: str | None = None) -> dict:
-    """Start the team learning agent on a pair (your refund workflow and Nina's by default) with the recorded calls."""
+    """Start the team learning agent on a pair (your refund workflow and Nina's by default) with the sample run's calls."""
     from .api import start_suggestions
 
     if not workflow_id or not item_id:

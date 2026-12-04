@@ -1,4 +1,4 @@
-"""The sandbox's side of voice answers (memoryd/voice.py): the sample transcript and recorded fill, and the sample capture
+"""The sandbox's side of voice answers (memoryd/voice.py): the sample transcript and sample fill (written by hand), and the sample capture
 service's transcription route.
 
 Kept apart from voice.py so the sample capture service (fixture_capture.py) needs nothing of the Control API.

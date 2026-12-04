@@ -35,8 +35,8 @@ function closeAndRefocus() {
   if (inside) document.getElementById(TOGGLE_ID)?.focus()
 }
 
-/** In the top bar. */
-export function AssistantButton() {
+/** In the top bar. `labelClassName` hides the word in a narrow bar (it stays the button's name). */
+export function AssistantButton({ labelClassName }: { labelClassName?: string }) {
   const { open } = usePanel()
   return (
     <Button
@@ -50,7 +50,7 @@ export function AssistantButton() {
       title="Assistant (⌘J)"
       onClick={() => (open ? closeAndRefocus() : panel.open())}
     >
-      <Sparkles className="size-3.5" aria-hidden /> Assistant
+      <Sparkles className="size-3.5" aria-hidden /> <span className={labelClassName}>Assistant</span>
     </Button>
   )
 }

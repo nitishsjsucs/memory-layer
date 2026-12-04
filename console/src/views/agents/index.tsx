@@ -79,7 +79,17 @@ export function AgentsView() {
             <div className="rounded-xl border border-dashed bg-card">
               <EmptyState icon={Bot} title="No outside agent has this id" action={<Button size="sm" variant="outline" onClick={() => navigate("/agents")}>All agents</Button>}>
                 <span className="font-mono">{agentId}</span> is not connected
-                {agents.some((a) => a.id === agentId) ? ": it is one of Memory Layer's own agents, managed on Workflows." : "."}
+                {agents.some((a) => a.id === agentId) ? (
+                  <>
+                    : it is one of Memory Layer's own agents, managed on{" "}
+                    <a href={href("/workflows", { tab: "agents" })} className="item-link underline">
+                      Workflows
+                    </a>
+                    .
+                  </>
+                ) : (
+                  "."
+                )}
               </EmptyState>
             </div>
           )
@@ -139,7 +149,7 @@ function AgentList({ agents }: { agents: Agent[] }) {
           </EmptyState>
         </div>
       ) : (
-        <div data-tour="agent-cards" className="grid gap-3 lg:grid-cols-2">
+        <div data-tour="agent-cards" className="grid gap-3 @3xl/main:grid-cols-2">
           {outside.map((a) => (
             <AgentCard key={a.id} agent={a} waiting={pending.filter((c) => c.client_id === a.id).length} />
           ))}

@@ -2,12 +2,13 @@
 // The top bar's quick choices and a range chosen on the Memory timeline both end here.
 import { useState } from "react"
 import { CircleAlert, Loader2 } from "lucide-react"
-import { api, toApiError, type ForgetPreview, type ForgetResult } from "@/lib/api"
+import { api, toApiError, type ForgetPreview, type ForgetResult, type OwnerWords } from "@/lib/api"
 import { errorText, refreshAppData } from "@/lib/app-data"
-import { fmtNumber, fmtWhenDay, SOURCE_LABEL } from "@/lib/format"
+import { dayKey, fmtNumber, fmtWhenDay, SOURCE_LABEL } from "@/lib/format"
 import { href, useAsync } from "@/lib/hooks"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { fieldLabel, listText } from "@/views/workflows/markers"
 import { ErrorBlock, LoadingRows } from "./states"
 
 /** What to forget: an exact range, or "the last N minutes" counted back from when the owner presses Forget. */
@@ -132,6 +133,11 @@ function ForgetBody({ target, onClose }: { target: ForgetTarget; onClose: () => 
           <li>the workflow agents' drafts that cite it, and their notes that could cover it</li>
           <li>skill drafts and guides built from the workflows it changes, and the content of the agents' last-run log</li>
         </ul>
+        <p className="text-foreground">
+          Forget leaves the words you typed yourself as they are: your edits to a workflow, its notes and your answers, your
+          profile, an automation prompt you edited, and assistant proposals you applied. If any of them mentions a detail from
+          this time, the next step shows where, so you can remove it by hand.
+        </p>
         <p>
           Workflows that cited this time stop being shared with your agents until you review them again. Skills you already
           installed into an agent's folder are your files and are not touched. Memory Layer never re-imports this time, and a
@@ -199,7 +205,11 @@ function PreviewList({ p }: { p: ForgetPreview }) {
       ) : (
         <p>No workflow cites this time.</p>
       )}
-      {p.agent_drafts > 0 && <p>{plural(p.agent_drafts, "workflow agent draft")} that cite this time are emptied.</p>}
+      {p.agent_drafts > 0 && (
+        <p>
+          {plural(p.agent_drafts, "workflow agent draft")} that {p.agent_drafts === 1 ? "cites this time is" : "cite this time are"} emptied.
+        </p>
+      )}
       {p.stars > 0 && <p>{plural(p.stars, "starred session")} in this time {p.stars === 1 ? "is" : "are"} removed.</p>}
       {/* skill learning: drafts that quote this time are deleted (installed copies are the owner's files) */}
       {p.skills && p.skills.length > 0 && (
@@ -244,11 +254,77 @@ function ForgetDone({ r, onClose }: { r: ForgetResult; onClose: () => void }) {
           records the range and these counts.
         </p>
       </div>
+      {r.owner_words && r.owner_words.length > 0 && <OwnerWordsList items={r.owner_words} onClose={onClose} />}
       <DialogFooter>
         <Button size="sm" onClick={onClose}>
           Done
         </Button>
       </DialogFooter>
     </>
+  )
+}
+
+/** Where an owner-words place is, as a link and a few words. */
+function ownerPlace(o: OwnerWords): { href: string; label: string; what: string } {
+  if (o.where === "profile") return { href: href("/workflows", { tab: "agents" }), label: "About your work", what: "your description of your work" }
+  if (o.where === "star")
+    return {
+      href: href("/workflows", { tab: "day", day: o.at ? dayKey(new Date(o.at)) : null }),
+      label: o.at ? `Starred session, ${fmtWhenDay(o.at)}` : "A starred session",
+      what: "your note on it",
+    }
+  if (o.where === "automation") return { href: href("/automations"), label: o.title || "An automation", what: "the prompt you edited" }
+  const own = o.field === "userCorrection" || o.field === "reviewNote" || o.field.startsWith("variables[")
+  return { href: href("/workflows", { wf: o.id }), label: o.title || "Untitled workflow", what: own ? fieldLabel(o.field) : `your edit of ${fieldLabel(o.field)}` }
+}
+
+/** "now", "in saved version 3", "now and in saved versions 3 and 4". */
+function whereText(o: OwnerWords): string {
+  const v = o.versions.length ? `in saved ${o.versions.length === 1 ? "version" : "versions"} ${listText(o.versions.map(String))}` : ""
+  return [o.current && o.where === "workflow" && v ? "now" : "", v].filter(Boolean).join(" and ")
+}
+
+/** After a Forget: the owner's own text that still mentions a detail only the forgotten time held. Shown, never changed. */
+function OwnerWordsList({ items, onClose }: { items: OwnerWords[]; onClose: () => void }) {
+  return (
+    <section aria-labelledby="owner-words-title" className="space-y-1.5 rounded-lg border border-warn-bd bg-warn-bg/60 px-3.5 py-3 text-[13px]">
+      <h3 id="owner-words-title" className="flex items-center gap-1.5 font-medium text-warn-fg">
+        <CircleAlert className="size-3.5 shrink-0" aria-hidden />
+        Your own words still mention this time
+      </h3>
+      <p className="text-muted-foreground">
+        Forget left text you typed as it is. {items.length === 1 ? "This place still holds" : "These places still hold"} a detail
+        found only in the time you forgot; open {items.length === 1 ? "it" : "each"} and remove the detail if you want it gone.
+      </p>
+      <ul className="space-y-1">
+        {items.map((o) => {
+          const p = ownerPlace(o)
+          const where = whereText(o)
+          return (
+            <li key={`${o.where}:${o.id}:${o.field}`} className="rounded-md border bg-card px-2.5 py-1.5">
+              <a href={p.href} className="item-link font-medium underline" onClick={onClose}>
+                {p.label}
+              </a>
+              <span className="text-muted-foreground">
+                {" "}
+                · {p.what}
+                {where ? ` ${where}` : ""} mentions{" "}
+              </span>
+              {o.details.map((d, i) => (
+                <span key={d}>
+                  {i > 0 && ", "}
+                  <code className="rounded bg-muted px-1 font-mono text-xs">{d}</code>
+                </span>
+              ))}
+            </li>
+          )
+        })}
+      </ul>
+      {items.some((o) => o.versions.length > 0) && (
+        <p className="text-xs text-muted-foreground">
+          Saved versions keep a workflow as it was. A workflow keeps its last 10; older ones are dropped as new ones are saved.
+        </p>
+      )}
+    </section>
   )
 }

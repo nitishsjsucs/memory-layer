@@ -1,5 +1,6 @@
 {
- "description": "The test run of the sample automation (the finder run's proposal) on the sample week, written for the sandbox so the guided demo needs no model.",
+ "made": "by_hand",
+ "description": "A sample test run of the sample automation (the finder run's proposal) on the sample week, written by hand for the sandbox (not recorded from a model) so the guided demo needs no model.",
  "calls": [
   {
    "tool": "search_memory",

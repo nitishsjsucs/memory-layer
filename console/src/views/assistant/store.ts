@@ -1,10 +1,12 @@
 // The assistant panel's own state: open or closed, its width (remembered on this Mac), and which conversation it shows.
 // Kept outside React so the header button, the keyboard shortcut and the panel share it.
+// Open or closed is remembered for this window session only (sessionStorage): a reload keeps the panel as the owner
+// left it, but a new window starts with it closed, so it never covers a screen the owner opened on its own.
 import { useSyncExternalStore } from "react"
 
 export const MIN_WIDTH = 340
 export const MAX_WIDTH = 560
-const DEFAULT_WIDTH = 400
+const DEFAULT_WIDTH = MIN_WIDTH // opens narrow, so the screen beside it keeps its room
 const KEY = "memorylayer.assistant."
 
 export interface PanelState {
@@ -18,9 +20,14 @@ export interface PanelState {
   focus: number
 }
 
+/** Where each key is kept: the open state for this window session only, the rest on this Mac. */
+function storage(k: string): Storage {
+  return k === "open" ? window.sessionStorage : window.localStorage
+}
+
 function read(k: string): string | null {
   try {
-    return window.localStorage.getItem(KEY + k)
+    return storage(k).getItem(KEY + k)
   } catch {
     return null
   }
@@ -28,7 +35,7 @@ function read(k: string): string | null {
 
 function write(k: string, v: string): void {
   try {
-    window.localStorage.setItem(KEY + k, v)
+    storage(k).setItem(KEY + k, v)
   } catch {
     /* private mode: the panel still works, it just forgets */
   }

@@ -1,6 +1,7 @@
 // Memory Layer's own workflow agents (discover, deepen, review, maintain): their state, runs and settings.
 // Not to be confused with outside agents (./agents.ts), which only read through their grants.
 import { request } from "./transport"
+import type { Sample } from "./demo"
 
 export type WorkflowAgentTask = "discover" | "deepen" | "review" | "maintain"
 
@@ -55,6 +56,8 @@ export interface WorkflowAgentSettings {
 }
 
 export interface WorkflowAgentsStatus {
+  /** Sandbox only: how the replayable agent run was made (the workflow agents' week is a real recording). */
+  sample?: Sample | null
   settings: WorkflowAgentSettings
   models: Record<string, string>
   running: boolean

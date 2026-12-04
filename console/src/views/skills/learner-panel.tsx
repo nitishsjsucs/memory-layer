@@ -1,7 +1,7 @@
 // The skill learner's card on the Skills screen: its switch, schedule, model, last run with what it cost, and its receipts.
 import { useState } from "react"
 import { Loader2, Play, ReceiptText, Square, TriangleAlert } from "lucide-react"
-import { api, type RoutineRun, type SkillLearner } from "@/lib/api"
+import { api, sampleRunLabel, type RoutineRun, type SkillLearner } from "@/lib/api"
 import { hasSeen, setSeen } from "@/lib/ack"
 import { runAction, useAppState, useConnection, usePolicy } from "@/lib/app-data"
 import { fmtAgo, fmtIn, fmtNumber, fmtWhen } from "@/lib/format"
@@ -87,6 +87,7 @@ export function LearnerPanel({ learner, onChanged }: { learner: SkillLearner; on
   const guard = (start: () => void) => (hasSeen(ACK) ? start() : setAsking(() => start))
   const running = learner.state === "running"
   const run = learner.last_run
+  const sampleLabel = sampleRunLabel(learner.sample) // from the fixture itself: "sample run" unless it was recorded
   const schedules = SCHEDULES.some((s) => s.value === learner.schedule)
     ? SCHEDULES
     : [...SCHEDULES, { value: learner.schedule, label: learner.schedule }]
@@ -164,19 +165,22 @@ export function LearnerPanel({ learner, onChanged }: { learner: SkillLearner; on
             size="xs"
             variant="outline"
             disabled={!online || busy !== null}
-            onClick={() => void act("replay", () => api.replaySkillLearner(), "Replaying the recorded run")}
+            onClick={() => void act("replay", () => api.replaySkillLearner(), `Replaying the ${sampleLabel}`)}
           >
-            {busy === "replay" ? <Loader2 className="animate-spin" aria-hidden /> : <Play aria-hidden />} Replay the recorded run
+            {busy === "replay" ? <Loader2 className="animate-spin" aria-hidden /> : <Play aria-hidden />} Replay the {sampleLabel}
           </Button>
         )}
       </div>
       {demo && (
         <p className="mt-1.5 text-xs text-muted-foreground">
-          Sandbox: the recorded run replays a learner's tool calls on the sample week through its own token and checks. No model runs.
+          Sandbox: the {sampleLabel} replays a learner's tool calls on the sample week through its own token and checks. No model runs.
+          {learner.sample?.made === "recorded"
+            ? ` It was recorded from a real run${learner.sample.model ? ` of Claude ${learner.sample.model}` : ""}.`
+            : " It was written by hand in the shape a run takes, not recorded from a model."}
         </p>
       )}
 
-      <LastRun run={run} />
+      <LastRun run={run} replayLabel={sampleLabel} />
       <p className="mt-2 flex items-center gap-1.5 text-xs">
         <ReceiptText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <a href={href("/receipts", { agent: learner.client_id })} className="item-link underline">
@@ -202,7 +206,7 @@ export function LearnerPanel({ learner, onChanged }: { learner: SkillLearner; on
   )
 }
 
-function LastRun({ run }: { run: RoutineRun | null }) {
+function LastRun({ run, replayLabel }: { run: RoutineRun | null; replayLabel: string }) {
   if (!run) return <p className="mt-3 text-xs text-muted-foreground">It has not run yet.</p>
   const st = RUN_STATE[run.state] ?? { label: run.state, tone: "muted" as Tone }
   const c = run.cost
@@ -217,7 +221,7 @@ function LastRun({ run }: { run: RoutineRun | null }) {
         </span>
       </div>
       <p className="text-muted-foreground">
-        {run.trigger === "schedule" ? "On schedule" : run.trigger === "demo" ? "Recorded replay" : "Started by you"} ·{" "}
+        {run.trigger === "schedule" ? "On schedule" : run.trigger === "demo" ? `Replay of the ${replayLabel}` : "Started by you"} ·{" "}
         {fmtNumber(run.calls)} tool {run.calls === 1 ? "call" : "calls"}
         {c?.usd != null ? ` · about $${c.usd.toFixed(3)}` : ""}
         {tokens != null ? ` · ${fmtNumber(tokens)} tokens` : ""}

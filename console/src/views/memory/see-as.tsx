@@ -150,7 +150,7 @@ export function LensBar({
         </span>
       )}
       {visible && (
-        <div className="hidden items-center gap-1 lg:flex">
+        <div className="hidden items-center gap-1 @3xl/main:flex">
           {Object.entries(result.counts.hidden_by_reason)
             .sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0))
             .slice(0, 3)

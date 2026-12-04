@@ -36,7 +36,7 @@ export function statusText(s: Status | null, error: ApiError | null): string {
   return "Active"
 }
 
-const LIVE_TEXT = {
+export const LIVE_TEXT = {
   live: { text: "Live", title: "memoryd sends each change as it happens" },
   connecting: { text: "Connecting updates…", title: `Opening memoryd's event stream; checking every ${POLL_MS / 1000} s meanwhile` },
   down: { text: `Updates every ${POLL_MS / 1000} s`, title: `memoryd's event stream is down; checking every ${POLL_MS / 1000} s until it is back` },
@@ -85,7 +85,19 @@ export function StatusLine({ className }: { className?: string }) {
   )
 }
 
-export function PauseControl({ size = "sm", align = "end" }: { size?: "sm" | "xs"; align?: "start" | "end" }) {
+export function PauseControl({
+  size = "sm",
+  align = "end",
+  labelClassName,
+  showResume = true,
+}: {
+  size?: "sm" | "xs"
+  align?: "start" | "end"
+  /** For the button's word (e.g. "sr-only" in a narrow top bar; the name stays for screen readers). */
+  labelClassName?: string
+  /** "resumes in 12 min" beside Resume (the top bar's status already says until when). */
+  showResume?: boolean
+}) {
   const { online } = useConnection()
   const paused = useAppState((s) => !!s.status?.paused)
   const until = useAppState((s) => s.status?.paused_until ?? null)
@@ -95,10 +107,15 @@ export function PauseControl({ size = "sm", align = "end" }: { size?: "sm" | "xs
   if (paused) {
     return (
       <div className="flex items-center gap-2">
-        {until && <span className="hidden text-xs text-muted-foreground sm:inline">resumes {fmtIn(until, now)}</span>}
-        <Button size={size} onClick={() => runAction(() => api.resume(), "Resumed. Agents can ask again.")} disabled={disabled}>
-          <Play />
-          Resume
+        {until && showResume && <span className="hidden text-xs text-muted-foreground sm:inline">resumes {fmtIn(until, now)}</span>}
+        <Button
+          size={size}
+          onClick={() => runAction(() => api.resume(), "Resumed. Agents can ask again.")}
+          disabled={disabled}
+          title={until ? `Resume (paused until ${fmtTime(until)})` : "Resume"}
+        >
+          <Play aria-hidden />
+          <span className={labelClassName}>Resume</span>
         </Button>
       </div>
     )
@@ -107,10 +124,10 @@ export function PauseControl({ size = "sm", align = "end" }: { size?: "sm" | "xs
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="outline" size={size} disabled={disabled}>
-          <Pause />
-          Pause
-          <ChevronDown className="opacity-60" />
+        <Button variant="outline" size={size} disabled={disabled} title="Pause">
+          <Pause aria-hidden />
+          <span className={labelClassName}>Pause</span>
+          <ChevronDown className="opacity-60" aria-hidden />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align={align} className="w-56">
@@ -136,17 +153,26 @@ const FORGET_CHOICES: { minutes: number; label: string }[] = [
  * Permanently delete a recent time range from every store that holds it. Each choice opens the Forget dialog, which
  * previews what goes before anything is deleted. Any other range is chosen on the Memory timeline.
  */
-export function ForgetControl({ size = "sm", align = "end" }: { size?: "sm" | "xs"; align?: "start" | "end" }) {
+export function ForgetControl({
+  size = "sm",
+  align = "end",
+  labelClassName,
+}: {
+  size?: "sm" | "xs"
+  align?: "start" | "end"
+  /** For the button's word (e.g. "sr-only" in a narrow top bar; the name stays for screen readers). */
+  labelClassName?: string
+}) {
   const { online } = useConnection()
   const [target, setTarget] = useState<ForgetTarget | null>(null)
   return (
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="outline" size={size} disabled={!online}>
-            <Eraser />
-            Forget
-            <ChevronDown className="opacity-60" />
+          <Button variant="outline" size={size} disabled={!online} title="Forget">
+            <Eraser aria-hidden />
+            <span className={labelClassName}>Forget</span>
+            <ChevronDown className="opacity-60" aria-hidden />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align={align} className="w-64">

@@ -1,10 +1,10 @@
 // The Automations screen (Automate my work): the automation finder, the proposals it made, and the automations the owner
 // approved. Follows memoryd's `routine` events (no polling): a run starting or ending, a proposal, an approval, an edit.
 import { CircleAlert, Film, Loader2, Sparkles, Wand2, X } from "lucide-react"
-import { api, type AutomationsStatus } from "@/lib/api"
+import { api, sampleRunLabel, type AutomationsStatus } from "@/lib/api"
 import { runAction, useAppState, useConnection } from "@/lib/app-data"
 import { fmtWhen } from "@/lib/format"
-import { navigate, useAsync, useRoute } from "@/lib/hooks"
+import { href, navigate, useAsync, useRoute } from "@/lib/hooks"
 import { invalidate } from "@/lib/live"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
@@ -41,7 +41,7 @@ export function AutomationsView() {
             )}
           </div>
         ) : (
-          <div className="grid gap-4 lg:grid-cols-[1fr_300px]">
+          <div className="grid gap-4 @3xl/main:grid-cols-[1fr_300px]">
             <div className="min-w-0 space-y-5">
               <FinderStrip status={s} />
               {s.proposals.length > 0 && (
@@ -61,7 +61,11 @@ export function AutomationsView() {
                 {s.automations.length === 0 ? (
                   <div className="rounded-xl border border-dashed bg-card">
                     <EmptyState icon={Wand2} title="No automations yet" action={<FindButtons status={s} compact />}>
-                      Mark the workflows you repeat as reviewed on Workflows, then let the finder look for one worth automating. It proposes
+                      Mark the workflows you repeat as reviewed on{" "}
+                      <a href={href("/workflows")} className="item-link underline">
+                        Workflows
+                      </a>
+                      , then let the finder look for one worth automating. It proposes
                       at most one per run, and only for work your memory shows on at least 2 days or 3 separate occasions.
                     </EmptyState>
                   </div>
@@ -80,7 +84,7 @@ export function AutomationsView() {
   )
 }
 
-/** "Find something to automate" (asks first on this Mac), and in the sandbox the recorded finder run. */
+/** "Find something to automate" (asks first on this Mac), and in the sandbox a replay of the finder's sample run. */
 function FindButtons({ status, compact }: { status: AutomationsStatus; compact?: boolean }) {
   const { online } = useConnection()
   const demo = useAppState((x) => !!x.status?.demo)
@@ -88,6 +92,8 @@ function FindButtons({ status, compact }: { status: AutomationsStatus; compact?:
   const looking = status.finder?.state === "running"
   const start = () => guard(() => void runAction(() => api.findAutomation({}), "The automation finder started").then(() => invalidate("routine")))
   const replay = () => void runAction(() => api.demoProposeAutomation(0.3)).then(() => invalidate("routine"))
+  const sample = status.samples?.finder
+  const label = sampleRunLabel(sample) // from the fixture itself: "sample run" unless it was recorded from a model
   return (
     <>
       {demo && !compact && (
@@ -96,9 +102,9 @@ function FindButtons({ status, compact }: { status: AutomationsStatus; compact?:
           variant="outline"
           disabled={!online || looking}
           onClick={replay}
-          title="Replays a recorded run of the finder: same tool, same checks, a real proposal, no model"
+          title={`Replays a ${label} of the finder${sample?.made === "recorded" ? "" : ", written by hand"}: same tool, same checks, a real proposal, no model`}
         >
-          <Film aria-hidden /> Replay recorded proposal
+          <Film aria-hidden /> {sample?.made === "recorded" ? "Replay recorded proposal" : "Replay sample proposal"}
         </Button>
       )}
       <Button size="sm" disabled={!online || looking || !status.finder} onClick={start}>

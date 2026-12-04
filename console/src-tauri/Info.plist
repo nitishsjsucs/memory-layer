@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged into the app's Info.plist by Tauri (bundles) and embedded in the binary for `pnpm tauri dev`.
+     macOS shows this text when the console first asks for the microphone ("Answer with voice" on a workflow).
+     Without it, macOS refuses the microphone to the app and recording cannot start. -->
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Memory Layer uses the microphone only while you answer a workflow's questions by voice. The recording goes to memoryd on this Mac to be transcribed, and memoryd does not save it.</string>
+</dict>
+</plist>

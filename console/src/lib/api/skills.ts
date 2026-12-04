@@ -1,6 +1,7 @@
 // Skills (docs/control-api.md, "Skills"): learned skill drafts the skill learner saved, skill drafts made from workflows,
 // skills installed into the agents' folders, and the learner routine itself. Field names are memoryd's.
 import { request } from "./transport"
+import type { Sample } from "./demo"
 
 const enc = encodeURIComponent
 
@@ -115,6 +116,8 @@ export type SkillLearner =
       state: "running" | "idle"
       last_run: RoutineRun | null
       recent: RoutineRun[]
+      /** Sandbox only: how the replayable learner run was made. */
+      sample?: Sample | null
     }
   | { available: false; id: string; client_id: string; refused: string }
 
@@ -148,6 +151,6 @@ export const skillsApi = {
   switchSkillLearner: (on: boolean) => request<unknown>("POST", "/v1/routines/skill-learner/switch", { on }),
   startSkillLearner: () => request<unknown>("POST", "/v1/routines/skill-learner/start"),
   stopSkillLearner: () => request<unknown>("POST", "/v1/routines/skill-learner/stop"),
-  /** Sandbox only: the recorded learner run on the sample week, through the learner's own token and checks. */
+  /** Sandbox only: replays the learner's sample run on the sample week, through its own token and checks (`learner.sample`). */
   replaySkillLearner: (pace?: number) => request<unknown>("POST", "/v1/demo/skills/replay", pace == null ? {} : { pace }),
 }

@@ -85,6 +85,7 @@ class Runtime:
     events: EventBus = field(default_factory=EventBus)  # change signals for the console; never content
     stores: StoreRegistry = field(default_factory=StoreRegistry)  # every store derived from memory, and how to forget it
     team: object = None  # team.TeamService: team spaces, the team library and what the owner shared
+    _owner_words: list = field(default_factory=list)  # one Forget's owner_words, handed from the workflows store to forget()
 
     def reconcile_capture(self) -> dict:
         """Make the capture service's recording match the pause switch.
@@ -120,7 +121,9 @@ class Runtime:
         ingested again even if another store or the capture service fails. The workflows store runs before it, because
         it reads the moments in the range to scrub what the agents' prose repeats from them. A running agent update is stopped first,
         because an agent may hold evidence from the range in its context; the update can be resumed.
-        Always leaves one receipt (an owner action: range, counts and errors, no content).
+        Always leaves one receipt (an owner action: range, counts and errors, no content). The answer also carries
+        `owner_words` (workflows/catalog.py): where text the owner typed still holds a detail only the forgotten moments
+        held. Forget never changes the owner's words, so it says where they are; that list is never on the receipt.
         """
         from .db import iso
 
@@ -135,7 +138,9 @@ class Runtime:
         except Exception as e:  # noqa: BLE001 - forgetting must go on
             errors["agents"] = f"{type(e).__name__}: {e}"[:300]
         with self._ingest_lock:
+            self._owner_words = []  # filled by the workflows store (_forget_workflows); never on the receipt
             counts, store_errors = self.stores.forget_all(start, end)
+            owner_words, self._owner_words = self._owner_words, []
             errors.update(store_errors)
             try:
                 cap = CaptureControl(self.capture).delete_range(start, end)
@@ -157,12 +162,14 @@ class Runtime:
             "range": {"from": iso(start), "to": iso(end)}, "released": [], "deleted": deleted,
         })
         self.events.publish("forget")
-        return {"from": iso(start), "to": iso(end), **deleted, "receipt_id": rec["seq"]}
+        return {"from": iso(start), "to": iso(end), **deleted, "receipt_id": rec["seq"], "owner_words": owner_words}
 
     def _forget_workflows(self, start: datetime, end: datetime) -> dict | None:
         """The workflow side of Forget: citations and drafts, skill drafts and guides built from changed workflows, and
         the queries and closing notes in the routines' log (every routine's runs, the workflow cycle among them)."""
         wf = self.catalog.forget(start, end, self._retention_cutoff()) if self.catalog is not None else None
+        if wf is not None:  # the owner's words are pointed out to the owner in Forget's answer, never written to the receipt
+            self._owner_words = wf.pop("owner_words", None) or []
         return self._after_workflow_removal(wf, scrub_log=True)
 
     def _reconcile_workflows(self, reason: str) -> dict | None:
@@ -509,6 +516,17 @@ def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capt
 
     auto = AutomationService.for_runtime(rt, notify=macos_banner if want_notify and sys.platform == "darwin" else None)
     rt.stores.register("automations", holds="memory", forget=auto.forget_range, reconcile=auto.reconcile, paths=auto.store_paths)
+    rt.catalog.owner_texts = auto.owner_texts  # an edited prompt is the owner's: Forget points out what it repeats
+    consent_event = ledger.consent.on_change
+
+    def consent_changed(c: dict) -> None:
+        """The console hears of every consent change; an automation whose access the owner ended is switched off."""
+        try:
+            auto.access_ended(c)
+        finally:
+            consent_event(c)
+
+    ledger.consent.on_change = consent_changed
 
     # The owner's assistant (memoryd/assistant/): its conversations hold answers and questions derived from memory.
     # After the index: a turn goes when a moment it read no longer resolves.

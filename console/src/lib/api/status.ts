@@ -72,6 +72,30 @@ export interface ForgetResult {
   /** Stores that failed, by name. The rest still ran, and the range is never ingested again. */
   errors?: Record<string, string>
   receipt_id: number
+  /**
+   * Where text the owner typed still holds a detail only the forgotten moments held. Forget never changes the owner's
+   * words, so it says where they are. In this answer only, never on the receipt. Newer memoryd only.
+   */
+  owner_words?: OwnerWords[]
+}
+
+/** One place the owner typed a detail Forget removed everywhere else (docs/control-api.md, POST /v1/forget). */
+export interface OwnerWords {
+  where: "workflow" | "profile" | "star" | "automation"
+  /** Workflow, star or automation id; null for the profile. */
+  id: string | null
+  /** The workflow's title (after Forget) or the automation's; null otherwise. */
+  title: string | null
+  /** "description", "stages[1].procedure[0]", "userCorrection", "about", "note", "prompt", … */
+  field: string
+  /** The text as it is now holds it. */
+  current: boolean
+  /** Revisions of saved versions of the workflow that hold it. */
+  versions: number[]
+  /** The details, as the owner wrote them (at most 5). */
+  details: string[]
+  /** A star's start, to open its day. */
+  at?: string
 }
 
 /** What a Forget would remove (GET /v1/forget/preview). Nothing is removed by asking. */

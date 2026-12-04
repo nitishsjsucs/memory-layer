@@ -7,6 +7,7 @@ import { addDays, dayKey, fmtDay, fmtTime, parseDayKey, startOfDay } from "@/lib
 import { navigate, useAsync, useRoute } from "@/lib/hooks"
 import type { Topic } from "@/lib/live"
 import { cn } from "@/lib/utils"
+import { Button } from "@/components/ui/button"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { EmptyState, Pill } from "@/components/bits"
 import { ErrorBlock, LoadingRows, StaleNote } from "@/components/states"
@@ -64,7 +65,15 @@ export function WorkflowDayPanel() {
         </div>
       ) : sessions && sessions.length === 0 ? (
         <div className="rounded-xl border border-dashed bg-card">
-          <EmptyState icon={CalendarDays} title="Nothing on this day">
+          <EmptyState
+            icon={CalendarDays}
+            title="Nothing on this day"
+            action={
+              <Button size="sm" variant="outline" onClick={() => navigate("/workflows", { tab: "day", day: dayKey(addDays(parseDayKey(day)!, -1)) })}>
+                Show the day before
+              </Button>
+            }
+          >
             No screen or input moments were captured.
           </EmptyState>
         </div>

@@ -178,14 +178,19 @@ export function SectionLabel({ children, className, right }: { children: ReactNo
   )
 }
 
+/**
+ * A screen's title, description and buttons. The text keeps at least 30rem (or the whole width when there is less):
+ * when the buttons do not fit beside that, they move below it instead of squeezing it into a narrow column. This
+ * follows the header's own width, so a docked assistant panel has the same effect as a narrow window.
+ */
 export function PageHeader({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
   return (
-    <div className="flex flex-wrap items-end gap-3">
-      <div className="min-w-0 flex-1">
+    <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
+      <div className="min-w-0 flex-[1_1_30rem]">
         <h1 className="text-lg font-semibold tracking-tight">{title}</h1>
-        {description && <p className="text-[13px] text-muted-foreground">{description}</p>}
+        {description && <p className="max-w-[80ch] text-[13px] text-muted-foreground">{description}</p>}
       </div>
-      {actions && <div className="flex items-center gap-2">{actions}</div>}
+      {actions && <div className="flex max-w-full flex-wrap items-center gap-2">{actions}</div>}
     </div>
   )
 }
@@ -195,14 +200,41 @@ export function CopyButton({
   label = "Copy",
   ariaLabel,
   className,
+  iconOnly,
 }: {
   text: string
   label?: string
   /** What is copied, for screen readers when the visible label is just "Copy". */
   ariaLabel?: string
   className?: string
+  /** Just the icon (the label stays the button's name and its tooltip). */
+  iconOnly?: boolean
 }) {
   const [done, setDone] = useState(false)
+  const name = ariaLabel ?? label
+  if (iconOnly) {
+    return (
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        className={className}
+        title={done ? "Copied" : name}
+        aria-label={done ? `Copied: ${name.replace(/^Copy /, "")}` : name}
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(text)
+            setDone(true)
+            window.setTimeout(() => setDone(false), 1500)
+          } catch {
+            toast.error("Could not copy to the clipboard")
+          }
+        }}
+      >
+        {done ? <Check aria-hidden /> : <Copy aria-hidden />}
+      </Button>
+    )
+  }
   return (
     <Button
       type="button"

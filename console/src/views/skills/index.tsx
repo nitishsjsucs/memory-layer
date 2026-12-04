@@ -11,6 +11,7 @@ import { href, useAsync } from "@/lib/hooks"
 import { Button } from "@/components/ui/button"
 import { EmptyState, PageHeader, Pill, SectionLabel } from "@/components/bits"
 import { ErrorBlock, LoadingRows, StaleNote } from "@/components/states"
+import { PathText } from "@/components/path"
 import { LearnerPanel } from "./learner-panel"
 import { LearnedCard } from "./learned-card"
 import { FILE_STATE, InstallDialog, InstallPills, plural } from "./shared"
@@ -44,7 +45,7 @@ export function SkillsView() {
             )}
           </div>
         ) : (
-          <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
+          <div className="grid gap-4 @3xl/main:grid-cols-[1fr_340px]">
             <div className="min-w-0 space-y-4">
               <Removals removals={data.removals} />
               <Learned data={data} onChanged={s.reload} />
@@ -194,7 +195,7 @@ function Installed({ data }: { data: SkillsOverview }) {
               <ul className="mt-1.5 space-y-1">
                 {x.locations.map((l) => (
                   <li key={l.path} className="flex flex-wrap items-center gap-2">
-                    <code className="min-w-0 font-mono break-all text-muted-foreground">{l.path}</code>
+                    <PathText path={l.path} className="text-muted-foreground" />
                     <Pill tone={FILE_STATE[l.state]?.tone ?? "muted"}>{FILE_STATE[l.state]?.label ?? l.state}</Pill>
                     {l.installedAt && <span className="text-muted-foreground">installed {fmtAgo(l.installedAt)}</span>}
                   </li>
@@ -206,7 +207,15 @@ function Installed({ data }: { data: SkillsOverview }) {
       ) : (
         <p className="mt-2 text-xs text-muted-foreground">
           Memory Layer has installed no skill. It looks in{" "}
-          {data.targets.length ? data.targets.map((t) => <code key={t} className="font-mono break-all">{t} </code>) : "your agents' skill folders"}.
+          {data.targets.length
+            ? data.targets.map((t, i) => (
+                <span key={t}>
+                  {i > 0 && (i === data.targets.length - 1 ? " and " : ", ")}
+                  <PathText path={t} />
+                </span>
+              ))
+            : "your agents' skill folders"}
+          .
         </p>
       )}
     </section>

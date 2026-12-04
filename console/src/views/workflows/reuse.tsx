@@ -9,6 +9,7 @@ import { href, useAsync } from "@/lib/hooks"
 import { Button } from "@/components/ui/button"
 import { CopyButton, SectionLabel } from "@/components/bits"
 import { ConfirmDialog } from "@/components/confirm"
+import { PathText } from "@/components/path"
 import { plural } from "./labels"
 
 export function Reuse({ d, onChanged }: { d: WorkflowDetail; onChanged: () => void }) {
@@ -45,7 +46,7 @@ export function Reuse({ d, onChanged }: { d: WorkflowDetail; onChanged: () => vo
         Claude drafts these from this map alone (its steps and quotes, already masked), only when you press the button. Nothing is installed
         unless you install it.
       </p>
-      <div className="mt-3 grid gap-3 lg:grid-cols-2">
+      <div className="mt-3 grid gap-3 @3xl/main:grid-cols-2">
         <div className="rounded-lg border p-3">
           <div className="flex items-center gap-2">
             <Sparkles className="size-4 text-sky-600" aria-hidden />
@@ -140,10 +141,17 @@ function SkillView({
         </pre>
       )}
       {s.installed && (
-        <p className="text-xs text-muted-foreground">
+        <div className="text-xs text-muted-foreground">
           Installed {fmtAgo(s.installed.at)}
-          {demo ? " in the sandbox's agent folder" : ""}: {s.installed.paths.map((p) => p.split("/").slice(-4).join("/")).join(", ")}
-        </p>
+          {demo ? " in the sandbox's agent folder" : ""}:
+          <ul className="mt-0.5 space-y-0.5">
+            {s.installed.paths.map((p) => (
+              <li key={p} className="flex min-w-0">
+                <PathText path={p} />
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       <p className="text-xs text-muted-foreground">Drafted by {s.by === "recorded" ? "Claude (recorded for the demo)" : `Claude ${s.by}`}. Not execution-tested.</p>
       <InstallDialog open={asking} onOpenChange={setAsking} name={s.name} demo={demo} onConfirm={onInstall} />
@@ -176,9 +184,11 @@ function InstallDialog({
             <code className="font-mono text-xs text-foreground">{name}</code> inside each of these
             {demo ? " (the sandbox's own agent folders, not your real ones)" : ""}:
           </p>
-          <ul className="space-y-0.5 rounded-md bg-muted/60 px-2 py-1.5 font-mono text-xs break-all text-foreground">
+          <ul className="space-y-0.5 rounded-md bg-muted/60 px-2 py-1.5 text-foreground">
             {listed.map((t) => (
-              <li key={t}>{t}</li>
+              <li key={t} className="flex min-w-0">
+                <PathText path={t} max={56} />
+              </li>
             ))}
           </ul>
         </>

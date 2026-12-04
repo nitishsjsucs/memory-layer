@@ -69,3 +69,27 @@ def test_tamper_check_edits_only_a_copy(tmp_path, monkeypatch):
     assert out["edited_seq"] == 2 and out["edited"] == "deny → allow"
     assert out["copy"]["ok"] is False and out["copy"]["first_bad_seq"] == 2
     assert out["original"] == {"ok": True, "count": 2}
+
+
+def test_each_replayable_run_says_how_it_was_made_from_its_own_fixture(tmp_path, monkeypatch):
+    """The console labels a replay "recorded" or "sample" from the fixture's `made` field, so the label is true either way:
+    the workflow agents' run was recorded from a model; the skill, automation and team runs were written by hand."""
+    c, _ = make(tmp_path, monkeypatch, demo=True)
+    hand = {"made": "by_hand", "model": None}
+    assert c.get("/v1/workflows/agents").json()["sample"] == {"made": "recorded", "model": "opus"}
+    assert c.get("/v1/skills").json()["learner"]["sample"] == hand
+    assert c.get("/v1/automations").json()["samples"] == {"finder": hand, "test": hand}
+    assert c.get("/v1/team").json()["suggest"]["sample"] == hand
+    assert c.get("/v1/team/suggestions").json()["sample"] == hand
+
+    from memoryd.samples import sample
+
+    fx = tmp_path / "run.json"
+    fx.write_text(json.dumps({"made": "recorded", "model": "sonnet", "calls": []}))
+    assert sample(fx) == {"made": "recorded", "model": "sonnet"}  # a real recording swapped in is labelled as one
+    fx.write_text(json.dumps({"model": "sonnet", "calls": [], "padding": "x"}))
+    assert sample(fx) == {"made": "by_hand", "model": None}  # nothing says recorded: never called recorded
+
+    real, _ = make(tmp_path / "real", monkeypatch, demo=False)
+    assert real.get("/v1/workflows/agents").json()["sample"] is None and real.get("/v1/automations").json()["samples"] is None
+    assert real.get("/v1/skills").json()["learner"]["sample"] is None

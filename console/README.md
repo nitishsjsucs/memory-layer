@@ -69,6 +69,9 @@ What it does:
   token after a 401. `show_main` and `hide_popover` commands back the popover's "Open console" button.
 - macOS `ActivationPolicy::Accessory` (no Dock icon). CSP allows `connect-src http://127.0.0.1:7341` only, so a
   memoryd on another port needs the CSP changed too.
+- `src-tauri/Info.plist` is merged into the app's own: it holds `NSMicrophoneUsageDescription`, the sentence macOS shows
+  the first time a workflow's questions are answered by voice. Not yet tried in the app: whether macOS asks, and whether
+  the web view allows `getUserMedia` there.
 
 Run it (needs `rustup` and the Xcode command-line tools):
 
@@ -105,14 +108,16 @@ console/
                               down), pending consent, agents, policy; selector hooks; turns status changes into topics
   src/lib/tauri.ts            guarded Tauri calls (no-ops in the browser)
   src/views/popover.tsx       menu-bar popover
-  src/views/console-layout.tsx  sidebar (from screens.tsx) + top bar (status, pause, forget)
+  src/views/console-layout.tsx  sidebar (from screens.tsx) + top bar (status, pause, forget); the status badge opens
+                              a popover with moments, last ingest, how updates arrive and capture details
   src/views/home.tsx          Home: one read of GET /v1/home, refetched only on its topics
   src/views/memory/           Memory screen: timeline (and range choice for Forget), results, see-as lens
   src/views/workflows/        Workflows screen, one file per panel
   src/views/agents/           Agents screen: the list, one agent's page, every request, the connect dialog
   src/views/receipts.tsx      Receipts screen
   src/components/             states (loading, error, stale), confirm dialog, consent card, receipt sheet, Forget dialog
-                              (preview, confirm, result), status, bits
+                              (preview, confirm, result), status, bits; path.tsx shows every folder path (`~`, middle
+                              shortened, full path on hover and to screen readers, a copy button)
   src/components/frames/      the screenshot behind a moment (owner only): thumbnail, enlarge (Fit/100%/200%), states,
                               a step's frames with move and hide, the Memory panel's frame; at most 3 load at once
   src/components/ui/          shadcn/ui components
@@ -127,7 +132,18 @@ connect or reconnect invalidates everything once. The stream is read with `fetch
 header as every other call and the token never goes in a URL. While the stream is live the status is polled every
 30 s as a safety net for what memoryd does not announce (agents, policy, capture health); while it is down the status
 is polled every 3 s and diffed into topics, as before. The top bar says which (Live, or Updates every 3 s). Every panel
-shows a loading, empty and error state, and says when what it shows is not current.
+shows a loading, empty and error state, and says when what it shows is not current. An empty state offers one next
+action, and a sentence that names another screen links to it.
+
+Width rules: the top bar is a container (`@container/top`) and stays on one line; labels turn screen-reader-only as it
+narrows, and the status details move into its popover. `<main>` is a container too (`@container/main`), so screens lay
+out by the room they actually get, with or without the assistant panel; use `@3xl/main:` and friends, not `md:`/`lg:`,
+inside a screen (dialogs keep `sm:`). `PageHeader` puts its actions under the title when they do not fit. The assistant
+panel opens at its narrowest width (340 px), remembers a wider one, and stays closed after a reload unless it was open
+in the same window session (sessionStorage).
+
+Sample runs: memoryd marks every replayable fixture `made: "recorded"` (a real model run) or `"by_hand"` (written by
+hand), and the console labels its replay buttons "recorded run" or "sample run" from that (`sampleRunLabel`).
 
 ## Workflows
 
@@ -152,5 +168,6 @@ a run, `receipt`, until memoryd publishes `routine`), polling every 2 s only whi
 - **The overlay:** `tour.tsx` draws the spotlight and the step panel, renders agent answers with masked values highlighted
   (workflow and day answers in their own layout), and has a chapter menu. It loads only when the tour opens; `store.ts`
   holds its open/step state. ← and → move between steps unless a text field or a control that uses arrows has focus;
-  Esc closes it.
+  Esc closes it. The step panel goes in the first corner the spotlight leaves free; for a wide spotlight it goes above
+  or below it (scrolling if short), for a tall one beside it at a narrower width.
 - **Availability:** the "Guided demo" button appears only when `/v1/status` reports `demo: true`. `?tour` in the URL starts the tour on load.

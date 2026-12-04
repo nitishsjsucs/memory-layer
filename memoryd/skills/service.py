@@ -297,10 +297,16 @@ class SkillLearning:
         return list(by_name.values())
 
     def learner_view(self) -> dict:
-        """The learner's switch, schedule, last runs and cost (the routines board's own view), or why it is not loaded."""
+        """The learner's switch, schedule, last runs and cost (the routines board's own view), or why it is not loaded.
+        In the sandbox, `sample` says how the run "Replay" plays was made (memoryd/samples.py)."""
+        from ..samples import for_settings
+        from .replay import RECORDING
+
         board = self.rt.routines
         if board is not None and ROUTINE in board.declared:
-            return {"available": True, "client_id": CLIENT, **board.view(board.get(ROUTINE))}
+            # sandbox only: how the replayable run was made (fixtures/skill_run), so the console labels it truthfully
+            return {"available": True, "client_id": CLIENT, **board.view(board.get(ROUTINE)),
+                    "sample": for_settings(self.rt.settings, RECORDING)}
         why = next((r["reason"] for r in (board.refused if board is not None else []) if r.get("id") == ROUTINE),
                    "the skill learner is not installed")
         return {"available": False, "id": ROUTINE, "client_id": CLIENT, "refused": why}

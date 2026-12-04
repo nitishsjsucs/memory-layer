@@ -16,6 +16,7 @@ from starlette.responses import JSONResponse
 
 from ..control import bearer
 from .proposal import ProposalError
+from .service import AccessEnded
 
 
 def register_automations(mcp, rt, console_token: str) -> None:
@@ -41,6 +42,8 @@ def register_automations(mcp, rt, console_token: str) -> None:
                     result = await anyio.to_thread.run_sync(lambda: fn(request, body))
                 except KeyError as e:
                     return JSONResponse({"error": f"not found: {e.args[0]}"}, status_code=404)
+                except AccessEnded as e:  # the owner ended its access on Agents: a conflict with that choice
+                    return JSONResponse({"error": str(e)}, status_code=e.status)
                 except (ValueError, ProposalError) as e:
                     return JSONResponse({"error": str(e)}, status_code=400)
                 return JSONResponse(result)
@@ -58,8 +61,11 @@ def register_automations(mcp, rt, console_token: str) -> None:
 
     @route("/v1/automations", ["GET"])
     def automations(request, body):
-        """The Automations screen in one read: the finder, proposals waiting, and every automation with its last result."""
-        return svc.status()
+        """The Automations screen in one read: the finder, proposals waiting, and every automation with its last result.
+        In the sandbox, `samples` says how the replayable finder and test runs were made."""
+        from .replay import samples
+
+        return {**svc.status(), "samples": samples(rt)}
 
     @route("/v1/automations/find", ["POST"])
     def find(request, body):
@@ -110,15 +116,15 @@ def register_automations(mcp, rt, console_token: str) -> None:
         """Test run: once, now."""
         return svc.test_run(aid(request))
 
-    if getattr(rt.settings, "demo", False):  # sandbox only (memoryd dev): the recorded runs, no model
+    if getattr(rt.settings, "demo", False):  # sandbox only (memoryd dev): the sample runs, no model
         from .replay import demo_propose, demo_test_run
 
         @route("/v1/demo/automations/propose", ["POST"])
         def demo_find(request, body):
-            """Replay the recorded finder run on the sample week: same tool, same checks, a real proposal."""
+            """Replay the sample finder run on the sample week: same tool, same checks, a real proposal."""
             return demo_propose(rt, float(body.get("pace", 0.3)))
 
         @route("/v1/demo/automations/{aid}/run", ["POST"])
         def demo_run(request, body):
-            """Replay the recorded test run of the sample automation through this automation's own token and tools."""
+            """Replay the sample test run of the sample automation through this automation's own token and tools."""
             return demo_test_run(rt, aid(request), float(body.get("pace", 0.3)))

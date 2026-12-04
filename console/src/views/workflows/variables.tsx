@@ -78,6 +78,8 @@ function usesOf(v: WorkflowVariable, fields: Field[]): string[] {
 interface Preset {
   field?: string
   value?: string
+  /** The value with the "#" or "$" written right before it ("#onboarding"): a double-click selects a word without it. */
+  longer?: string
   /** Add the value as an example of this variable instead of making a new one. */
   variableId?: string
 }
@@ -97,7 +99,18 @@ const VariablesContext = createContext<Ctx | null>(null)
 interface Pick {
   field: string
   value: string
+  /** See Preset.longer. */
+  longer?: string
   rect: DOMRect
+}
+
+/** Characters a double-click leaves out of a word that a value often starts with: a channel, a tag, an amount. */
+const SIGILS = "#$"
+
+/** `value` with the sigil right before it in the text, when there is one (`before` is the text before the value). */
+function withSigil(before: string, value: string): string | undefined {
+  const c = before.slice(-1)
+  return c && SIGILS.includes(c) && !SIGILS.includes(value[0]) ? c + value : undefined
 }
 
 /** What is selected in the page, when it is plain text inside one field (never across a variable's chip). */
@@ -109,9 +122,17 @@ function readPick(): Pick | null {
   if (!a || a !== el(sel.focusNode)?.closest<HTMLElement>("[data-field]")) return null
   const range = sel.getRangeAt(0)
   if (Array.from(a.querySelectorAll("[data-variable]")).some((c) => range.intersectsNode(c))) return null
-  const value = sel.toString().trim()
+  const raw = sel.toString()
+  const value = raw.trim()
   if (!value || value.length > VALUE_CHARS || /[{}]/.test(value)) return null
-  return { field: a.dataset.field ?? "", value, rect: range.getBoundingClientRect() }
+  let longer: string | undefined
+  if (raw.trimStart() === raw) {
+    const head = document.createRange() // the field's text up to the selection: its last character is right before it
+    head.setStart(a, 0)
+    head.setEnd(range.startContainer, range.startOffset)
+    longer = withSigil(head.toString(), value)
+  }
+  return { field: a.dataset.field ?? "", value, longer, rect: range.getBoundingClientRect() }
 }
 
 /** Wraps one workflow's page: step text shows variables as chips, and any of it can be made into a variable. */
@@ -138,7 +159,7 @@ export function VariablesProvider({ w, onChanged, children }: { w: CatalogWorkfl
 
   const value = useMemo<Ctx>(() => {
     const make = (preset?: Preset) => {
-      const p = preset ?? (pickRef.current ? { field: pickRef.current.field, value: pickRef.current.value } : {})
+      const p = preset ?? (pickRef.current ? { field: pickRef.current.field, value: pickRef.current.value, longer: pickRef.current.longer } : {})
       setDialog((d) => ({ n: (d?.n ?? 0) + 1, preset: p }))
     }
     const run = async (op: VariableOp, done?: string) => {
@@ -159,7 +180,7 @@ export function VariablesProvider({ w, onChanged, children }: { w: CatalogWorkfl
   return (
     <VariablesContext.Provider value={value}>
       {children}
-      {pick && !dialog && <SelectionButton pick={pick} onMake={() => value.make({ field: pick.field, value: pick.value })} />}
+      {pick && !dialog && <SelectionButton pick={pick} onMake={() => value.make({ field: pick.field, value: pick.value, longer: pick.longer })} />}
       {dialog && <MakeDialog key={dialog.n} preset={dialog.preset} onClose={() => setDialog(null)} />}
     </VariablesContext.Provider>
   )
@@ -597,7 +618,9 @@ function MakeDialog({ preset, onClose }: { preset: Preset; onClose: () => void }
   const [target, setTarget] = useState(preset.variableId && variables.some((v) => v.id === preset.variableId) ? preset.variableId : NEW)
   const [field, setField] = useState(preset.field && fields.some((f) => f.path === preset.field) ? preset.field : (fields.find((f) => f.path.includes("procedure"))?.path ?? "trigger"))
   const [value, setValue] = useState(preset.value ?? "")
+  const [longer, setLonger] = useState(preset.longer)
   const [details, setDetails] = useState<{ name: string; kind: VariableKind; description: string }>({ name: "", kind: "input", description: "" })
+  const [discarding, setDiscarding] = useState(false)
   const [everywhere, setEverywhere] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -607,6 +630,15 @@ function MakeDialog({ preset, onClose }: { preset: Preset; onClose: () => void }
   const found = !!trimmed && text.includes(trimmed)
   const ready = online && found && trimmed.length <= VALUE_CHARS && !/[{}]/.test(trimmed) && (!!v || !!details.name.trim())
   const id = useId()
+  // The longer value is offered only while the value is still the word it was taken from, and the text holds both.
+  const offerLonger = longer && trimmed && longer.endsWith(trimmed) && longer !== trimmed && text.includes(longer) ? longer : null
+  // Typed something (a name, a description, or a value other than the one selected): ask before throwing it away.
+  const typed = !!details.name.trim() || !!details.description.trim() || (!!trimmed && trimmed !== (preset.value ?? "").trim())
+  const leave = (e: Event) => {
+    if (!typed || busy) return
+    e.preventDefault()
+    setDiscarding(true)
+  }
 
   const submit = async () => {
     if (!ready) return
@@ -623,7 +655,7 @@ function MakeDialog({ preset, onClose }: { preset: Preset; onClose: () => void }
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="sm:max-w-[600px]">
+      <DialogContent className="sm:max-w-[600px]" onInteractOutside={leave} onEscapeKeyDown={leave}>
         <form
           className="space-y-3"
           onSubmit={(e) => {
@@ -683,8 +715,11 @@ function MakeDialog({ preset, onClose }: { preset: Preset; onClose: () => void }
               value={text}
               onSelect={(e) => {
                 const t = e.currentTarget
-                const s = t.value.slice(t.selectionStart, t.selectionEnd).trim()
-                if (s) setValue(s)
+                const raw = t.value.slice(t.selectionStart, t.selectionEnd)
+                const s = raw.trim()
+                if (!s) return
+                setValue(s)
+                setLonger(raw.trimStart() === raw ? withSigil(t.value.slice(0, t.selectionStart), s) : undefined)
               }}
               className="font-mono text-[12.5px] text-foreground"
             />
@@ -712,6 +747,17 @@ function MakeDialog({ preset, onClose }: { preset: Preset; onClose: () => void }
                     : `That exact text isn't in ${labelOf(fields, field)}.`}
             </span>
           </label>
+          {offerLonger && (
+            <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <span>
+                The text says <code className="font-mono text-foreground">{offerLonger}</code>: selecting a word leaves out the
+                “{offerLonger[0]}”.
+              </span>
+              <Button type="button" size="xs" variant="outline" onClick={() => setValue(offerLonger)}>
+                Use {offerLonger}
+              </Button>
+            </p>
+          )}
           {!v && (
             <>
               <div className="flex flex-wrap items-end gap-2">
@@ -768,6 +814,17 @@ function MakeDialog({ preset, onClose }: { preset: Preset; onClose: () => void }
           </DialogFooter>
         </form>
       </DialogContent>
+      <ConfirmDialog
+        open={discarding}
+        onOpenChange={setDiscarding}
+        title="Discard this variable?"
+        confirmLabel="Discard"
+        cancelLabel="Keep editing"
+        destructive
+        onConfirm={onClose}
+      >
+        <p>What you entered here is not saved anywhere. Nothing in the workflow has changed.</p>
+      </ConfirmDialog>
     </Dialog>
   )
 }

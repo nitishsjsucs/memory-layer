@@ -5,6 +5,20 @@ import type { IngestResult } from "./status"
 import type { ProcedureKind, QualityGrade } from "./workflows"
 import type { WorkflowAgentRun } from "./workflow-agents"
 
+/**
+ * How one of the sandbox's replayable runs was made, read from its fixture by memoryd (memoryd/samples.py): recorded from
+ * a real model run, or written by hand in the shape a run takes. null outside the sandbox.
+ */
+export interface Sample {
+  made: "by_hand" | "recorded"
+  model: string | null
+}
+
+/** "recorded run" only for a fixture that says it was recorded; every other replay is a "sample run". */
+export function sampleRunLabel(s: Sample | null | undefined): "recorded run" | "sample run" {
+  return s?.made === "recorded" ? "recorded run" : "sample run"
+}
+
 export type DemoTool =
   | "search_memory"
   | "recent_activity"

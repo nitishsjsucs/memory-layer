@@ -66,6 +66,25 @@ def _match(e: dict, mine: list[tuple[dict, dict]]) -> dict | None:
     return best
 
 
+def _unreviewed_match(e: dict, rt) -> dict | None:
+    """For a teammate's workflow none of your reviewed workflows matches: your current workflow that is the same job but
+    not reviewed yet, so the console can say why none is offered (only reviewed workflows are compared or shared).
+    Read from your own catalog on this Mac and shown only to you."""
+    if e.get("kind") != "workflow":
+        return None
+    theirs = (e.get("content") or {}).get("workflow") or {}
+    best = None
+    for w in rt.catalog.workflows():
+        if w.get("archived") or w.get("reviewStatus") == "reviewed":
+            continue
+        mine = {k: w.get(k) for k in ("title", "description", "trigger", "outcome", "apps")}
+        mine["steps"] = [{"name": s.get("name")} for s in w.get("stages") or []]
+        score = _compare.overlap(mine, theirs)
+        if score >= MATCH and (best is None or score > best["overlap"]):
+            best = {"workflow_id": w["id"], "title": w.get("title"), "overlap": score, "reviewStatus": w.get("reviewStatus")}
+    return best
+
+
 def library_view(rt, *, kind=None, author=None, q=None, space=None) -> dict:
     team = rt.team
     mine = _mine(rt)
@@ -74,8 +93,9 @@ def library_view(rt, *, kind=None, author=None, q=None, space=None) -> dict:
     items = []
     for s in team.library_items(kind=kind, author=author, q=q, space_id=space, limit=None):
         e = entries.get(s["id"]) or {}
-        items.append({**s, "verification": (e.get("content") or {}).get("verification"),
-                      "match": None if s["own"] else _match(e, mine), "kept": kept.get(s["id"])})
+        match = None if s["own"] else _match(e, mine)
+        items.append({**s, "verification": (e.get("content") or {}).get("verification"), "match": match,
+                      "unreviewed_match": None if s["own"] or match else _unreviewed_match(e, rt), "kept": kept.get(s["id"])})
     return {"items": items, "workflows": [{"id": w["id"], "title": w.get("title")} for w, _ in mine]}
 
 
@@ -84,8 +104,10 @@ def item_view(rt, item_id: str) -> dict:
     if full is None:
         raise TeamError("No item with that id in your team library.", 404)
     e = rt.team.library.find(full["id"]) or {}
-    return {**full, "verification": full["content"].get("verification"),
-            "match": None if full["own"] else _match(e, _mine(rt)), "kept": rt.team.learning.kept().get(full["id"])}
+    match = None if full["own"] else _match(e, _mine(rt))
+    return {**full, "verification": full["content"].get("verification"), "match": match,
+            "unreviewed_match": None if full["own"] or match else _unreviewed_match(e, rt),
+            "kept": rt.team.learning.kept().get(full["id"])}
 
 
 def shared_view(rt, space=None) -> dict:
@@ -129,6 +151,7 @@ def run_view(rt, workflow_id: str, item_id: str) -> dict | None:
     run["accepted"] = len(run.get("accepted") or [])
     run["driver"] = mine.get("driver") if mine else None
     run["model"] = mine.get("model") if mine else None
+    run["made"] = (_sample(rt) or {}).get("made") if run["driver"] == "replay" else None  # the sandbox's sample run
     return run
 
 
@@ -194,6 +217,14 @@ def append_note(rt, workflow_id: str, line: str) -> None:
     rt.catalog.correct(workflow_id, f"{text}\n{line}".strip())
 
 
+def _sample(rt) -> dict | None:
+    """Sandbox only: how the suggestion run the demo replays was made, from its fixture (memoryd/samples.py)."""
+    from ..samples import for_settings
+    from .sandbox import RUN
+
+    return for_settings(rt.settings, RUN)
+
+
 def team_view(rt, last_scan: dict | None) -> dict:
     from ..console_views import read_receipts
 
@@ -201,7 +232,7 @@ def team_view(rt, last_scan: dict | None) -> dict:
     try:
         r = rt.routines.get(ROUTINE)
         suggest = {"routine": ROUTINE, "model": rt.routines.model_for(r.switch), "running": ROUTINE in rt.routines.running(),
-                   "busy": _holder(rt, rt.routines.busy()) if rt.routines.busy() else None}
+                   "busy": _holder(rt, rt.routines.busy()) if rt.routines.busy() else None, "sample": _sample(rt)}
     except KeyError:
         suggest = None
     return {"identity": {k: ident[k] for k in ("member_id", "name", "fingerprint", "created")} if ident else None,
@@ -367,7 +398,7 @@ def register_team(mcp, rt, console_token: str) -> None:
         except KeyError:
             model = None
         return {"suggestions": team.learning.suggestions(wid, iid), "run": run_view(rt, wid, iid) if wid and iid else None,
-                "running": ROUTINE in rt.routines.running(), "model": model, "routine": ROUTINE}
+                "running": ROUTINE in rt.routines.running(), "model": model, "routine": ROUTINE, "sample": _sample(rt)}
 
     @route("/v1/team/suggestions/{sid}/adopt", ["POST"])
     def adopt(request, body):
@@ -383,7 +414,8 @@ def register_team(mcp, rt, console_token: str) -> None:
 
         @route("/v1/demo/team/suggest", ["POST"])
         def demo_suggest(request, body):
-            """Replay the recorded suggestion run for the refund comparison: the same tools, checks and receipts, no model."""
+            """Replay the sample suggestion run (written by hand) for the refund comparison: the same tools, checks and
+            receipts, no model."""
             return sandbox.run_recorded(rt, body.get("workflow_id"), body.get("item_id"))
 
         @route("/v1/demo/team/publish", ["POST"])
