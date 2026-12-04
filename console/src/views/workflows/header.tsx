@@ -11,6 +11,7 @@ import { Pill } from "@/components/bits"
 import { GRADE, minutes, REVIEW } from "./labels"
 import { markerLines, sharingText } from "./markers"
 import { VariableText } from "./variables"
+import { ShareWithTeamButton } from "@/views/team/share-dialog" // Team (learning from each other)
 
 type Fields = Pick<CatalogWorkflow, "title" | "description" | "trigger" | "outcome">
 
@@ -144,6 +145,7 @@ export function Header({ w, sharing, onChanged }: { w: CatalogWorkflow; sharing?
           ))}
         </ToggleGroup>
         <span className="flex-1" />
+        <ShareWithTeamButton w={w} />
         <Button size="xs" variant="outline" onClick={exportMd} disabled={!online}>
           <Download aria-hidden /> Markdown
         </Button>

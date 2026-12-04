@@ -16,6 +16,7 @@ REGISTRY = Registry.collect(
     "memoryd.tools.workflows",
     "memoryd.tools.access",
     "memoryd.tools.workspace",
+    "memoryd.tools.team_learning",  # team learning: the suggestion agent's two internal tools
 )
 
 

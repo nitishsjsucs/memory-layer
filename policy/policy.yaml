@@ -97,6 +97,10 @@ purposes:
       max_items: 8
       max_chars: 2500
       redact: [EMAIL, PHONE, API_KEY, CARD]
+  # Team learning (the Team screen): only Memory Layer's own suggestion agent holds it, and only during a run the owner
+  # starts from a comparison. Not requestable by outside agents.
+  team_learning:
+    description: "Compare one of your reviewed workflows with a teammate's shared version and suggest what you could adopt"
 
 clients:
   cursor:
@@ -161,3 +165,20 @@ clients:
   workflow_maintain:
     grants:
       workflow_mapping: *workflow_agents
+
+  # Team learning: Memory Layer's own suggestion agent (Team screen, "Suggest what I could adopt"). It has no token, so
+  # no access, until you start it from a comparison; then it reads that one workflow of yours with get_workflow (this
+  # scope: the same apps and sites as workflow mapping, step text and apps only, no window titles, URLs or times) and
+  # the teammate's item you chose, and sends both to the model you use through your own Claude Code login.
+  ml_team_learn:
+    grants:
+      team_learning:
+        sources: [screen, input]
+        allow_apps: [Google Chrome, Safari, Arc, Slack, Terminal, iTerm2, Code, Cursor, Linear, Notion]
+        allow_url_domains: [orbitpay.dev, stripe.com, github.com, gitlab.com, atlassian.net, linear.app, notion.so, figma.com]
+        deny_window_globs: ["*bank*", "*1password*", "*private*", "*incognito*", "*.env*", "*secret*"]
+        max_lookback_hours: 720
+        fields: [app, text]
+        max_items: 2
+        max_chars: 16000
+        redact: [EMAIL, PHONE, API_KEY, CARD]

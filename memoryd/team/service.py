@@ -7,6 +7,8 @@ What it keeps under `<home>/team/` (folder 0700, files 0600):
   shared.json     every item the owner shared: space, source ids, hash, size, and the timestamps and references of the
                   evidence its source cited, so Forget can withdraw it          (memory-derived: registered for Forget)
   library/        accepted copies, the owner's own included                     (memory-derived: registered for Forget)
+  suggestions.json  the team learning agent's suggestions and the owner's choices on them (learning.py)
+                                                                                 (memory-derived: registered for Forget)
   .lock           an exclusive lock (fcntl) held by every operation that writes any of the above, so a running memoryd
                   and the `memoryd team` command on the same home never interleave         (empty)
 
@@ -105,6 +107,9 @@ class TeamService:
         self.lock_path = self.dir / ".lock"
         self.lock_wait = lock_wait
         self._held, self._fd = 0, None
+        from .learning import Learning  # the suggestion store: part of the team store for Forget, lives beside it
+
+        self.learning = Learning(self.dir / "suggestions.json", self)
 
     @classmethod
     def for_runtime(cls, rt) -> "TeamService":
@@ -212,6 +217,12 @@ class TeamService:
         return [{"id": sid, "name": st["name"], "path": st["path"], "joined": st.get("joined"),
                  "reachable": SpaceFolder(st["path"]).reachable(), "pinned": len(st.get("pins") or {}),
                  "shared": sum(1 for r in shared.values() if r["space"] == sid)} for sid, st in sorted(data["spaces"].items())]
+
+    def roster(self, space_id: str | None = None) -> list[dict]:
+        """Who the owner's items in a space are sealed for besides the owner: every member they pinned there."""
+        data = self._state()
+        st = data["spaces"][self._space_id(space_id, data)]
+        return [{"member_id": mid, "name": card["name"]} for mid, card in sorted((st.get("pins") or {}).items())]
 
     def create_space(self, path: str | Path, name: str) -> dict:
         """Make a folder a new team space (team.json and this member's card)."""
@@ -322,8 +333,10 @@ class TeamService:
             self._publish(sid, "roster")
             if removed:
                 self._publish(sid, "library", removed=removed)
+            dropped = self.learning.reconcile_library()  # suggestions built on their items go with them
             return {"space": sid, "member": public_view(card), "removed_from_library": removed,
-                    "rewrapped": [r["item"] for r in rewrapped], "folder_reachable": folder.reachable()}
+                    "rewrapped": [r["item"] for r in rewrapped], "folder_reachable": folder.reachable(),
+                    "suggestions_removed": dropped}
 
     def _recipients(self, st: dict, ident: Identity) -> dict[str, bytes]:
         out = {ident.member_id: ident.keys.seal_pub}
@@ -625,6 +638,7 @@ class TeamService:
             data = self._state()
             sids = [self._space_id(space_id, data)] if space_id else sorted(data["spaces"])
             reports = [self._scan_one(sid) for sid in sids]
+            self.learning.reconcile_library()  # a withdrawn or updated item takes its suggestions with it
             return {"spaces": reports, **{k: sum(r.get(k, 0) for r in reports) for k in ("added", "updated", "removed")},
                     "rejected": sum(len(r.get("rejected", [])) for r in reports)}
 
@@ -802,9 +816,15 @@ class TeamService:
 
     # ================================================================== Forget and exclusions (stores.py)
     def store_paths(self) -> list[Path]:
-        return ([self.shared_path] if self.shared_path.exists() else []) + self.library.paths()
+        return ([self.shared_path] if self.shared_path.exists() else []) + self.library.paths() + self.learning.paths()
 
     def forget_range(self, start: datetime, end: datetime) -> dict | None:
+        """Forget: shared items (below) and the team learning agent's suggestions built on the range (learning.py)."""
+        out = self._forget_shared(start, end) or {}
+        n = self.learning.forget_range(start, end)
+        return {**out, "suggestions": n} if n else out or None
+
+    def _forget_shared(self, start: datetime, end: datetime) -> dict | None:
         """Forget: withdraw every shared item whose source cited a moment in [start, end], or whose source workflow this
         Forget took evidence or text out of (the workflows store runs first), and drop its record."""
         if not self.shared_path.exists():
@@ -820,6 +840,12 @@ class TeamService:
             return {"withdrawn": sum(1 for o in outs if o["folder_written"]), "pending": sum(1 for o in outs if not o["folder_written"])}
 
     def reconcile(self, reason: str) -> dict | None:
+        """The index lost moments: shared items (below) and suggestions (learning.py) that cite them."""
+        out = self._reconcile_shared(reason) or {}
+        n = self.learning.reconcile(reason)
+        return {**out, "suggestions": n} if n else out or None
+
+    def _reconcile_shared(self, reason: str) -> dict | None:
         """The index lost moments. "excluded": withdraw every shared item citing one (the owner said it should never have
         been stored). "expired": retention only ends verbatim memory, so the item stays and stops tracking those refs.
         Either way, an item whose source workflow the catalog took evidence or text out of after it was shared is

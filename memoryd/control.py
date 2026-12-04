@@ -495,3 +495,7 @@ def register_control(mcp, rt, console_token: str) -> None:
     from .event_stream import register_events  # GET /v1/events: the console's live updates (server-sent events)
 
     register_events(mcp, rt, console_token)
+
+    from .team.api import register_team  # /v1/team/…: the Team screen and its suggestion agent (memoryd/team/api.py)
+
+    register_team(mcp, rt, console_token)

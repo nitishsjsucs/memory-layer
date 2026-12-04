@@ -496,4 +496,11 @@ def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capt
     # The routines' log: labels may quote a search query or a draft title, notes are the model's words.
     rt.stores.register("routines", holds="memory", forget=rt.routines.forget_range, reconcile=rt.routines.reconcile,
                        paths=lambda: [p for p in (rt.routines.log.path,) if p.exists()])
+    # Team learning: the suggestion agent's tools (tools/team_learning.py) reach the team library through the gate, and
+    # the sandbox (memoryd dev) gets its invented teammates, once.
+    gate.team = rt.team
+    if getattr(settings, "demo", False):
+        from .team.sandbox import ensure_team
+
+        ensure_team(rt)
     return rt

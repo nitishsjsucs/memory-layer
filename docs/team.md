@@ -251,3 +251,49 @@ Code: `memoryd/team/` (`crypto`, `identity`, `space`, `library`, `projection`, `
   them on a network share; everything under `<home>/team/` is 0600/0700.
 - **Limits.** A git-backed space keeps withdrawn ciphertext in its history (see the limits above). The private keys
   in `identity.json` are protected by its file mode, like the rest of the data folder.
+
+## Implementation notes (T1: learning from each other)
+
+Code: `memoryd/team/api.py` (the Team screen's routes, registered by `control.py`), `memoryd/team/learning.py` (the
+suggestion store and the run binding), `memoryd/tools/team_learning.py` (the agent's two internal tools),
+`memoryd/routines/builtin/team-learn/routine.md` (the agent), `memoryd/team/sandbox.py` (the sandbox's teammates) and
+the console's `views/team/`. Routes: [control-api.md](control-api.md), "Team". Decisions the design left open:
+
+- **The suggestion agent is a routine.** `team-learn`: client `ml_team_learn`, purpose `team_learning` (granted only to
+  it, never requestable by another agent), model Haiku, off by default and `manual`, so it runs only when the owner
+  presses "Suggest what I could adopt" on a comparison. Its tools are `get_workflow` (the owner's workflow, through the
+  gate, shaped by its own grant like any agent's) and two internal tools no other agent is ever listed or allowed:
+  `team_item` and `team_suggest`. Its run token is minted for those three and revoked when the run ends.
+- **One pair per run.** The owner's press names one workflow and one teammate's item. The routine's driver is wrapped
+  (`BoundDriver`) so the run's token is bound to that pair, in memory only, from the first call to the last; the tools
+  refuse any other token or item (`not_this_run`). The kickoff names the two ids and nothing else.
+- **The teammate's text goes through `gate.Release`.** `team_item` releases the item string by string with the agent's
+  own masking and budget, marks the answer as quoted data (never instructions), and writes one receipt whose
+  `released` names `team:<item id>@v<version>` and its size, never the text. Verified quotes in the item and timing
+  boundaries are not released; timing is the item's average minutes and run count, and only when its author shared it.
+- **The model proposes, memoryd checks.** `team_suggest` takes one suggestion at a time. It is kept only if the
+  teammate's step exists and contains the quote word for word (after Unicode normalisation, straight quotes and
+  dashes, spacing, case, and sentence punctuation at the ends), the quote is 12 to 300 characters, the owner's step
+  exists when one is named (left out for a step that would be new), `what` is at most 200 characters, `why` at most
+  300 and two sentences, and the run has fewer than three. Otherwise the agent is told why, in plain words, and the
+  run's record lists the drop with the step number only. Kept and dropped each leave one receipt
+  (`suggestion_kept`, `suggestion_dropped`) without text.
+- **Asking again replaces.** Starting a pair again deletes that pair's earlier suggestions the owner had not adopted.
+- **Adopt** appends `Adopted from <author>'s "<title>": <what>` to the owner's notes on the workflow through the
+  catalog's correction path (`catalog.correct`, which also sets `needsWorkflowReview` and `correctedAt`, as the
+  console's Correct does); nothing is shared and the review status is unchanged. **Dismiss** deletes the suggestion.
+  **Keep as a draft** records a teammate's skill id and when; nothing is installed.
+- **What removes suggestions.** Every scan and unpin reconciles the store with the library: an item that left
+  (withdrawn, unpinned) takes its suggestions, runs and kept mark with it, and an updated item keeps a suggestion only
+  if the quote is still in its step. Forget of a range deletes every suggestion on a workflow citing the range; a new
+  exclusion every one citing a purged moment; retention every one whose own step's evidence expired (the whole
+  workflow's, for a new step); all three also delete those whose workflow the catalog scrubbed after they were made.
+- **Reads change nothing.** No GET route (nor the preview) writes a file, a receipt or an event; a suggestion whose
+  item left the library before the next scan is hidden, not deleted, until that scan.
+- **Library matches.** A teammate's workflow is "the same job" as one of yours at token overlap 0.3 or more; a skill
+  when half of its name and description words appear in one of your workflows' title, description and step names.
+  Only your reviewed, current workflows are matched.
+- **The sandbox.** `memoryd dev` creates the team once (`<home>/sandbox-team/sample.json`): Nina Okafor and Tomas Reyes
+  with real identities and homes of their own, a space in `<home>/team-space`, the owner (Jordan Avery) joined and
+  everyone pinned, and their items shared through the real preview and confirm path. `fixtures/team_suggest_run.json`
+  is a hand-written run (not captured from a model) replayed through a scripted driver with the run's own token.
