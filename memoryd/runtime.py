@@ -496,4 +496,9 @@ def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capt
     # The routines' log: labels may quote a search query or a draft title, notes are the model's words.
     rt.stores.register("routines", holds="memory", forget=rt.routines.forget_range, reconcile=rt.routines.reconcile,
                        paths=lambda: [p for p in (rt.routines.log.path,) if p.exists()])
+    # Automate my work: proposals, approved automations and their results (after the index: it checks what is gone).
+    from .automate import AutomationService
+
+    auto = AutomationService.for_runtime(rt, notify=macos_banner if want_notify and sys.platform == "darwin" else None)
+    rt.stores.register("automations", holds="memory", forget=auto.forget_range, reconcile=auto.reconcile, paths=auto.store_paths)
     return rt

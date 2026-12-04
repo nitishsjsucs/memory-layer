@@ -1,0 +1,74 @@
+{
+ "description": "The automation finder's run on the sample week (fixtures/work_week.json), written for the sandbox so the guided demo needs no model. `{workflow}` is the reviewed refund workflow's id.",
+ "calls": [
+  {
+   "tool": "automation_workspace",
+   "args": {
+    "action": "context"
+   }
+  },
+  {
+   "tool": "find_workflows",
+   "args": {
+    "purpose": "find_automations"
+   }
+  },
+  {
+   "tool": "activity_summary",
+   "args": {
+    "purpose": "find_automations"
+   }
+  },
+  {
+   "tool": "get_workflow",
+   "args": {
+    "purpose": "find_automations",
+    "workflow_id": "{workflow}"
+   }
+  },
+  {
+   "tool": "search_memory",
+   "args": {
+    "purpose": "find_automations",
+    "query": "refund approval finance charge",
+    "time_range": "last_7d",
+    "limit": 8
+   }
+  },
+  {
+   "tool": "automation_workspace",
+   "args": {
+    "action": "propose",
+    "proposal": {
+     "action": "create",
+     "workflow_id": "{workflow}",
+     "steps": [
+      2,
+      3
+     ],
+     "title": "Refund approval cases for finance",
+     "does": "Once a week it reads the last 7 days of refund tickets and #finance messages, finds the refunds whose card charge differed from the order total, and lists where each one stands.",
+     "result": "A short Markdown list: one line per refund that needed finance's approval (ticket, order, both amounts, finance's answer, whether it was issued), then a count of cases still waiting.",
+     "benefit": "Approval cases are in one list before the weekly refunds review instead of being pieced together from tickets and Slack threads.",
+     "owner_keeps": [
+      "Deciding the refund amount",
+      "Issuing any refund",
+      "Replying to customers",
+      "Posting in #finance or #support"
+     ],
+     "schedule": "weekly",
+     "schedule_reason": "Refund requests came in on several days each week, and finance reviews approval cases weekly.",
+     "tools": [
+      "search_memory",
+      "recent_activity"
+     ],
+     "prompt": "Find the refund cases from the last 7 days where the card charge differed from the order total, so the amount needed finance's approval, and say where each one stands.\n\n1. Call search_memory with query \"refund approval charge order total\", time_range \"last_7d\", limit 10.\n2. Call search_memory with query \"refund issued\", time_range \"last_7d\", limit 10, to see which of those refunds were issued and for how much.\n3. Only if a case's answer from finance is unclear, call recent_activity with app \"Slack\", a start just before that case and limit 5.\n\nA case counts only when the text shows a refund whose card charge and order total differ, or someone asking finance which amount to refund. A refund issued for the full order total with no question asked is not a case.\n\nWrite the result as:\n\n# Refund approval cases, last 7 days\n\nOne line per case: - {ticket} · {order_id} · charge {charge} vs order total {order_total} · finance: {answer, or \"no answer yet\"} · refund: {amount issued, or \"not issued yet\"}\n\nThen one line: \"{n} case(s); {m} still waiting on finance.\"\n\nIf there are none, write only: \"No refund needed finance's approval in the last 7 days.\" ",
+     "success_test": "The first result lists at least one refund from the last week where the charge differed from the order total, with finance's answer, or says plainly that there were none.",
+     "coverage": "No automation covers the refund workflow yet.",
+     "confidence": "medium"
+    }
+   }
+  }
+ ],
+ "text": "I proposed a weekly list of refund approval cases for finance, from the refund workflow's charge check and refund steps."
+}

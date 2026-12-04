@@ -74,6 +74,9 @@ class Routines:
         self.settings_path = self.dir / "settings.json"
         self.log = RoutineLog(self.dir, legacy_cycles)
         self.groups: dict[str, GroupRunner] = {}
+        # Told of every run as it begins: hook(routine, record) may return a callable that gets the RunResult (or None)
+        # once the run has ended and been logged, before the end is announced (automations keep their results this way).
+        self.hooks: list[Callable[[Routine, dict], Callable[[runner.RunResult | None], None] | None]] = []
         self._lock = threading.RLock()
         self._slot: str | None = None  # the routine id or group holding the one model-using slot
         self._active: dict[str, _Active] = {}
@@ -92,6 +95,34 @@ class Routines:
 
     def members(self, switch: str) -> list[Routine]:
         return [r for r in self.declared.values() if r.switch == switch]
+
+    def reload(self, purposes) -> None:
+        """Read every root again (the owner approved, changed or deleted a routine of their own). A routine that is no
+        longer declared, or was refused this time, loses its token; a running one keeps running until it ends."""
+        loaded = load(default_roots(self.home), purposes=purposes)
+        with self._lock:
+            gone = [r for rid, r in self.declared.items() if rid not in loaded.routines]
+            self.declared, self.refused = loaded.routines, loaded.refused
+        for r in gone:
+            self.clients.revoke(r.client_id)
+
+    def drop(self, rid: str) -> None:
+        """Forget a routine of the owner's that was deleted: stop it, revoke its token, and drop its switch and its runs
+        (their closing notes hold the model's words). Its file is the caller's to remove first."""
+        r = self.declared.get(rid)
+        if r is not None and r.origin != "owner":
+            raise ValueError("only a routine of the owner's can be deleted")
+        if rid in self._active:
+            self.stop(rid)
+        with self._lock:
+            self.declared.pop(rid, None)
+            s = self._settings()
+            if rid in (s.get("switches") or {}):
+                del s["switches"][rid]
+                write_json(self.settings_path, s)
+        if r is not None:
+            self.clients.revoke(r.client_id)
+        self.log.clear([rid])
 
     def add_group(self, name: str, group: GroupRunner) -> None:
         if not self.members(name):
@@ -197,6 +228,12 @@ class Routines:
         with self._lock:
             self._active[routine.id] = _Active(routine.id, stop, rec["id"], threading.current_thread())
         self.publish(routine.id, "running")
+        after = []
+        for hook in self.hooks:
+            try:
+                after.append(hook(routine, rec))
+            except Exception:  # a hook never stops a run
+                pass
         args_of: list[tuple[str, dict]] = []
 
         def _call(tool, args):
@@ -226,6 +263,12 @@ class Routines:
                 self._active.pop(routine.id, None)
             self.log.finish(rec, ended, iso(self.clock()), text=res.text if res else None, cost=res.cost if res else None,
                             error=res.error if res else None)
+            for done in after:
+                try:
+                    if done:
+                        done(res)
+                except Exception:  # a hook never changes how a run ended
+                    pass
             self.publish(routine.id, ended)
 
     # ---------------------------------------------------------------- the owner's buttons

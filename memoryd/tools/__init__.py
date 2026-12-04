@@ -16,6 +16,7 @@ REGISTRY = Registry.collect(
     "memoryd.tools.workflows",
     "memoryd.tools.access",
     "memoryd.tools.workspace",
+    "memoryd.tools.automate",  # Automate my work: the automation finder's own tool
 )
 
 

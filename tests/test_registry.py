@@ -20,6 +20,7 @@ from .test_workflows import make_rt
 H = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json", "mcp-protocol-version": "2025-06-18"}
 PUBLIC = [t.name for t in REGISTRY if t.callers is None]
 INTERNAL = [t.name for t in REGISTRY if t.callers is not None]
+REVIEW = [t for t in INTERNAL if REGISTRY.tools[t].callable_by("workflow_review")]  # what a workflow agent sees besides PUBLIC
 
 
 @pytest.fixture
@@ -36,16 +37,16 @@ def rpc(c, token, method, params=None, id=1):
 
 
 def test_the_registry_splits_agents_tools_from_internal_ones():
-    assert PUBLIC and INTERNAL == ["workflow_workspace"]
+    assert PUBLIC and REVIEW == ["workflow_workspace"] and "workflow_workspace" in INTERNAL
     assert set(REGISTRY.tools["workflow_workspace"].callers) == {client_id(t) for t in TASKS}
     assert [t.name for t in REGISTRY.visible_to(None)] == PUBLIC == [t.name for t in REGISTRY.visible_to("cursor")]
-    assert [t.name for t in REGISTRY.visible_to("workflow_review")] == PUBLIC + INTERNAL
+    assert [t.name for t in REGISTRY.visible_to("workflow_review")] == PUBLIC + REVIEW
 
 
 def test_the_server_lists_exactly_the_registry_for_each_caller(rt):
     outside, wf = rt.clients.mint("cursor"), rt.clients.mint("workflow_review", "Review")
     with TestClient(build_app(rt, "mlc_t"), base_url="http://127.0.0.1:7341") as c:
-        for token, want in ((outside, PUBLIC), (None, PUBLIC), ("ml_not-a-token", PUBLIC), (wf, PUBLIC + INTERNAL)):
+        for token, want in ((outside, PUBLIC), (None, PUBLIC), ("ml_not-a-token", PUBLIC), (wf, PUBLIC + REVIEW)):
             init = rpc(c, token, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}})
             assert init["instructions"] == REGISTRY.instructions(tuple(REGISTRY.tools[n] for n in want))
             tools = rpc(c, token, "tools/list")["tools"]
@@ -84,7 +85,7 @@ def test_replay_and_the_sandbox_call_exactly_what_the_callers_server_lists(rt, t
     outside, wf = rt.clients.mint("cursor"), rt.clients.mint("workflow_review", "Review")
     assert call_tool(rt.gate, outside, "workflow_workspace", {"action": "context"}) == {"ok": False, "error": "unknown tool workflow_workspace"}
     assert call_tool(rt.gate, wf, "workflow_workspace", {"action": "context"})["ok"] is True
-    for name in PUBLIC + INTERNAL:  # every listed tool reaches the gate (no "unknown tool") for a workflow agent
+    for name in PUBLIC + REVIEW:  # every listed tool reaches the gate (no "unknown tool") for a workflow agent
         assert call_tool(rt.gate, wf, name, {"action": "context", "query": "refund", "workflow_id": "x"}) != {"ok": False, "error": f"unknown tool {name}"}
     assert call_tool(rt.gate, wf, "delete_everything", {}) == {"ok": False, "error": "unknown tool delete_everything"}
 
