@@ -5,6 +5,7 @@ import { cn } from "@/lib/utils"
 import { EmptyState, Field, Pill, SectionLabel, SourceDot, SourceIcon } from "@/components/bits"
 import { LensItemCard } from "@/components/consent-card"
 import { ErrorBlock, StaleNote, type StaleInput } from "@/components/states"
+import { MomentFrame } from "@/components/frames/moment-frame"
 import { Highlighted } from "./results-list"
 
 export function LensPanel({
@@ -189,6 +190,7 @@ export function MomentPanel({
                 <p className="truncate text-xs text-muted-foreground">{moment.window ?? moment.domain ?? SOURCE_LABEL[moment.source]}</p>
               </div>
             </div>
+            <MomentFrame moment={moment} />
             <div className="rounded-md border bg-muted/40 px-3 py-2 text-[12.5px] leading-relaxed break-words whitespace-pre-wrap">
               <Highlighted text={moment.text} q={q} />
             </div>

@@ -47,6 +47,7 @@ from typing import Callable
 
 from ..db import iso
 from ..files import read_json, secure_dir, write_atomic, write_json
+from . import frame_layout as frames
 from . import workspace as wsm
 from .distinctive import found, identifiers, vocabulary
 from .evidence import (EVIDENCE_KEYS, NOTE_NO_PROCEDURE, NOTE_NO_SEQUENCE, NOTE_ONE_DAY, EvidenceError, OUTPUT_CONTRACT, Resolver,
@@ -950,6 +951,14 @@ class WorkflowCatalog:
                 w.pop("reviewReset", None)
             if isinstance(body.get("review_note"), str):
                 w["reviewNote"] = body["review_note"].strip()[:4000]
+            if "frame_layout" in body:  # the owner's frame order: references only (workflows/frame_layout.py)
+                try:
+                    layout = frames.clean(body["frame_layout"], frames.frame_refs(w))
+                except frames.LayoutError as e:
+                    raise CatalogError(str(e)) from e
+                w.pop(frames.KEY, None)
+                if layout is not None:
+                    w[frames.KEY] = layout
             if w == before:
                 return w
             w["userEdits"] = edits
@@ -1081,9 +1090,11 @@ class WorkflowCatalog:
                     wanted = identifiers(t for r in records for t in _agent_text(r) if isinstance(t, str))
                     wanted |= identifiers(_prose([d.get("payload") for d in drafts]))
                     rm.doomed, rm.tokens = self.sources.doomed(*rm.span, wanted)
-                moments = self.sources.moments(set().union(*(cited_refs(r) for r in records)))
+                moments = self.sources.moments(set().union(*(cited_refs(r) | frames.layout_refs(r) for r in records)))
                 rm.live, rm.sources = set(moments) - rm.doomed, self.sources
             gone = {id(r): _scrub(r, rm) for r in records}
+            for r in records:  # the owner's frame order keeps only frames memory still holds
+                frames.prune(r, lambda ref: rm.status({"ref": ref}) is None)
             quoted_words = vocabulary(q for r in records for q in _quotes(r))  # every quote that stays
             held: dict[str, bool] = {}
 
@@ -1230,7 +1241,7 @@ def reconcile(previous: dict, updates: list[dict], through: str, *, by: str, now
             if edits.get("stages"):
                 w["stages"] = prior.get("stages")
             for k in ("userCorrection", "userEdits", "userEditedAt", "reviewStatus", "reviewNote", "reviewReset", "archived",
-                      "createdAt", "correctedAt"):
+                      "createdAt", "correctedAt", frames.KEY):
                 if k in prior:
                     w[k] = prior[k]
             w["revision"] = int(prior.get("revision") or 0) + 1

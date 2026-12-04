@@ -1,9 +1,10 @@
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 import { ChevronDown, ChevronRight, Quote, TriangleAlert } from "lucide-react"
 import type { CatalogWorkflow, ProcedureItem, Sharing, Stage } from "@/lib/api"
 import { dayKey, fmtWhen } from "@/lib/format"
 import { href } from "@/lib/hooks"
 import { Pill, SectionLabel } from "@/components/bits"
+import { StepFrames } from "@/components/frames/step-frames"
 import { KIND, plural } from "./labels"
 
 /** Why a step is not shared on its own, when the workflow otherwise is: its evidence is gone. */
@@ -29,6 +30,7 @@ export function StepsCard({ w, sharing }: { w: CatalogWorkflow; sharing?: Sharin
             last={i === w.stages.length - 1}
             shared={sharing?.steps?.[i]}
             renamed={w.textRemoved?.renamed.includes(`stages[${i}].name`) ? why : null}
+            frames={<StepFrames w={w} stage={s} index={i} />}
           />
         ))}
       </ol>
@@ -47,6 +49,7 @@ function StageRow({
   last,
   shared,
   renamed,
+  frames,
 }: {
   s: Stage
   n: number
@@ -55,6 +58,8 @@ function StageRow({
   shared?: boolean
   /** Its name was replaced with "Step N" because the name repeated a detail found only in this. */
   renamed: string | null
+  /** The screenshots behind this step's evidence (owner only), shown while the step is open. */
+  frames?: ReactNode
 }) {
   const [open, setOpen] = useState(n === 1)
   const bodyId = `stage-${n}`
@@ -110,6 +115,7 @@ function StageRow({
             ))}
           </ul>
         )}
+        {open && frames}
       </div>
     </li>
   )
