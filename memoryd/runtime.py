@@ -496,4 +496,11 @@ def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capt
     # The routines' log: labels may quote a search query or a draft title, notes are the model's words.
     rt.stores.register("routines", holds="memory", forget=rt.routines.forget_range, reconcile=rt.routines.reconcile,
                        paths=lambda: [p for p in (rt.routines.log.path,) if p.exists()])
+    # Skill learning: learned skill drafts under <home>/skills/ and the learner's tools' service (memoryd/skills/).
+    # Registered after the index: a draft whose evidence moment Forget, an exclusion or retention took is deleted.
+    from .skills import SkillLearning
+
+    rt.skills = gate.skills = SkillLearning.for_runtime(rt)
+    rt.stores.register("skills", holds="memory", forget=rt.skills.forget_range, reconcile=rt.skills.reconcile,
+                       paths=rt.skills.store_paths)
     return rt

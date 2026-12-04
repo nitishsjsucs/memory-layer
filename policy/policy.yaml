@@ -97,6 +97,9 @@ purposes:
       max_items: 8
       max_chars: 2500
       redact: [EMAIL, PHONE, API_KEY, CARD]
+  # Skill learning: Memory Layer's own skill learner only (no consent_grant, so no outside agent can ask for it).
+  skill_learning:
+    description: "Learn small reusable skills for your agents from methods you repeat (drafts you review)"
 
 clients:
   cursor:
@@ -161,3 +164,19 @@ clients:
   workflow_maintain:
     grants:
       workflow_mapping: *workflow_agents
+
+  # Skill learning: Memory Layer's skill learner (Skills in the console). It has no token, so no access, until you turn
+  # it on or press Run; then it sends what this scope releases to Claude Haiku (through your own Claude Code login).
+  # Seven days, so a method seen on two different days can be found; never your chats with other AI tools.
+  ml_skill_learner:
+    grants:
+      skill_learning:
+        sources: [screen, input]
+        allow_apps: [Google Chrome, Safari, Arc, Slack, Terminal, iTerm2, Code, Cursor, Linear, Notion]
+        allow_url_domains: [orbitpay.dev, stripe.com, github.com, gitlab.com, atlassian.net, linear.app, notion.so, figma.com]
+        deny_window_globs: ["*bank*", "*1password*", "*private*", "*incognito*", "*.env*", "*secret*"]
+        max_lookback_hours: 168
+        fields: [time, source, app, window, text]
+        max_items: 20
+        max_chars: 8000
+        redact: [EMAIL, PHONE, API_KEY, CARD]

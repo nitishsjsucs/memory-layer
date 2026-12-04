@@ -79,6 +79,24 @@ def skill_targets(home: Path) -> list[Path]:
     return [home / rel for rel in AGENT_SKILL_DIRS if rel == ".claude/skills" or (home / rel).parent.exists()]
 
 
+def skill_body(name: str, description: str, instructions: str) -> str:
+    """The SKILL.md an install writes (also what the Skills screen compares an installed file with)."""
+    return f"---\nname: {name}\ndescription: {json.dumps(description)}\n---\n\n{instructions}\n"
+
+
+def write_skill(home: Path, name: str, body: str, marker: str, link: dict) -> list[str]:
+    """The one install path: SKILL.md into a folder named `name` in each of skill_targets(home), with a small file
+    (`marker`, ids only) linking it back to where it came from. Returns the files written."""
+    written = []
+    for root in skill_targets(home):
+        target = root / name / "SKILL.md"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(body, encoding="utf-8")
+        (target.parent / marker).write_text(json.dumps(link))
+        written.append(str(target))
+    return written
+
+
 def variables_view(w: dict) -> list[dict]:
     """The owner's variables as exports show them: name, kind, description and where each is used (field labels)."""
     return [{"name": v.get("name"), "kind": v.get("kind"), "description": v.get("description") or "",
@@ -267,18 +285,16 @@ class Drafts:
                 n += len(gone)
         return n
 
+    def skills(self) -> dict:
+        """Every skill draft made from a workflow, by workflow id (the Skills screen lists them all)."""
+        return self._load(self.skills_path)
+
     def install_skill(self, wid: str, home: Path) -> dict:
         d = self.skill(wid)
         if not d:
             raise KeyError(wid)
-        body = f"---\nname: {d['name']}\ndescription: {json.dumps(d['description'])}\n---\n\n{d['instructions']}\n"
-        written = []
-        for root in skill_targets(home):
-            target = root / d["name"] / "SKILL.md"
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(body, encoding="utf-8")
-            (target.parent / ".memorylayer-workflow.json").write_text(json.dumps({"workflowId": wid, "installedAt": iso(self.clock())}))
-            written.append(str(target))
+        written = write_skill(home, d["name"], skill_body(d["name"], d["description"], d["instructions"]),
+                              ".memorylayer-workflow.json", {"workflowId": wid, "installedAt": iso(self.clock())})
         data = self._load(self.skills_path)
         data[wid]["installed"] = {"at": iso(self.clock()), "paths": written}
         self._save(self.skills_path, data)

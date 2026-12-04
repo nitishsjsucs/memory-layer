@@ -495,3 +495,6 @@ def register_control(mcp, rt, console_token: str) -> None:
     from .event_stream import register_events  # GET /v1/events: the console's live updates (server-sent events)
 
     register_events(mcp, rt, console_token)
+    from .skills.routes import register_skills  # skill learning: /v1/skills (the Skills screen), /v1/demo/skills/replay
+
+    register_skills(mcp, rt, console_token)

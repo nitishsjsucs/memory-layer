@@ -16,6 +16,7 @@ REGISTRY = Registry.collect(
     "memoryd.tools.workflows",
     "memoryd.tools.access",
     "memoryd.tools.workspace",
+    "memoryd.tools.skills",  # skill learning: the skill learner's skill_inventory and skill_save
 )
 
 
