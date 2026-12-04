@@ -10,6 +10,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { Pill } from "@/components/bits"
 import { GRADE, minutes, REVIEW } from "./labels"
 import { markerLines, sharingText } from "./markers"
+import { VariableText } from "./variables"
 
 type Fields = Pick<CatalogWorkflow, "title" | "description" | "trigger" | "outcome">
 
@@ -75,7 +76,7 @@ export function Header({ w, sharing, onChanged }: { w: CatalogWorkflow; sharing?
           <div className="flex items-start gap-2">
             <div className="min-w-0 flex-1">
               <h2 className="text-[16px] leading-snug font-semibold">
-                {w.title}
+                <VariableText text={w.title} field="title" />
                 {edited.title && <span className="ml-2 align-middle text-xs font-normal text-muted-foreground">edited by you</span>}
               </h2>
               {w.textRemoved?.renamed.includes("title") && w.title === "Untitled workflow" && (
@@ -84,7 +85,9 @@ export function Header({ w, sharing, onChanged }: { w: CatalogWorkflow; sharing?
                   {w.textRemoved.reason === "excluded" ? "an app or site you excluded" : "a time you forgot"}. Use the pencil to name it.
                 </p>
               )}
-              <p className="mt-1 text-[12.5px] text-muted-foreground">{w.description}</p>
+              <p className="mt-1 text-[12.5px] text-muted-foreground">
+                <VariableText text={w.description} field="description" />
+              </p>
             </div>
             <Button
               size="icon-xs"
@@ -99,12 +102,12 @@ export function Header({ w, sharing, onChanged }: { w: CatalogWorkflow; sharing?
           <div className="mt-3 grid gap-2 text-[12.5px] sm:grid-cols-[1fr_auto_1fr] sm:items-center">
             <div className="rounded-lg border bg-background/60 px-3 py-2">
               <div className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Starts when</div>
-              {w.trigger}
+              <VariableText text={w.trigger} field="trigger" />
             </div>
             <ArrowRight className="mx-auto hidden size-4 text-muted-foreground sm:block" aria-hidden />
             <div className="rounded-lg border bg-background/60 px-3 py-2">
               <div className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Ends with</div>
-              {w.outcome}
+              <VariableText text={w.outcome} field="outcome" />
             </div>
           </div>
         </>

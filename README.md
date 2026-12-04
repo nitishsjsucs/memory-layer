@@ -170,15 +170,18 @@ memoryd/
     catalog.py      catalog.json: atomic publish, stable ids, owner edits and corrections kept, history, forget
     agents.py       the discovery cycle: which of the four agents runs next; record and replay
     prompts/        the agents' instructions
+    variables.py    inputs and outputs: values in the text become {name} references; checks agents' suggestions
     release.py      what an outside agent may see of a workflow, by its own scope
     activity.py     work sessions and the activity overview the agents start from
     drafting.py     Markdown export, skill and guide drafts, skill install
+    frame_layout.py the owner's order and hidden frames on a workflow's steps (references only)
   routines/       Memory Layer's own agents: one file declares each (builtin/), one runner (Claude Code headless, its
                   own process group), the switchboard and schedule, and their log; `ask` for one structured question
   consent.py      consent queue: pending → approved/denied, expiry, once, revoke
   receipts.py     hash-chained receipts table
   ledger.py       ledger.sqlite (receipts, consent, pause)
   control.py      Control API v1 for the console
+  frames.py       the screenshot behind a moment, fetched for the owner only (never an agent, a model or a share)
   server.py       MCP (one tool list per caller) + Control API app (loopback, CORS for the console only)
   bridge.py       `memoryd bridge`: stdio MCP for agents that launch a command, forwarding to memoryd
   runtime.py      wiring, background ingest, notifications

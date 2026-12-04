@@ -9,13 +9,14 @@ from functools import wraps
 
 import anyio
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 
 from . import console_views as views
 from .capture import parse_ts
 from .consent import DURATIONS, ConsentError
 from .connect import connect_snippets
 from .db import iso
+from .frames import FRAME_HEADERS, NO_STORE, THUMBNAIL_WIDTH, FrameError, Frames
 from .own_agents import is_reserved, kind as client_kind
 from .policy import describe_access, scope_lines
 from .workflows import release as wfrel
@@ -311,7 +312,8 @@ def register_control(mcp, rt, console_token: str) -> None:
                 "lastReviewedAt": w.get("lastReviewedAt"), "createdAt": w.get("createdAt"), "revision": w.get("revision"),
                 "lastChangedBy": w.get("lastChangedBy"), "reviewReset": w.get("reviewReset"),
                 "evidenceDeleted": w.get("evidenceDeleted"), "evidenceExpired": w.get("evidenceExpired"),
-                "textRemoved": w.get("textRemoved"), "userEditedAt": w.get("userEditedAt"), "sharing": views.sharing(w)}
+                "textRemoved": w.get("textRemoved"), "userEditedAt": w.get("userEditedAt"), "sharing": views.sharing(w),
+                "variables": len(w.get("variables") or []), "variableSuggestions": len(w.get("variableSuggestions") or [])}
 
     def found(wid: str) -> dict:
         w = cat.get(wid)
@@ -436,6 +438,12 @@ def register_control(mcp, rt, console_token: str) -> None:
     def workflow_edit(request, body):
         return {"workflow": cat.owner_record(cat.edit(request.path_params["wid"], body))}
 
+    @route("/v1/workflows/{wid}/variables", ["POST"])
+    def workflow_variables(request, body):
+        """The owner's inputs and outputs: one operation per call (create, update, add_example, remove_example, apply,
+        delete, accept, dismiss). Agents never reach this route."""
+        return {"workflow": cat.owner_record(cat.variable(request.path_params["wid"], body))}
+
     @route("/v1/workflows/{wid}/correct", ["POST"])
     def workflow_correct(request, body):
         return {"workflow": cat.owner_record(cat.correct(request.path_params["wid"], body.get("correction"), body.get("answers")))}
@@ -461,3 +469,25 @@ def register_control(mcp, rt, console_token: str) -> None:
             raise ValueError("agent and purpose are required")
         return gate.lens(body["agent"], body["purpose"], q=body.get("q"), time_range=body.get("time_range"),
                          view_from=_ts(body.get("from")), view_to=_ts(body.get("to")))
+
+    # ---------------------------------------------------------------- frames: pixels, for the owner only (memoryd/frames.py)
+    frames = Frames(rt.index, rt.capture, lambda: rt.policy(), lambda: rt.clock(), sample_frames=bool(getattr(s, "demo", False)))
+
+    async def frame(request: Request):
+        """The screenshot behind a moment, by its reference: the image, or with /thumbnail a smaller one (`width`
+        64-1920, default 384). Console token only; not an MCP tool, and never part of any JSON response."""
+        tok = bearer(request.headers)
+        if not (tok and hmac.compare_digest(tok, console_token)):
+            return JSONResponse({"error": "unauthorized"}, status_code=401, headers=NO_STORE)
+        width = None
+        if request.url.path.endswith("/thumbnail"):
+            raw = request.query_params.get("width") or str(THUMBNAIL_WIDTH)
+            width = int(raw) if raw.isdigit() else 0
+        try:
+            f = await anyio.to_thread.run_sync(lambda: frames.get(request.path_params["ref"], width=width))
+        except FrameError as e:
+            return JSONResponse(e.body(), status_code=e.status, headers=NO_STORE)
+        return Response(f.data, media_type=f.content_type, headers=FRAME_HEADERS)
+
+    mcp.custom_route("/v1/frames/{ref}", methods=["GET"])(frame)
+    mcp.custom_route("/v1/frames/{ref}/thumbnail", methods=["GET"])(frame)

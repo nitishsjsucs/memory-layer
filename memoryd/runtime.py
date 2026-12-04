@@ -161,7 +161,7 @@ class Runtime:
 
     def _forget_workflows(self, start: datetime, end: datetime) -> dict | None:
         """The workflow side of Forget: citations and drafts, skill drafts and guides built from changed workflows, and
-        the queries and closing notes in the agents' last-run log."""
+        the queries and closing notes in the routines' log (every routine's runs, the workflow cycle among them)."""
         wf = self.catalog.forget(start, end, self._retention_cutoff()) if self.catalog is not None else None
         return self._after_workflow_removal(wf, scrub_log=True)
 
