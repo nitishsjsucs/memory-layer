@@ -39,7 +39,8 @@ seconds stays cheap however large the index grows.
 `agents` counts active outside agents only (see [Memory Layer's own agents](#memory-layers-own-agents)). `workflows` is
 the catalog's revision, its current (not archived) workflows, how many are not reviewed, and whether the workflow
 agents are running; the catalog is parsed once per change of its file, so this too is cheap to poll. The console
-refetches catalog views when `revision` moves, instead of polling the catalog.
+refetches catalog views on a `catalog` event (see [Live updates](#live-updates-event-stream)), or when `revision`
+moves while the event stream is down, instead of polling the catalog.
 
 `GET /v1/home` → everything the console's Home screen needs that the status does not, in one read (it changes nothing):
 
@@ -124,6 +125,47 @@ anything or writing a receipt:
 
 When a pass purges moments under a new exclusion rule (`purged`) or retention expires them, the workflow catalog is
 reconciled in the same pass (see [When evidence goes](#when-evidence-goes)).
+
+## Live updates (event stream)
+
+`GET /v1/events` (console token only) → `text/event-stream`: memoryd's change signals (`memoryd/events.py`) as they
+are published, so the console refetches what changed instead of polling. One connection per console window.
+
+```
+retry: 2000
+
+id: 3f9a1c2b.41
+event: hello
+data: {"resumed":false,"heartbeat_s":15.0}
+
+id: 3f9a1c2b.42
+event: receipt
+data: {"seq":42,"kind":"receipt","at":1796359653.87,"receipt_seq":117,"client_id":"cursor","tool":"search_memory","decision":"allow"}
+
+: keep-alive
+```
+
+- Each event's `event` is its kind (`ingest`, `receipt`, `consent`, `pause`, `forget`, `catalog`, `routine`,
+  `assistant`, `team`) and its `data` is the bus event exactly as published. The route adds nothing, and the bus
+  refuses content keys (text, quotes, queries, window titles, URLs, titles, labels, details, notes), so no event carries
+  content. The console reads the details through the routes above.
+- `id` is `<boot>.<seq>`: `boot` is new every time memoryd starts, `seq` is the bus's sequence number.
+- `hello` opens every connection; its id is where the stream starts. On reconnect, send the last id seen as
+  `Last-Event-ID`. `resumed: true`: every event after it follows, none lost (memoryd keeps the last 500). `false` (a
+  first connection, memoryd restarted, or more was missed than it keeps): treat everything as stale once.
+- A `: keep-alive` comment follows `heartbeat_s` seconds without an event. A client that hears nothing for a few
+  heartbeats should reconnect. When the client goes away its subscription is dropped at once; when memoryd shuts down,
+  open streams end within a second.
+- `401 {"error": "unauthorized"}` without the console token (an agent's token is refused too). `429` past 16 open
+  streams.
+- Authentication: a browser's `EventSource` cannot send headers, and the token must never sit in a URL. The console
+  reads the stream with `fetch` and a stream reader, sending the same `Authorization` header as every other call (Tauri
+  adds it; in the browser the dev proxy does) and its own `Last-Event-ID`. There is no second credential, such as a
+  ticket, that could leak, expire or be replayed.
+- Not announced (the console's status poll, every 30 s while the stream is live, covers them): capture health and
+  recording state, CPU figures, an agent connected or revoked outside the console, a policy file reload, a timed pause
+  running out, ingest passes that added nothing (including purges and expiry), and the workflow agents' own state
+  changes (`routine` is declared but not yet published).
 
 ## Agents
 
@@ -227,6 +269,13 @@ A receipt:
 - `workflow_workspace` receipts carry `action` (and `draft_id` or `workflow_id` when the call named one), `grant`,
   `masked`, and in `released` every moment the answer cites (a draft's or workflow's evidence), with the size of the
   quote released from it. The workspace is the agents' own working state, so it is not charged to a budget.
+- `get_context` receipts are one per call, like any reading tool. `released` lists every moment the answer drew on
+  once (whichever parts drew on it, with all their characters); `derived_from.parts` breaks it down by part, in answer
+  order: `{"workflows": {"items", "chars", "truncated", "released": [{"ref", "chars"}], "catalog_revision", "workflows":
+  [ids released], "matched", "not_reviewed"?, "outside_scope"?}, "recent": {"items", "chars", "truncated", "released",
+  "matched"}, "memory": {…}}`. The parts' `chars` add up to `budget.chars`. `withheld` counts moments only (the memory
+  part's search over the whole window); held-back workflows are counted under their part, never named. The task is
+  hashed into `query_sha256`, never stored.
 - `my_access` calls leave receipts too: `tool` is `my_access` and `released` is empty.
 - Receipts never contain the query text or the released text.
 
@@ -707,7 +756,7 @@ never uses the real data folder). `GET /v1/status` reports `"demo": true` there,
 "Guided demo" button.
 
 `POST /v1/demo/agent` body `{"agent": "cursor" | "claude_desktop" | any other id for an unregistered agent,
-"tool": any tool that agent's MCP server lists ("search_memory" | "recent_activity" | "activity_summary" | "reconstruct_day" | "find_workflows" | "get_workflow" | "my_access" | "request_access"),
+"tool": any tool that agent's MCP server lists ("get_context" | "search_memory" | "recent_activity" | "activity_summary" | "reconstruct_day" | "find_workflows" | "get_workflow" | "my_access" | "request_access"),
 "args": {…the tool's arguments…}}` →
 `{"agent", "tool", "args", "result": <exactly what the MCP tool returns>, "receipt": <the receipt it left>}`. It runs the
 same gate code as the MCP tools, with the sandbox agent's own token, and every argument reaches the tool. A tool the

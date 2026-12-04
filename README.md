@@ -71,7 +71,7 @@ Without capture running, serve the sample day on the real contract: `uv run memo
 | `memoryd pause [--minutes 15]` / `memoryd resume` | deny every agent request, stop ingest, and stop the capture service's recording |
 | `memoryd receipts [--tail N] [--verify] [--export f.jsonl]` | read, verify or export the receipt chain |
 | `memoryd service install` / `uninstall` / `status` | start `memoryd` and the capture service at login (macOS LaunchAgents, logs in `~/.memorylayer/logs`); `--dry-run` shows the files |
-| `memoryd eval [--out docs/eval]` | the Phase 3 evaluation: 5 systems × 56 queries on a seeded corpus (leaks, recall, latency); see [docs/eval/report.md](docs/eval/report.md) |
+| `memoryd eval [--out docs/eval]` | the Phase 3 evaluation: 5 systems × 56 queries on a seeded corpus (leaks, recall, latency); see [docs/eval/report.md](docs/eval/report.md). With `--verifier`: the workflow verifier, every published quote and citation of the recorded run changed one way at a time (refused, dropped or let through, and why); see [docs/eval/verifier.md](docs/eval/verifier.md) |
 | `memoryd stats --seconds 30` | CPU and memory of memoryd and the capture service |
 | `memoryd revoke <agent>` | revoke an agent's token |
 
@@ -131,6 +131,12 @@ Forget deletes every moment whose span overlaps the range. App and window names 
 634 moments became 332, and 11,133 chunks became 5,627.
 
 MCP tools (declared once, in `memoryd/tools/`; the server, the stdio bridge, replay and the sandbox all derive from it):
+- `get_context(task, purpose, time_range?)`: start here. The context a task needs in one call, inside the agent's access
+  for that purpose: the reviewed workflow or two that best match the task (shaped by its access exactly as `find_workflows`
+  and `get_workflow` shape them, the best one in full when it fits), what the user did in the last 24 hours that relates
+  to it, and the most relevant moments. Each part says what it is, where it came from and which tool gives more. Matching
+  is the index's keyword and embedding search plus the catalog; no model. One admission, one budget (each part may
+  spend only its share of what the parts before it left, so none starves another), one receipt with a breakdown by part.
 - `search_memory(query, purpose, time_range?, limit?, start?, end?, app?)`: answer a question.
 - `recent_activity(purpose, time_range?, limit?, start?, end?, app?)`: "what was I just doing" (the last hour by
   default), oldest first; with `start`, read forward from that time (a session in full).
@@ -150,7 +156,10 @@ MCP tools (declared once, in `memoryd/tools/`; the server, the stdio bridge, rep
 
 To add a tool, write a module in `memoryd/tools/` that declares it in a `TOOLS` tuple (name, description, one-line
 summary, arguments, handler, both activity-label forms; see `memoryd/tools/registry.py`) and add the module's name to
-`REGISTRY` in `memoryd/tools/__init__.py`. The console's Control API is specified in
+`REGISTRY` in `memoryd/tools/__init__.py`. To add a part to `get_context` (what teammates published, say), write a
+class with the `ContextPart` shape in `memoryd/tools/context.py` (name, what, source, follow_up, weight, max_items and
+`gather(ask, rel, items) -> Found`) and call `register(part)` from a module memoryd imports at start-up; the tool,
+its budget division and its receipt need no change. The console's Control API is specified in
 [docs/control-api.md](docs/control-api.md); it uses a per-start token in `run/console.token`.
 
 ## Layout

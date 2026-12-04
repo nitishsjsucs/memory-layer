@@ -1,9 +1,10 @@
 import { useState } from "react"
-import { ChevronDown, Eraser, Pause, Play, PlugZap, RefreshCw, ShieldAlert } from "lucide-react"
+import { ChevronDown, Eraser, Pause, Play, PlugZap, Radio, RefreshCw, ShieldAlert } from "lucide-react"
 import { api, TRANSPORT, type ApiError, type Status } from "@/lib/api"
-import { refreshAppData, runAction, useAppState, useConnection } from "@/lib/app-data"
+import { POLL_MS, refreshAppData, runAction, useAppState, useConnection } from "@/lib/app-data"
 import { fmtIn, fmtNumber, fmtTime } from "@/lib/format"
 import { navigate, useNow } from "@/lib/hooks"
+import { useLiveState } from "@/lib/live"
 import { cn } from "@/lib/utils"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -35,6 +36,34 @@ export function statusText(s: Status | null, error: ApiError | null): string {
   return "Active"
 }
 
+const LIVE_TEXT = {
+  live: { text: "Live", title: "memoryd sends each change as it happens" },
+  connecting: { text: "Connecting updates…", title: `Opening memoryd's event stream; checking every ${POLL_MS / 1000} s meanwhile` },
+  down: { text: `Updates every ${POLL_MS / 1000} s`, title: `memoryd's event stream is down; checking every ${POLL_MS / 1000} s until it is back` },
+} as const
+
+/**
+ * Whether what the console shows is live: memoryd's event stream is open, or the console is polling while it is not.
+ * Hidden while memoryd itself is unreachable: the connection banner says so, and that it retries.
+ */
+export function LiveBadge({ className }: { className?: string }) {
+  const { online } = useConnection()
+  const live = useLiveState()
+  if (!online) return null
+  const { text, title } = LIVE_TEXT[live]
+  const Icon = live === "live" ? Radio : RefreshCw
+  return (
+    <span
+      role="status"
+      title={title}
+      className={cn("inline-flex items-center gap-1 whitespace-nowrap", live === "down" ? "text-warn-fg" : "text-muted-foreground", className)}
+    >
+      <Icon className="size-3.5 shrink-0" aria-hidden />
+      {text}
+    </span>
+  )
+}
+
 /** "Active · 1,846 moments · 3 agents" */
 export function StatusLine({ className }: { className?: string }) {
   const { error } = useConnection()
@@ -51,6 +80,7 @@ export function StatusLine({ className }: { className?: string }) {
           · {fmtNumber(moments)} moments · {agents} {agents === 1 ? "agent" : "agents"}
         </span>
       )}
+      <LiveBadge className="ml-auto shrink-0" />
     </div>
   )
 }

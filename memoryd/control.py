@@ -491,3 +491,7 @@ def register_control(mcp, rt, console_token: str) -> None:
 
     mcp.custom_route("/v1/frames/{ref}", methods=["GET"])(frame)
     mcp.custom_route("/v1/frames/{ref}/thumbnail", methods=["GET"])(frame)
+
+    from .event_stream import register_events  # GET /v1/events: the console's live updates (server-sent events)
+
+    register_events(mcp, rt, console_token)

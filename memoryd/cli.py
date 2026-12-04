@@ -98,6 +98,14 @@ def cmd_service(args) -> int:
 def cmd_eval(args) -> int:
     from pathlib import Path
 
+    if args.verifier:
+        from .verifier_eval import run_verifier_eval
+
+        run_verifier_eval(Path(args.out) if args.out else None, seed=args.seed)
+        if args.out:
+            print(f"Wrote {args.out}/verifier.md and verifier.json")
+        return 0
+
     from .embed import load_embedder
     from .evaluation import run_eval
 
@@ -773,6 +781,8 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--out", help="also write report.md and JSON results to this folder, e.g. docs/eval")
     sp.add_argument("--seed", type=int, default=295)
     sp.add_argument("--keyword-only", action="store_true", help="skip the hybrid (embedding) system")
+    sp.add_argument("--verifier", action="store_true",
+                    help="instead: the workflow verifier evaluation (mutated quotes and citations; writes verifier.md and verifier.json)")
     sp.set_defaults(fn=cmd_eval)
     sp = sub.add_parser("bridge", help="stdio MCP server that forwards to memoryd (for Claude Desktop); needs MEMORYLAYER_AGENT_TOKEN")
     sp.set_defaults(fn=cmd_bridge)

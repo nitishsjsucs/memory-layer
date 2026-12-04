@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from .registry import Registry, Tool
 
 REGISTRY = Registry.collect(
+    "memoryd.tools.context",
     "memoryd.tools.memory",
     "memoryd.tools.workflows",
     "memoryd.tools.access",

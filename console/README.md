@@ -56,7 +56,7 @@ pnpm build
 
 `src-tauri/` holds the Tauri 2 menu-bar shell. It builds with Rust 1.100 and Tauri 2.13. It was run on macOS 26
 (Apple silicon) against `memoryd dev` on 2 Dec 2026: the app starts, sits in the menu bar with no Dock icon, and its
-web views fetch the console token through `console_auth` and poll memoryd directly.
+web views fetch the console token through `console_auth` and call memoryd directly.
 
 What it does:
 
@@ -99,9 +99,10 @@ console/
                               (status, home, memory, agents, policy, receipts, consent, workflows, workflow-agents, demo);
                               `import { api } from "@/lib/api"` gets all of it
   src/lib/use-async.ts        data hook: last good data, out-of-order protection, identical answers keep identity
-  src/lib/live.ts             invalidation topics (named after memoryd's event kinds)
-  src/lib/app-data.tsx        shared store: 3 s /v1/status poll, pending consent, agents, policy; selector hooks;
-                              turns status changes into topics
+  src/lib/live.ts             invalidation topics (named after memoryd's event kinds) and the window's one event
+                              stream (GET /v1/events): live / connecting / down, `useLiveState()`
+  src/lib/app-data.tsx        shared store: /v1/status (30 s safety net while the stream is live, 3 s while it is
+                              down), pending consent, agents, policy; selector hooks; turns status changes into topics
   src/lib/tauri.ts            guarded Tauri calls (no-ops in the browser)
   src/views/popover.tsx       menu-bar popover
   src/views/console-layout.tsx  sidebar (from screens.tsx) + top bar (status, pause, forget)
@@ -120,9 +121,13 @@ console/
 ```
 
 Data rules: memoryd's field names are kept exactly as sent; names the console invents are camelCase. A screen fetches
-with `useAsync(fn, deps, { refreshOn: [topics] })` and refetches only when one of its topics is invalidated (today
-derived from the status poll; a memoryd event stream can call `invalidate(kind)` instead). Every panel shows a loading,
-empty and error state, and says when what it shows is not current.
+with `useAsync(fn, deps, { refreshOn: [topics] })` and refetches only when one of its topics is invalidated. Topics
+come from memoryd's event stream (`GET /v1/events`, docs/control-api.md): each event invalidates its kind, and every
+connect or reconnect invalidates everything once. The stream is read with `fetch`, so it carries the same bearer
+header as every other call and the token never goes in a URL. While the stream is live the status is polled every
+30 s as a safety net for what memoryd does not announce (agents, policy, capture health); while it is down the status
+is polled every 3 s and diffed into topics, as before. The top bar says which (Live, or Updates every 3 s). Every panel
+shows a loading, empty and error state, and says when what it shows is not current.
 
 ## Workflows
 
@@ -137,8 +142,8 @@ corrections for the agents), `reuse.tsx` (skill and guide drafts; Install says w
 writes first) and `history.tsx` (earlier versions). `agents-panel.tsx` shows the four workflow agents at work (activity,
 drafts and their handoffs, refused saves), with Update now, Stop, the model, automatic updates and "About your work".
 The first start on a Mac asks first and says what is sent where (`run-button.tsx`). `day.tsx` shows one day as work
-sessions named by workflow, with stars. `use-workflow-agents.ts` polls the agents and tells the catalog views when the
-catalog revision moves.
+sessions named by workflow, with stars. `use-workflow-agents.ts` follows the `routine` and `catalog` events (and, during
+a run, `receipt`, until memoryd publishes `routine`), polling every 2 s only while the event stream is down.
 
 ## Guided demo
 

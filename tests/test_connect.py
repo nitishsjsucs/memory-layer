@@ -42,7 +42,7 @@ def test_bridge_forwards_every_tool_with_the_agents_token():
                 return names, calls
 
         names, calls = asyncio.run(run())
-        assert names == ["activity_summary", "find_workflows", "get_workflow", "my_access", "recent_activity", "reconstruct_day", "request_access",
+        assert names == ["activity_summary", "find_workflows", "get_context", "get_workflow", "my_access", "recent_activity", "reconstruct_day", "request_access",
                                  "search_memory"]
         assert calls["my_access"]["agent"] == "claude_desktop"
         assert calls["search_memory"]["decision"] == "allow" and "[EMAIL]" in json.dumps(calls["search_memory"])

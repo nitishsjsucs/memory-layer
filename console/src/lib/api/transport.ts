@@ -143,6 +143,49 @@ export async function requestRaw(path: string, signal?: AbortSignal, retried = f
   return res
 }
 
+/**
+ * Opens memoryd's event stream (GET /v1/events, server-sent events) and resolves with the open response, whose body the
+ * caller reads (lib/live.ts). A fetch rather than EventSource: EventSource cannot send headers, and the console token
+ * never goes in a URL. So the stream carries the same bearer header as every other call (added here under Tauri, by the
+ * dev proxy in the browser), and the caller's own `Last-Event-ID` when it reconnects. Fails with an ApiError like `request`.
+ */
+export async function openEventStream(lastEventId: string | null, signal: AbortSignal, retried = false): Promise<Response> {
+  const path = "/v1/events"
+  let url = path
+  const headers: Record<string, string> = { Accept: "text/event-stream" }
+  if (lastEventId) headers["Last-Event-ID"] = lastEventId
+  if (TRANSPORT === "tauri") {
+    const auth = await tauriAuth()
+    url = auth.base.replace(/\/$/, "") + path
+    headers.Authorization = `Bearer ${auth.token}`
+  }
+  let res: Response
+  try {
+    res = await fetch(url, { headers, cache: "no-store", signal })
+  } catch (e) {
+    if (signal.aborted) throw e
+    authPromise = null
+    throw new ApiError(0, "unreachable", "memoryd is not reachable")
+  }
+  if (res.status === 401 && TRANSPORT === "tauri" && !retried) {
+    authPromise = null // memoryd restarted and wrote a new token
+    void res.body?.cancel()
+    return openEventStream(lastEventId, signal, true)
+  }
+  if (res.ok && res.body) return res
+  const text = await res.text().catch(() => "")
+  let data: unknown = null
+  try {
+    data = text ? JSON.parse(text) : null
+  } catch {
+    data = null
+  }
+  if (res.headers.get("x-memorylayer-unreachable") === "1" || ((res.status === 502 || res.status === 504) && data === null)) {
+    throw new ApiError(res.status, "unreachable", "memoryd is not reachable")
+  }
+  throw new ApiError(res.status, kindFor(res.status), errorMessage(data) ?? `HTTP ${res.status}`)
+}
+
 /** A query string from memoryd's own parameter names; empty values are left out. */
 export function qs(params: Record<string, string | number | null | undefined>): string {
   const sp = new URLSearchParams()
