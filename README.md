@@ -150,7 +150,8 @@ MCP tools (declared once, in `memoryd/tools/`; the server, the stdio bridge, rep
 - `request_access(purpose, reason?)`: ask the user up front; the reason appears on the consent card as the agent's words.
 - `workflow_workspace(action, …)`: only for Memory Layer's own workflow agents (drafts, handoffs, publish, finish).
   Other agents never see it: `/mcp` serves each caller the tool list for its token (a call to an unlisted tool is
-  refused and receipted as `unknown_tool`). Which ids are Memory Layer's own is one rule, `memoryd/own_agents.py`;
+  refused and receipted as `unknown_tool`). A routine's run token is minted for the routine's tools and lists and runs
+  only those. Which ids are Memory Layer's own is one rule, `memoryd/own_agents.py`;
   a tool can be restricted only to ids that rule accepts.
 
 To add a tool, write a module in `memoryd/tools/` that declares it in a `TOOLS` tuple (name, description, one-line
@@ -177,13 +178,15 @@ memoryd/
     workspace.py    shared drafts, handoffs, checkpoints and the discovery cycle (who may change what, and when)
     evidence.py     the server-side checks: citations resolved exactly, quotes matched, timing computed, quality graded
     catalog.py      catalog.json: atomic publish, stable ids, owner edits and corrections kept, history, forget
-    agents.py       runs the four agents (Claude Code headless, one MCP server: memoryd); record and replay
+    agents.py       the discovery cycle: which of the four agents runs next; record and replay
     prompts/        the agents' instructions
     variables.py    inputs and outputs: values in the text become {name} references; checks agents' suggestions
     release.py      what an outside agent may see of a workflow, by its own scope
     activity.py     work sessions and the activity overview the agents start from
     drafting.py     Markdown export, skill and guide drafts, skill install
     frame_layout.py the owner's order and hidden frames on a workflow's steps (references only)
+  routines/       Memory Layer's own agents: one file declares each (builtin/), one runner (Claude Code headless, its
+                  own process group), the switchboard and schedule, and their log; `ask` for one structured question
   consent.py      consent queue: pending → approved/denied, expiry, once, revoke
   receipts.py     hash-chained receipts table
   ledger.py       ledger.sqlite (receipts, consent, pause)

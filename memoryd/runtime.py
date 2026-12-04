@@ -80,6 +80,7 @@ class Runtime:
     _control_lock: threading.Lock = field(default_factory=threading.Lock)
     catalog: object = None  # workflows.catalog.WorkflowCatalog
     agents: object = None  # workflows.agents.WorkflowAgents
+    routines: object = None  # routines.Routines: Memory Layer's own agents, their switchboard, schedule and log
     drafts: object = None  # workflows.drafting.Drafts
     events: EventBus = field(default_factory=EventBus)  # change signals for the console; never content
     stores: StoreRegistry = field(default_factory=StoreRegistry)  # every store derived from memory, and how to forget it
@@ -127,7 +128,9 @@ class Runtime:
             raise ValueError("from must be before to")
         errors: dict = {}
         try:
-            if self.agents is not None and self.agents.running():
+            if self.routines is not None:  # every running routine, the workflow cycle among them
+                self.routines.stop_all()
+            elif self.agents is not None and self.agents.running():
                 self.agents.stop()
         except Exception as e:  # noqa: BLE001 - forgetting must go on
             errors["agents"] = f"{type(e).__name__}: {e}"[:300]
@@ -158,7 +161,7 @@ class Runtime:
 
     def _forget_workflows(self, start: datetime, end: datetime) -> dict | None:
         """The workflow side of Forget: citations and drafts, skill drafts and guides built from changed workflows, and
-        the queries and closing notes in the agents' last-run log."""
+        the queries and closing notes in the routines' log (every routine's runs, the workflow cycle among them)."""
         wf = self.catalog.forget(start, end, self._retention_cutoff()) if self.catalog is not None else None
         return self._after_workflow_removal(wf, scrub_log=True)
 
@@ -265,9 +268,7 @@ class Runtime:
                 for t in ("receipts", "consents", "state"):
                     c.execute(f"DELETE FROM {t}")
         if self.agents is not None:
-            self.agents.stop()
-            self.agents.state = None
-            self.agents.state_path.unlink(missing_ok=True)
+            self.agents.clear()
         if self.catalog is not None:
             self.catalog.reset()
             for f in ("skill-drafts.json", "guides.json", "profile.json"):
@@ -420,11 +421,14 @@ class Runtime:
         self.sampler.sample()
         threading.Thread(target=self.sampler.run, args=(5.0, self._stop), name="sampler", daemon=True).start()
         threading.Thread(target=self._control_loop, args=(5.0,), name="capture-control", daemon=True).start()
-        if self.agents is not None:
-            threading.Thread(target=self.agents.schedule_loop, args=(self._stop,), name="workflow-schedule", daemon=True).start()
+        if self.routines is not None:  # every scheduled routine, the workflow cycle among them
+            threading.Thread(target=self.routines.schedule_loop, args=(self._stop,), name="routines-schedule", daemon=True).start()
 
     def stop(self) -> None:
+        """Stop serving: every running routine is stopped, and this returns only once their processes are gone."""
         self._stop.set()
+        if self.routines is not None:
+            self.routines.shutdown()
 
 
 def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capture: CaptureClient | None = None, notify: bool | None = None) -> Runtime:
@@ -468,7 +472,13 @@ def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capt
 
     rt.catalog = gate.catalog = WorkflowCatalog(settings.home / "workflows", clock, sources=Sources(index), on_change=catalog_changed)
     rt.drafts = Drafts(settings.home / "workflows", clock, rt.catalog.profile, receipts=ledger.receipts)
-    rt.agents = WorkflowAgents(rt, settings.home / "workflows", f"http://{settings.host}:{settings.port}/mcp",
+    from .routines import Routines
+
+    mcp_url = f"http://{settings.host}:{settings.port}/mcp"
+    rt.routines = Routines(settings.home, clients=clients, purposes=lambda: policy().purposes, mcp_url=mcp_url, clock=clock,
+                           events=rt.events, paused=lambda: ledger.pause.is_paused(clock()),
+                           legacy_cycles={"workflows": settings.home / "workflows" / "last-run.json"})
+    rt.agents = WorkflowAgents(rt, settings.home / "workflows", mcp_url,
                                notify=macos_banner if want_notify and sys.platform == "darwin" else None)
     # Registration order is the order Forget runs in. The workflows store goes before the index: it reads the moments
     # in the range (their text, window titles and URLs) to find what the agents' prose repeats, so it must see them
@@ -483,4 +493,7 @@ def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capt
     rt.team = TeamService.for_runtime(rt)
     # Shared items and library copies: Forget withdraws every shared item whose source cited the range.
     rt.stores.register("team", holds="memory", forget=rt.team.forget_range, reconcile=rt.team.reconcile, paths=rt.team.store_paths)
+    # The routines' log: labels may quote a search query or a draft title, notes are the model's words.
+    rt.stores.register("routines", holds="memory", forget=rt.routines.forget_range, reconcile=rt.routines.reconcile,
+                       paths=lambda: [p for p in (rt.routines.log.path,) if p.exists()])
     return rt

@@ -1,9 +1,14 @@
 """Run the four workflow agents: one discovery cycle at a time, each role when the workspace says it has work.
 
-An agent is Claude Code in headless mode (`claude -p`), with no built-in tools and exactly one MCP server: memoryd,
-as its own registered client (workflow_discover, workflow_deepen, workflow_review, workflow_maintain). So every read
-goes through the gate (scope, masking, budget, receipt) and every write through the workspace and evidence checks.
-It runs with the user's own Claude Code login; the console says plainly that what the scope releases goes to Claude.
+Each agent is a routine (memoryd/routines/builtin/workflow-<role>/routine.md): Claude Code in headless mode with no
+built-in tools and exactly one MCP server, memoryd, as its own registered client (workflow_discover, workflow_deepen,
+workflow_review, workflow_maintain), allowed exactly the four tools its prompt names. So every read goes through the gate
+(scope, masking, budget, receipt) and every write through the workspace and evidence checks. It runs with the user's own
+Claude Code login; the console says plainly that what the scope releases goes to Claude. The prompts are still
+prompts/shared.md plus one file per role, assembled by the routine's declaration in the same way as before.
+
+This module decides which role runs next; the routines runner launches, stops, times and logs each run, and the
+routines board schedules the cycle (the group `workflows`) and holds the one model-using slot while it runs.
 
 The cycle loop mirrors event chaining: after each run, the next role that is ready runs (discover, maintain, deepen,
 review), until review closes the cycle, nothing is ready, or the run budget is spent. A run that saves nothing
@@ -16,22 +21,19 @@ the catalog are produced live; only the model's decisions come from the recordin
 
 from __future__ import annotations
 
+import copy
 import json
-import os
 import re
-import shutil
-import subprocess
-import tempfile
 import threading
-import time
 import uuid
-from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
 from ..db import iso
-from ..files import write_json
+from ..files import read_json, write_json
+from ..routines.declaration import MODELS, schedule_seconds
+from ..routines.runner import RETURNED_IDS, SERVER, Outcome, Session, returned_ids  # noqa: F401 - re-exported
 from . import workspace as wsm
 
 PROMPTS = Path(__file__).parent / "prompts"
@@ -39,10 +41,8 @@ ORDER = (wsm.DISCOVER, wsm.MAINTAIN, wsm.DEEPEN, wsm.REVIEW)
 LABELS = {wsm.DISCOVER: "Discovering workflows", wsm.DEEPEN: "Investigating workflow evidence",
           wsm.REVIEW: "Reviewing workflow drafts", wsm.MAINTAIN: "Checking feedback and existing workflows"}
 NAMES = {t: f"Workflow agent: {t.capitalize()}" for t in wsm.TASKS}
-MODELS = {"sonnet": "Claude Sonnet", "opus": "Claude Opus", "haiku": "Claude Haiku"}
-RUN_TIMEOUT_S = 900
+GROUP = "workflows"  # the routines group the four agents belong to: one switch, one schedule, one model
 MAX_RUNS = 16
-SERVER = "memory"
 _ISO = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -51,7 +51,17 @@ def client_id(task: str) -> str:
     return f"workflow_{task}"
 
 
+def routine_id(task: str) -> str:
+    return f"workflow-{task}"
+
+
+def task_of(routine) -> str:
+    """The role a workflow routine plays (drivers that script or replay a role need it)."""
+    return routine.client_id.removeprefix("workflow_")
+
+
 def system_prompt(task: str) -> str:
+    """The prompt as it was always assembled; the routine's declaration produces exactly this (tests compare them)."""
     return (PROMPTS / "shared.md").read_text(encoding="utf-8") + "\n\n" + (PROMPTS / f"{task}.md").read_text(encoding="utf-8")
 
 
@@ -77,24 +87,37 @@ def scrub_label(label: str) -> str:
     return scrub(label)
 
 
-@dataclass
+RUN_FIELDS = (("id", None), ("trigger", None), ("state", "queued"), ("started_at", None), ("finished_at", None),
+              ("current", None), ("activity", list), ("runs", list), ("changes", None), ("error", None),
+              ("error_code", None), ("driver", "claude-code"), ("model", None))
+# state: queued | processing | complete | incomplete | failed; current: {task, label, since};
+# activity: [{at, task, label, status, detail?}]; runs: [{task, started, finished, status, calls}]
+
+
 class RunState:
-    id: str
-    trigger: str
-    state: str = "queued"  # queued | processing | complete | incomplete | failed
-    started_at: str | None = None
-    finished_at: str | None = None
-    current: dict | None = None  # {task, label, since}
-    activity: list = field(default_factory=list)  # [{at, task, label, status, detail?}]
-    runs: list = field(default_factory=list)  # [{task, started, finished, status, calls}]
-    changes: dict | None = None
-    error: str | None = None
-    error_code: str | None = None
-    driver: str = "claude-code"
-    model: str | None = None
+    """The cycle's record, a view of the dict the routines log keeps (so Forget, which scrubs the log in place, scrubs
+    what the console is shown too)."""
+
+    def __init__(self, data: dict):
+        object.__setattr__(self, "_d", data)
+
+    @classmethod
+    def new(cls, **values) -> "RunState":
+        d = {k: (v() if callable(v) else v) for k, v in RUN_FIELDS}
+        d.update(values)
+        return cls(d)
+
+    def __getattr__(self, k):
+        try:
+            return self._d[k]
+        except KeyError:
+            raise AttributeError(k) from None
+
+    def __setattr__(self, k, v):
+        self._d[k] = v
 
     def to_dict(self) -> dict:
-        return {k: v for k, v in self.__dict__.items()}
+        return copy.deepcopy(self._d)
 
 
 class Stopped(Exception):
@@ -102,94 +125,6 @@ class Stopped(Exception):
 
 
 # ---------------------------------------------------------------------------------------------- drivers
-class ClaudeCodeDriver:
-    """One headless Claude Code process per agent run, connected only to memoryd's MCP endpoint."""
-
-    name = "claude-code"
-
-    def __init__(self, mcp_url: str, model: str, binary: str | None = None, timeout_s: int = RUN_TIMEOUT_S):
-        self.mcp_url, self.model, self.timeout_s = mcp_url, model, timeout_s
-        self.binary = binary or os.environ.get("MEMORYLAYER_CLAUDE") or shutil.which("claude") or "/opt/homebrew/bin/claude"
-        self.proc: subprocess.Popen | None = None
-
-    def available(self) -> str | None:
-        return None if Path(self.binary).exists() or shutil.which(self.binary) else "Claude Code is not installed (the `claude` command)."
-
-    def run(self, task: str, token: str, now: datetime, on_call: Callable[[str, dict], None],
-            on_result: Callable[[str, bool, str | None], None], stop: threading.Event) -> dict:
-        tmp = Path(tempfile.mkdtemp(prefix="ml-agent-"))
-        try:
-            cfg = tmp / "mcp.json"
-            cfg.write_text(json.dumps({"mcpServers": {SERVER: {"type": "http", "url": self.mcp_url,
-                                                                "headers": {"Authorization": f"Bearer {token}"}}}}))
-            cfg.chmod(0o600)
-            cmd = [self.binary, "-p", kickoff(task, now), "--system-prompt", system_prompt(task), "--model", self.model,
-                   "--tools", "", "--mcp-config", str(cfg), "--strict-mcp-config", "--allowedTools", f"mcp__{SERVER}",
-                   "--permission-mode", "dontAsk", "--setting-sources", "", "--no-session-persistence",
-                   "--output-format", "stream-json", "--verbose"]
-            self.proc = subprocess.Popen(cmd, cwd=tmp, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            deadline = time.monotonic() + self.timeout_s
-            pending: dict[str, str] = {}
-            final = None
-            for line in self.proc.stdout:
-                if stop.is_set():
-                    self.proc.kill()
-                    raise Stopped()
-                if time.monotonic() > deadline:
-                    self.proc.kill()
-                    return {"status": "timeout", "final": final}
-                try:
-                    ev = json.loads(line)
-                except ValueError:
-                    continue
-                for block in ((ev.get("message") or {}).get("content") or []) if isinstance(ev.get("message"), dict) else []:
-                    if not isinstance(block, dict):
-                        continue
-                    if block.get("type") == "tool_use":
-                        tool = str(block.get("name", "")).removeprefix(f"mcp__{SERVER}__")
-                        pending[block.get("id")] = tool
-                        on_call(tool, block.get("input") or {})
-                    elif block.get("type") == "tool_result" and block.get("tool_use_id") in pending:
-                        ok, err, ids = _result_ok(block.get("content"))
-                        on_result(pending.pop(block["tool_use_id"]), ok and not block.get("is_error"), err, ids)
-                if ev.get("type") == "result":
-                    final = ev.get("result")
-            self.proc.wait(timeout=30)
-            if stop.is_set():
-                raise Stopped()
-            err = (self.proc.stderr.read() or "")[-800:] if self.proc.returncode else None
-            return {"status": "ok" if self.proc.returncode == 0 else "failed", "final": final, "stderr": err}
-        finally:
-            self.proc = None
-            shutil.rmtree(tmp, ignore_errors=True)
-
-    def kill(self) -> None:
-        p = self.proc
-        if p and p.poll() is None:
-            p.kill()
-
-
-RETURNED_IDS = ("draft_id", "workflowId")
-
-
-def returned_ids(body) -> dict:
-    """Ids the server minted in a result (a new draft, a new workflow): a recording keeps them so replay can map them."""
-    return {k: body[k] for k in RETURNED_IDS if isinstance(body, dict) and isinstance(body.get(k), str)}
-
-
-def _result_ok(content) -> tuple[bool, str | None, dict]:
-    text = content if isinstance(content, str) else " ".join(c.get("text", "") for c in content or [] if isinstance(c, dict))
-    try:
-        body = json.loads(text)
-    except ValueError:
-        return True, None, {}
-    if isinstance(body, dict) and set(body) == {"result"}:
-        body = body["result"]
-    if isinstance(body, dict) and (body.get("ok") is False or body.get("decision") in ("deny", "error")):
-        return False, str(body.get("error") or body.get("message") or body.get("reason") or "")[:400], {}
-    return True, None, returned_ids(body)
-
-
 class ReplayDriver:
     """Re-issues a recorded run's tool calls through the gate in-process, translated to the moments' current times."""
 
@@ -225,33 +160,31 @@ class ReplayDriver:
                 return (datetime.strptime(v, "%Y-%m-%d") + self.day_shift).strftime("%Y-%m-%d")
         return v
 
-    def run(self, task: str, token: str, now: datetime, on_call, on_result, stop: threading.Event) -> dict:
+    def run(self, s: Session) -> Outcome:
+        task = task_of(s.routine)
         if self.cursor >= len(self.rec["runs"]):
-            return {"status": "failed", "final": None, "stderr": "recording exhausted"}
+            return Outcome("failed", error="recording exhausted")
         run = self.rec["runs"][self.cursor]
         self.cursor += 1
         if run["task"] != task:
-            return {"status": "failed", "final": None, "stderr": f"replay diverged: expected {run['task']}, the workspace wanted {task}"}
+            return Outcome("failed", error=f"replay diverged: expected {run['task']}, the workspace wanted {task}")
         for call in run["calls"]:
-            if stop.is_set():
-                raise Stopped()
+            if s.stop.is_set():
+                return Outcome("stopped")
             args = self.translate(call["args"])
-            on_call(call["tool"], args)
-            out = call_tool(self.gate, token, call["tool"], args)
+            s.on_call(call["tool"], args)
+            out = call_tool(self.gate, s.token, call["tool"], args)
             ok = not (isinstance(out, dict) and (out.get("ok") is False or out.get("decision") in ("deny", "error")))
             ids = returned_ids(out) if ok else {}
             for k, old in (call.get("returned") or {}).items():
                 if ids.get(k):
                     self.id_map[old] = ids[k]
-            on_result(call["tool"], ok, (out or {}).get("error") if isinstance(out, dict) else None, ids)
+            s.on_result(call["tool"], ok, (out or {}).get("error") if isinstance(out, dict) else None, ids)
             if call.get("ok") is not None and call["ok"] != ok:
-                return {"status": "failed", "final": None, "stderr": f"replay diverged at {call['tool']}: {(out or {}).get('error')}"}
+                return Outcome("failed", error=f"replay diverged at {call['tool']}: {(out or {}).get('error')}")
             if self.pace_s:
-                time.sleep(self.pace_s)
-        return {"status": "ok", "final": run.get("final")}
-
-    def kill(self) -> None:
-        pass
+                s.stop.wait(self.pace_s)
+        return Outcome("finished", run.get("final"))
 
 
 def call_tool(gate, token: str, tool: str, a: dict):
@@ -270,52 +203,77 @@ def call_tool(gate, token: str, tool: str, a: dict):
         return {"ok": False, "error": str(e)}
 
 
-# ---------------------------------------------------------------------------------------------- the runner
+# ---------------------------------------------------------------------------------------------- the cycle
 class WorkflowAgents:
-    def __init__(self, rt, settings_dir: Path, mcp_url: str, notify: Callable[[str], None] | None = None):
+    """The workflow discovery cycle: which role runs next, from the shared workspace. Runs go through the routines
+    board (rt.routines), which launches, stops, times and logs them; the cycle's own record lives in the routines log."""
+
+    def __init__(self, rt, settings_dir: Path, mcp_url: str | None = None, notify: Callable[[str], None] | None = None):
         self.rt, self.dir, self.mcp_url, self.notify = rt, Path(settings_dir), mcp_url, notify
         self.dir.mkdir(parents=True, exist_ok=True)
+        self.board = rt.routines
         self.settings_path = self.dir / "settings.json"
-        self.state_path = self.dir / "last-run.json"
         self.lock = threading.Lock()
         self.stop_event = threading.Event()
         self.thread: threading.Thread | None = None
         self.driver = None
-        self.state: RunState | None = self._load_state()
+        self.model: str | None = None
         self.recording: dict | None = None
+        self._migrate_settings()
+        self.board.add_group(GROUP, self)
+
+    # -------------------------------------------------------------- the record
+    @property
+    def state(self) -> RunState | None:
+        d = self.board.log.cycle(GROUP)
+        return RunState(d) if isinstance(d, dict) else None
+
+    @state.setter
+    def state(self, value: RunState | None) -> None:
+        self.board.log.set_cycle(GROUP, None if value is None else value._d)
+
+    def _save_state(self) -> None:
+        self.board.log.save()
+
+    def clear(self) -> None:
+        """The sandbox's reset: stop, and drop the cycle's record and the four agents' runs."""
+        if self.running():
+            self.stop()
+        self.board.log.clear([routine_id(t) for t in wsm.TASKS], cycle=GROUP)
 
     # -------------------------------------------------------------- settings
+    def _migrate_settings(self) -> None:
+        """Whether the agents run by themselves, their model and their schedule are the routines board's now (one
+        switch for the group); an older settings.json hands them over once and keeps only what is the cycle's own."""
+        local = read_json(self.settings_path, {})
+        if not isinstance(local, dict) or not {"enabled", "model", "schedule_hours"} & local.keys():
+            return
+        hours = local.get("schedule_hours")
+        self.board.configure(GROUP, on=bool(local["enabled"]) if local.get("enabled") is not None else None,
+                             model=local.get("model") if local.get("model") in MODELS else None,
+                             schedule=f"every {int(hours)}h" if isinstance(hours, int) and 1 <= hours <= 168 else None, seed=True)
+        write_json(self.settings_path, {k: v for k, v in local.items() if k not in ("enabled", "model", "schedule_hours")})
+
     def settings(self) -> dict:
-        s = {"enabled": False, "model": "sonnet", "schedule_hours": 24, "notified_at": None}
-        if self.settings_path.exists():
-            s.update(json.loads(self.settings_path.read_text(encoding="utf-8")))
-        return s
+        local = read_json(self.settings_path, {})
+        every = schedule_seconds(self.board.schedule_for(GROUP)) or 86400
+        return {"enabled": self.board.is_on(GROUP), "model": self.board.model_for(GROUP), "schedule_hours": max(1, every // 3600),
+                "notified_at": local.get("notified_at") if isinstance(local, dict) else None}
 
     def set_settings(self, **changes) -> dict:
-        s = self.settings()
         if "model" in changes and changes["model"] not in MODELS:
             raise ValueError(f"model must be one of {sorted(MODELS)}")
         if "schedule_hours" in changes and not 1 <= int(changes["schedule_hours"]) <= 168:
             raise ValueError("schedule_hours must be 1..168")
-        s.update({k: v for k, v in changes.items() if v is not None})
-        write_json(self.settings_path, s)
-        if changes.get("enabled") is False:
-            for t in wsm.TASKS:  # turning discovery off revokes the agents' access
-                self.rt.clients.revoke(client_id(t))
-        return s
-
-    def _load_state(self) -> RunState | None:
-        if not self.state_path.exists():
-            return None
-        try:
-            d = json.loads(self.state_path.read_text(encoding="utf-8"))
-            return RunState(**d)
-        except (ValueError, TypeError):
-            return None
-
-    def _save_state(self) -> None:
-        if self.state is not None:
-            write_json(self.state_path, self.state.to_dict())
+        hours = changes.get("schedule_hours")
+        enabled = changes.get("enabled")
+        # turning discovery off stops a running cycle and revokes the agents' access (the board's switch)
+        self.board.configure(GROUP, on=None if enabled is None else bool(enabled), model=changes.get("model"),
+                             schedule=None if hours is None else f"every {int(hours)}h")
+        if changes.get("notified_at") is not None:
+            local = read_json(self.settings_path, {})
+            write_json(self.settings_path, {**(local if isinstance(local, dict) else {}), "notified_at": changes["notified_at"]})
+        return self.settings()
 
     def running(self) -> bool:
         return self.thread is not None and self.thread.is_alive()
@@ -325,9 +283,12 @@ class WorkflowAgents:
         ws = cat["agentWorkspace"]
         now = self.rt.clock()
         drafts = sorted((ws.get("drafts") or {}).values(), key=lambda d: d.get("version", 0))
+        st = self.state
+        with self.board.log.lock:
+            run = st.to_dict() if st else None
         return {
             "settings": self.settings(), "models": MODELS, "running": self.running(),
-            "run": self.state.to_dict() if self.state else None,
+            "run": run,
             "checkedThrough": cat.get("checkedThrough"), "catalogRevision": cat["revision"],
             "cycle": ws.get("cycle"), "ready": {t: wsm.ready(ws, t, now) for t in wsm.TASKS}, "canFinish": wsm.can_finish(ws),
             "drafts": [{"id": d["id"], "status": d["status"], "assignee": d.get("assignee"),
@@ -339,67 +300,68 @@ class WorkflowAgents:
 
     # -------------------------------------------------------------- running a cycle
     def run_now(self, trigger: str = "manual", driver=None, record: Path | None = None) -> dict:
+        """Start a cycle (the owner's button, the schedule, the sandbox's replay or recording). It holds the routines'
+        one model-using slot until it ends; while another routine holds it, this is refused (ValueError)."""
         with self.lock:
             if self.running():
                 return self.state.to_dict()
-            s = self.settings()
-            self.stop_event.clear()
-            self.driver = driver or ClaudeCodeDriver(self.mcp_url, s["model"])
-            self.state = RunState(id=str(uuid.uuid4()), trigger=trigger, driver=self.driver.name,
-                                  model=None if self.driver.name == "replay" else s["model"])
-            self.recording = {"recorded_at": iso(self.rt.clock()), "model": s["model"], "runs": []} if record else None
-            self._save_state()
-            self.thread = threading.Thread(target=self._cycle, args=(record,), name="workflow-agents", daemon=True)
-            self.thread.start()
+            self.board.claim(GROUP)
+            try:
+                s = self.settings()
+                self.stop_event.clear()
+                self.driver = driver or self.board.driver_factory()
+                self.model = None if self.driver.name == "replay" else s["model"]
+                self.state = RunState.new(id=str(uuid.uuid4()), trigger=trigger, driver=self.driver.name, model=self.model)
+                self.recording = {"recorded_at": iso(self.rt.clock()), "model": s["model"], "runs": []} if record else None
+                self.thread = threading.Thread(target=self._cycle, args=(record,), name="workflow-agents", daemon=True)
+                self.thread.start()
+            except BaseException:
+                self.board.release(GROUP)
+                raise
             return self.state.to_dict()
 
     def wait(self, timeout: float | None = None) -> dict:
         if self.thread:
             self.thread.join(timeout)
-        return self.state.to_dict() if self.state else {}
+        st = self.state
+        return st.to_dict() if st else {}
 
     def stop(self) -> dict:
+        """Stop the cycle: the running agent's process group is ended (runner), the workspace cycle is paused so it
+        can be resumed. Returns when the cycle's thread has finished (or after 10 s)."""
         self.stop_event.set()
         self.rt.catalog.pause()
-        if self.driver:
-            self.driver.kill()
-        if self.thread:
+        if self.thread and self.thread is not threading.current_thread():
             self.thread.join(10)
-        return self.state.to_dict() if self.state else {}
+        st = self.state
+        return st.to_dict() if st else {}
 
     def forget(self) -> bool:
-        """Owner forget: the last run's log keeps its shape, but search queries, draft titles and closing notes go."""
-        st = self.state
-        if st is None or not st.activity:
-            return False
-        for e in st.activity + ([st.current] if st.current else []):
-            e.pop("detail", None)
-            e["label"] = scrub_label(e.get("label") or "")
-        self._save_state()
-        return True
+        """Owner forget: every routine's log (the cycle's too) keeps its shape, but search queries, draft titles and
+        closing notes go."""
+        return self.board.log.forget() > 0
 
     def _event(self, task: str, label: str, status: str = "running", detail: str | None = None) -> None:
         st = self.state
         item = {"at": iso(self.rt.clock()), "task": task, "label": label, "status": status}
         if detail:
             item["detail"] = detail
-        st.activity.append(item)
-        del st.activity[:-200]
-        self._save_state()
-
-    def _tokens(self) -> dict:
-        return {t: self.rt.clients.mint(client_id(t), NAMES[t]) for t in wsm.TASKS}
+        with self.board.log.lock:
+            st.activity.append(item)
+            del st.activity[:-200]
+            self._save_state()
 
     def _cycle(self, record: Path | None) -> None:
         st = self.state
-        st.state, st.started_at = "processing", iso(self.rt.clock())
-        self._save_state()
+        with self.board.log.lock:
+            st.state, st.started_at = "processing", iso(self.rt.clock())
+            self._save_state()
+        self.board.publish(GROUP, "processing")
         cat = self.rt.catalog
         try:
             problem = self.driver.available()
             if problem:
                 raise RuntimeError(problem)
-            tokens = self._tokens()
             for _ in range(MAX_RUNS):
                 if self.stop_event.is_set():
                     raise Stopped()
@@ -412,15 +374,17 @@ class WorkflowAgents:
                     break
                 before = ((ws.get("receipts") or {}).get(task) or {}).get("revision", 0)
                 run = {"task": task, "started": iso(now), "calls": 0, "status": "running"}
-                st.runs.append(run)
-                st.current = {"task": task, "label": LABELS[task], "since": iso(now)}
+                with self.board.log.lock:
+                    st.runs.append(run)
+                    st.current = {"task": task, "label": LABELS[task], "since": iso(now)}
                 self._event(task, LABELS[task], "running")
                 calls: list = []
 
                 def on_call(tool, args, task=task, calls=calls, run=run):
-                    run["calls"] += 1
-                    calls.append({"tool": tool, "args": args})
-                    st.current = {"task": task, "label": describe_call(tool, args), "since": iso(self.rt.clock())}
+                    with self.board.log.lock:
+                        run["calls"] += 1
+                        calls.append({"tool": tool, "args": args})
+                        st.current = {"task": task, "label": describe_call(tool, args), "since": iso(self.rt.clock())}
                     self._event(task, describe_call(tool, args), "running")
 
                 def on_result(tool, ok, err, ids=None, task=task, calls=calls):
@@ -433,22 +397,26 @@ class WorkflowAgents:
                     if not ok:
                         self._event(task, f"{describe_call(tool, calls[-1]['args'] if calls else {})} was refused", "error", err)
 
-                out = self.driver.run(task, tokens[task], now, on_call, on_result, self.stop_event)
-                run["finished"] = iso(self.rt.clock())
+                res = self.board.execute(self.board.get(routine_id(task)), kickoff(task, now), trigger=st.trigger, model=self.model,
+                                         driver=self.driver, on_call=on_call, on_result=on_result, stop=self.stop_event, cycle=st.id)
+                if res.ended == "stopped":
+                    raise Stopped()
+                with self.board.log.lock:
+                    run["finished"] = iso(self.rt.clock())
                 if self.recording is not None:
-                    self.recording["runs"].append({"task": task, "calls": calls, "final": out.get("final")})
+                    self.recording["runs"].append({"task": task, "calls": calls, "final": res.text})
                 after = ((cat.workspace().get("receipts") or {}).get(task) or {}).get("revision", 0)
-                if out["status"] == "timeout":
+                if res.ended == "timed_out":
                     run["status"] = "timeout"
                     raise _Incomplete("timeout", f"The {task} agent ran out of time.")
-                if out["status"] != "ok":
+                if res.ended != "finished":
                     run["status"] = "failed"
-                    raise _Incomplete("agent_failed", f"The {task} agent stopped: {(out.get('stderr') or '').strip()[:300]}")
+                    raise _Incomplete("agent_failed", f"The {task} agent stopped: {(res.error or '').strip()[:300]}")
                 if after == before:
                     run["status"] = "missing_output"
                     raise _Incomplete("missing_output", f"The {task} agent finished without saving anything.")
                 run["status"] = "complete"
-                self._event(task, f"{task.capitalize()} finished", "complete", (out.get("final") or "")[:400] or None)
+                self._event(task, f"{task.capitalize()} finished", "complete", (res.text or "")[:400] or None)
             ws = cat.workspace()
             cycle = ws.get("cycle") or {}
             st.changes = cycle.get("changes")
@@ -466,11 +434,14 @@ class WorkflowAgents:
         except Exception as e:  # noqa: BLE001 - shown in the console
             st.state, st.error_code, st.error = "failed", "error", str(e)[:400]
         finally:
-            st.current = None
-            st.finished_at = iso(self.rt.clock())
-            self._save_state()
+            with self.board.log.lock:
+                st.current = None
+                st.finished_at = iso(self.rt.clock())
+                self._save_state()
             if record is not None and self.recording is not None:
                 self._write_recording(record)
+            self.board.release(GROUP)
+            self.board.publish(GROUP, st.state)
 
     def _write_recording(self, path: Path) -> None:
         refs = {}
@@ -491,10 +462,9 @@ class WorkflowAgents:
         self.set_settings(notified_at=iso(now))
         self.notify("A workflow is ready to review")
 
-    # -------------------------------------------------------------- the schedule
+    # -------------------------------------------------------------- the schedule (the routines board asks)
     def due(self) -> bool:
-        s = self.settings()
-        if not s["enabled"] or self.running():
+        if not self.board.is_on(GROUP) or self.running():
             return False
         ws = self.rt.catalog.workspace()
         if not wsm.ready(ws, wsm.DISCOVER, self.rt.clock()):
@@ -502,15 +472,7 @@ class WorkflowAgents:
         end = ((ws.get("cycle") or {}).get("end"))
         if not end:
             return True
-        return self.rt.clock() - datetime.fromisoformat(end.replace("Z", "+00:00")) >= timedelta(hours=s["schedule_hours"])
-
-    def schedule_loop(self, stop: threading.Event, every_s: float = 60.0) -> None:
-        while not stop.wait(every_s):
-            try:
-                if self.due():
-                    self.run_now("schedule")
-            except Exception:  # keep serving
-                pass
+        return self.rt.clock() - datetime.fromisoformat(end.replace("Z", "+00:00")) >= timedelta(hours=self.settings()["schedule_hours"])
 
 
 class _Incomplete(Exception):

@@ -16,15 +16,12 @@ where they are used, never an example value: a skill keeps no one run's details.
 from __future__ import annotations
 
 import json
-import os
 import re
-import shutil
-import subprocess
-import tempfile
 from pathlib import Path
 
 from ..db import iso
 from ..files import read_json, write_json
+from ..routines.runner import ClaudeAsk, ask
 from . import variables as vm
 from .evidence import cited_refs
 
@@ -152,25 +149,10 @@ def markdown(w: dict) -> str:
 
 
 def _claude(system: str, user: str, schema: dict, model: str, timeout_s: int = 300) -> dict:
-    binary = os.environ.get("MEMORYLAYER_CLAUDE") or shutil.which("claude") or "/opt/homebrew/bin/claude"
-    tmp = tempfile.mkdtemp(prefix="ml-draft-")
-    try:
-        p = subprocess.run([binary, "-p", user, "--system-prompt", system, "--model", model, "--tools", "", "--strict-mcp-config",
-                            "--setting-sources", "", "--no-session-persistence", "--output-format", "json", "--json-schema", json.dumps(schema)],
-                           cwd=tmp, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout_s)
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    if p.returncode != 0:
-        raise RuntimeError(f"Claude Code failed: {(p.stderr or p.stdout)[-300:]}")
-    body = json.loads(p.stdout)
-    out = body.get("structured_output")
-    if out is None:
-        text = body.get("result") or ""
-        m = re.search(r"\{.*\}", text, re.S)
-        out = json.loads(m.group(0)) if m else None
-    if not isinstance(out, dict):
-        raise RuntimeError("Claude did not return a draft.")
-    return out
+    """The default drafting model: Claude Code with no tools, through the routines runner's ask driver (its own process
+    group, a wall-clock timeout, stderr drained, its temp folder removed). Drafts.generate calls it only through
+    `ask`, which writes the receipt first."""
+    return ClaudeAsk(timeout_s=timeout_s)(system, user, schema, model)
 
 
 class Drafts:
@@ -208,11 +190,14 @@ class Drafts:
             out, source = recorded, "recorded"
         else:
             payload = json.dumps({"workflow": source_map(w), "profile": self.profile()}, ensure_ascii=False)
-            self._receipt(kind, w, model, payload)  # before the call: once it starts, the content has left
+            # ask writes this receipt before the model starts (once it starts, the content has left), or sends nothing
+            receipt = self._receipt(kind, w, model, payload, write=False)
             if kind == "skill":
-                out = self.model_call(SKILL_PROMPT, "Draft a skill from this workflow map:\n" + payload, SKILL_SCHEMA, model)
+                out = ask(SKILL_PROMPT, "Draft a skill from this workflow map:\n" + payload, schema=SKILL_SCHEMA, model=model,
+                          receipt=receipt, receipts=self.receipts, driver=self.model_call)
             else:
-                out = self.model_call(SOP_PROMPT, "Write a standard operating procedure from this workflow map:\n" + payload, SOP_SCHEMA, model)
+                out = ask(SOP_PROMPT, "Write a standard operating procedure from this workflow map:\n" + payload, schema=SOP_SCHEMA,
+                          model=model, receipt=receipt, receipts=self.receipts, driver=self.model_call)
             source = model
         out = dict(out)
         section = variables_markdown(w, examples=False)
@@ -230,7 +215,7 @@ class Drafts:
         self._save(path, data)
         return draft
 
-    def _receipt(self, kind: str, w: dict, model: str | None, payload: str | None) -> dict | None:
+    def _receipt(self, kind: str, w: dict, model: str | None, payload: str | None, write: bool = True) -> dict | None:
         """One owner-action receipt per draft: which workflow, which model, and the references and sizes sent. The
         workflow's prose was written from every moment it cites, so each is listed (chars: its quotes' length)."""
         if self.receipts is None:
@@ -266,7 +251,7 @@ class Drafts:
             body["derived_from"].update(variables=len(w["variables"]), examples=examples if sent else 0)
         if not sent:
             body["note"] = "A recorded draft stood in for the model; nothing was sent."
-        return self.receipts.append(body)
+        return self.receipts.append(body) if write else body
 
     def drop(self, ids: list[str]) -> int:
         """Forget: a skill draft or guide built from a changed workflow may quote deleted evidence, so it goes too.

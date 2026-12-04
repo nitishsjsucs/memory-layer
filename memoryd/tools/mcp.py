@@ -3,7 +3,8 @@
 A registered tool becomes an MCP tool whose JSON schema comes from its declared arguments (keyword-only, so the schema
 lists them in declaration order), whose description is the declared one, and whose annotations say whether it only
 reads. Internal tools are kept out of other agents' lists: memoryd serves each caller the server built for the tools it
-may call (`views`), so an outside agent never sees, and cannot call, a tool only Memory Layer's own agents use.
+may call (`views`), so an outside agent never sees, and cannot call, a tool only Memory Layer's own agents use. A token
+minted for a tool list (a routine's run token) narrows that further: its caller is listed, and may call, only those.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from typing import Awaitable, Callable
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from .. import __version__
@@ -21,6 +23,8 @@ from .registry import Tool
 
 # forward(tool name, the arguments the MCP server validated, the request context or None) -> the answer
 Forward = Callable[[str, dict, Context | None], Awaitable[dict]]
+# only(the request context) -> the tool names the caller's token was minted for, or None for an unscoped token
+Only = Callable[[Context], Awaitable["frozenset[str] | None"]]
 
 
 def annotations(tool: Tool) -> ToolAnnotations:
@@ -46,27 +50,40 @@ def _function(tool: Tool, forward: Forward, with_context: bool):
 
 
 class ToolServer(MCPServer):
-    """An MCP server that also reports a call to a tool it does not list (MCP still answers "Unknown tool")."""
+    """An MCP server that also reports a call to a tool it does not list (answering "Unknown tool", as MCP does), and
+    that lists and runs fewer tools for a caller whose token was minted for fewer (`only`)."""
 
-    def __init__(self, *a, listed: frozenset[str], on_unlisted=None, **kw):
+    def __init__(self, *a, listed: frozenset[str], on_unlisted=None, only: Only | None = None, **kw):
         super().__init__(*a, **kw)
-        self.listed, self.on_unlisted = listed, on_unlisted
+        self.listed, self.on_unlisted, self.only = listed, on_unlisted, only
+
+    async def _scope(self, context: Context | None) -> frozenset[str] | None:
+        return await self.only(context) if self.only is not None and context is not None else None
+
+    async def _handle_list_tools(self, ctx, params):
+        result = await super()._handle_list_tools(ctx, params)
+        only = await self._scope(Context(request_context=ctx, mcp_server=self))
+        return result if only is None else result.model_copy(update={"tools": [t for t in result.tools if t.name in only]})
 
     async def call_tool(self, name, arguments, context=None):
-        if name not in self.listed and self.on_unlisted is not None:
-            try:
-                await self.on_unlisted(name, context)
-            except Exception:  # recording the attempt never changes the answer
-                pass
+        only = await self._scope(context)
+        if name not in self.listed or (only is not None and name not in only):
+            if self.on_unlisted is not None:
+                try:
+                    await self.on_unlisted(name, context)
+                except Exception:  # recording the attempt never changes the answer
+                    pass
+            raise ToolError(f"Unknown tool: {name}")
         return await super().call_tool(name, arguments, context)
 
 
 def build_server(tools: tuple[Tool, ...], forward: Forward, *, with_context: bool,
-                 on_unlisted: Callable[[str, Context | None], Awaitable[None]] | None = None) -> MCPServer:
+                 on_unlisted: Callable[[str, Context | None], Awaitable[None]] | None = None,
+                 only: Only | None = None) -> MCPServer:
     """One MCP server listing exactly `tools`, with instructions that summarise exactly those tools. `on_unlisted` is
-    told of a call naming any other tool."""
+    told of a call naming any other tool; `only` narrows the list (and what may be called) for a scoped token."""
     mcp = ToolServer(name="memory-layer", version=__version__, instructions=REGISTRY.instructions(tools),
-                     listed=frozenset(t.name for t in tools), on_unlisted=on_unlisted)
+                     listed=frozenset(t.name for t in tools), on_unlisted=on_unlisted, only=only)
     for t in tools:
         mcp.add_tool(_function(t, forward, with_context), name=t.name, description=t.description, annotations=annotations(t))
     return mcp
