@@ -17,6 +17,7 @@ import { policyApi } from "./policy"
 import { receiptsApi } from "./receipts"
 import { skillsApi } from "./skills" // skill learning
 import { statusApi } from "./status"
+import { teamApi } from "./team"
 import { workflowAgentsApi } from "./workflow-agents"
 import { workflowsApi } from "./workflows"
 import { automationsApi } from "./automations" // Automate my work
@@ -33,6 +34,8 @@ export const api = {
   ...workflowAgentsApi,
   ...skillsApi, // skill learning
   ...automationsApi, // Automate my work
+  // Team (learning from each other)
+  ...teamApi,
   // Sandbox only (memoryd dev)
   ...demoApi,
 }
@@ -51,3 +54,4 @@ export * from "./demo"
 export * from "./skills" // skill learning
 export * from "./automations" // Automate my work
 export * from "./assistant" // the owner's assistant panel (views/assistant/): assistantApi and its types
+export * from "./team" // Team (learning from each other)

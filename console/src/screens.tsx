@@ -1,7 +1,7 @@
 // Every screen of the console, in sidebar order. Adding a screen is one entry here: the sidebar, the top bar's title,
 // the route and on-demand loading all come from this list.
 import { lazy, type ComponentType, type LazyExoticComponent } from "react"
-import { Bot, House, ListFilter, ReceiptText, Repeat, Sparkles, Wand2, type LucideIcon } from "lucide-react"
+import { Bot, House, ListFilter, ReceiptText, Repeat, Sparkles, Users, Wand2, type LucideIcon } from "lucide-react"
 import { isOwnAgent } from "@/lib/api"
 import { useAppState } from "@/lib/app-data"
 import { fmtNumber } from "@/lib/format"
@@ -116,6 +116,14 @@ export const SCREENS: Screen[] = [
     label: "Automations",
     icon: Wand2,
     load: () => import("@/views/automations").then((m) => m.AutomationsView),
+  }),
+  // Team: learning from each other's workflows (views/team)
+  screen({
+    id: "team",
+    path: "/team",
+    label: "Team",
+    icon: Users,
+    load: () => import("@/views/team").then((m) => m.TeamView),
   }),
 ]
 

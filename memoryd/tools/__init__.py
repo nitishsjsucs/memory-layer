@@ -19,6 +19,7 @@ REGISTRY = Registry.collect(
     "memoryd.tools.skills",  # skill learning: the skill learner's skill_inventory and skill_save
     "memoryd.tools.automate",  # Automate my work: the automation finder's own tool
     "memoryd.tools.assistant",  # the owner's assistant: refine_workflow (memoryd/assistant/)
+    "memoryd.tools.team_learning",  # team learning: the suggestion agent's two internal tools
 )
 
 

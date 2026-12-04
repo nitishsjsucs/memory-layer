@@ -44,6 +44,7 @@ def test_the_registry_splits_agents_tools_from_internal_ones():
     assert [t.name for t in REGISTRY.visible_to("workflow_review")] == PUBLIC + REVIEW
     assert [t.name for t in REGISTRY.visible_to("ml_skill_learner")] == PUBLIC + ["skill_inventory", "skill_save"]
     assert [t.name for t in REGISTRY.visible_to("ml_assistant")] == PUBLIC + ["refine_workflow"]
+    assert [t.name for t in REGISTRY.visible_to("ml_team_learn")] == PUBLIC + ["team_item", "team_suggest"]
 
 
 def test_the_server_lists_exactly_the_registry_for_each_caller(rt):
@@ -109,7 +110,9 @@ def test_replay_and_the_sandbox_call_exactly_what_the_callers_server_lists(rt, t
 # Valid arguments by name. A tool with a new required argument must add a value here (the test says which).
 SAMPLE = {"purpose": "workflow_mapping", "query": "refund", "task": "refund an order", "workflow_id": "not-a-workflow", "action": "context",
           "name": "a-skill", "description": "What it does.", "instructions": "Steps.", "evidence": [], "scenarios": [],
-          "learning": "Check the charge before refunding."}
+          "learning": "Check the charge before refunding.",
+          # team learning's tools (test_team_learning.py)
+          "item_id": "not-an-item", "their_step": 1, "quote": "A sentence from their step.", "what": "Adopt it.", "why": "It helps."}
 
 
 def test_every_valid_call_by_an_allowed_client_writes_exactly_one_receipt(rt):

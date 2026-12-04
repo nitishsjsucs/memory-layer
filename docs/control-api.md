@@ -1074,3 +1074,182 @@ earlier turn its kickoff repeated. Forget of a range, a new exclusion and retent
 gone (or, for Forget, fall in the range): the question, the answer, the page identity, the references and any proposal
 go; the turn keeps its id, times, cost and receipt numbers, `state: "removed"` and `removed: {reason, why, at}`. A turn
 removed for expiry also scrubs the routines' log.
+
+## Team (learning from each other)
+
+The Team screen's routes, over `rt.team` (`memoryd/team/`, design in `docs/team.md`). They live in
+`memoryd/team/api.py`. Console token only, like every route here. Errors are `{"error": "…"}` with the status the team
+layer gives: `400` a bad request, `404` an unknown id, `409` "do this first" (no identity yet, no space, a preview that
+is out of date, another process writing the team state), `413` too large, `503` the space folder is not reachable.
+
+Reads never change anything: no route shares, pins, withdraws, scans or writes a receipt as a side effect of a read.
+`space` is optional wherever it appears when exactly one space is joined.
+
+### You and your spaces
+
+`GET /v1/team` →
+
+```json
+{"identity": {"member_id": "9f2c…", "name": "Jordan Avery", "fingerprint": "9f2c 41aa 0b7e …", "created": "…Z"} | null,
+ "spaces": [{"id", "name", "path", "joined", "reachable": true, "pinned": 2, "shared": 1}],
+ "shared_before": false,
+ "notice": "Withdrawing an item makes every Memory Layer delete its copy. It cannot erase a copy a teammate made …",
+ "last_scan": <the last scan report, below> | null,
+ "suggest": {"routine": "team-learn", "model": "haiku", "running": false, "busy": null | "<what holds the model slot>"}}
+```
+
+- `fingerprint` is the member id in eight groups of four: read it to a teammate in person or on a call before they pin you.
+- `shared_before`: the owner has shared at least once (a `team_share` receipt exists). Before the first share the console
+  states `notice`, the limit of withdrawing.
+
+`POST /v1/team/identity` `{"name": "Jordan Avery"}` → the identity. Once only (`409` after that).
+`POST /v1/team/spaces` `{"path": "/Volumes/Team/orbit", "name": "Orbit support"}` → `{"id", "name", "path", "member_id"}`:
+makes the folder a new space and writes your card into it. `POST /v1/team/spaces/join` `{"path"}` → the same, for a
+folder that already is a space.
+
+### Members
+
+`GET /v1/team/members?space=<id>` →
+`{"space", "members": [{"member_id", "name", "fingerprint", "created", "me", "pinned", "card_changed", "card_missing"}],
+"rejected": [{"file", "code", "reason"}]}`. You first. `card_changed`: the member signed a new card since you pinned
+them; you keep using the card you pinned until you pin again. `rejected`: card files that are not valid, with why.
+
+`POST /v1/team/members/{member_id}/pin` `{"space"?}` → `{"space", "member", "rewrapped": [item ids], "receipt_id"}`.
+Their items are read on the next scan, and your items in the space are re-sealed so they can open them (one `team_pin`
+receipt lists those items).
+
+`POST /v1/team/members/{member_id}/unpin` `{"space"?}` →
+`{"space", "member", "removed_from_library", "rewrapped", "folder_reachable", "suggestions_removed"}`. Their items
+leave your library (and every suggestion built on one goes with them); your items stop being sealed for them. What
+they already read stays with them.
+
+### Sharing
+
+`POST /v1/team/preview` `{"space"?, "source": {"kind": "workflow" | "skill", "id": "<workflow id>"} | {"kind": "note",
+"type", "project", "text", "state"?, "to"?}, "options": {"blocks": {"<block>": true|false}, "edits": {"<block>": <value>},
+"project"?}}` → exactly what Share would seal, without sharing:
+
+```json
+{"space", "space_name", "kind": "workflow", "item_id", "version": 1, "update": false,
+ "body": {…the item…}, "plaintext": "<the exact bytes, as text>", "size": 2311, "limit": 262144, "too_large": false,
+ "sha256", "confirm": "<item id>.<version>.<sha256>",
+ "mask_counts": {"EMAIL": 1, "URL": 1},
+ "blocks": [{"id": "steps", "label", "default": true, "on": true, "available": true, "editable": true, "included": true,
+             "edited": false, "value": <the block's masked value, in the shape an edit takes>}],
+ "quotes": [{"ref", "ts", "chars"}], "recipients": [{"member_id", "name"}], "rendering": "<Markdown>", "notice"}
+```
+
+- Blocks of a workflow: `overview` `{title, description, trigger, outcome, apps}`, `steps` `[{name, description, apps,
+  procedure: [{kind, text}]}]`, `variables` `[name]`, `variations` `[line]`, `handoffs` `[line]` (on by default);
+  `quotes`, `timing`, `variable_examples` `[{name, example}]`, `open_questions` `[{step, text}]` (off by default).
+  `quotes` and `timing` cannot be edited, only turned off. A skill has one block, `skill` `{name, description,
+  instructions}`.
+- `recipients` are the members the item will be sealed for besides you: everyone you pinned in that space.
+- Only a workflow you marked reviewed (and a skill drafted from one) can be previewed or shared.
+
+`POST /v1/team/share` — the same body plus `"confirm"` from the preview → `{"space", "item_id", "version", "kind", "size",
+"update", "recipients", "receipt_id"}`. The bytes sealed must hash to what the preview showed: if anything changed
+(the options, the workflow, an earlier share of the same source) it is refused with `409` and nothing is written.
+Sharing the same workflow to the same space again publishes the next version of the same item.
+
+`GET /v1/team/shared?space=` → `{"items": [{"id", "space", "kind", "version", "size", "shared_at", "updated_at",
+"source": {"kind", "id", "revision"}, "source_title", "title", "recipients": [{"member_id", "name"}],
+"changed_since_shared": false, "change": {"reason", "detail", "note"} | null}]}`, newest first. `change.reason`:
+`changed`, `evidence_deleted`, `not_reviewed`, `edited`, `archived` or `gone`. Teammates keep the version you shared
+until you review the workflow and share it again.
+
+`POST /v1/team/shared/{item_id}/withdraw` → `{"space", "item_id", "kind", "folder_written", "error", "receipt_id"}`:
+a signed withdrawal in the space, the item file and your own copy deleted; each teammate's Memory Layer deletes its copy
+on its next scan.
+
+### Reading
+
+`POST /v1/team/scan` `{"space"?}` → the scan report, also kept (in memory) as `last_scan`:
+`{"at", "spaces": [{"space", "name", "added", "updated", "removed", "unchanged", "new_members": [{member}], "unpinned",
+"changed_cards": [member ids], "rejected": [{"file", "code", "reason"}], "error"?}], "added", "updated", "removed",
+"rejected"}`. `GET /v1/team/scan` → `{"scan": <the last report> | null}`. Rejected files are listed with a reason in
+plain words (`code`: unreadable, malformed, wrong_place, unpinned, bad_signature, rollback, conflict, no_key, bad_key,
+bad_body, mismatch, withdrawn).
+
+`GET /v1/team/library?kind=&author=&q=&space=` → `{"items": [{"id", "space", "author", "author_name", "own", "kind",
+"version", "created", "received", "title", "project", "edited", "size", "verification", "match": {"workflow_id",
+"title", "overlap"} | null, "kept": "<when>" | null}], "workflows": [{"id", "title"}]}`, newest first. `match` is the
+one of your reviewed workflows (`workflows`) the item is the same job as, by overview, apps and step names (token
+overlap at least 0.3), so the screen can group "Same job as your …". Your own shared items are in the list with
+`own: true`. Notes are listed too (`kind: "note"`).
+
+`GET /v1/team/library/{item_id}` → the same fields plus `"content"` (the opened item) and `"rendering"` (Markdown).
+`POST /v1/team/library/{item_id}/keep` `{"keep": true|false}` → `{"id", "kept"}`: keep a teammate's skill as a draft
+for yourself. It is never installed, and it goes when its author withdraws it or you unpin them.
+
+`GET /v1/team/workflows/{workflow_id}/matches` → `{"workflow": {"id", "title"}, "items": [<library item> + "overlap"]}`:
+teammates' workflow items most like one of yours, best first.
+
+`GET /v1/team/compare?workflow=<your workflow id>&item=<library item id>` → computed on this machine, deterministic:
+
+```json
+{"workflow": {"id", "title"}, "item": <library item>,
+ "labels": {"left": "yours", "right": "Nina Okafor"}, "method": "tokens", "threshold": 0.25,
+ "left": {"title", "steps": [{"n", "name"}], "minutes": 6.5 | null}, "right": {"title", "steps": [{"n", "name"}], "minutes": null},
+ "rows": [{"status": "both" | "left_only" | "right_only", "left": 1 | null, "right": 1 | null, "left_name", "right_name",
+           "similarity"?, "timing"?: {"left_minutes", "right_minutes", "difference_minutes"}}],
+ "both": [{"left", "right", "similarity"}], "left_only": [n], "right_only": [n],
+ "timing": {"left_minutes", "right_minutes", "difference_minutes"} | null, "summary": "3 steps in both; …"}
+```
+
+`timing` (and a row's `timing`) is there only when both sides carry timing: a teammate's timing only when they chose to
+share it. `minutes` of a side is `null` otherwise.
+
+### Suggestions (the team learning agent)
+
+One of Memory Layer's own agents, the routine `team-learn` (client `ml_team_learn`, purpose `team_learning`, off by
+default, schedule manual). It runs only when the owner starts it from a comparison. It reads the owner's workflow with
+`get_workflow` (the ordinary tool, under its own grant) and the teammate's item with `team_item`, an internal tool only
+it may call, which releases that one item through the gate: masked, receipted (`released` lists
+`team:<item id>@v<version>` and its size) and marked as quoted data. It submits at most three suggestions with
+`team_suggest`; memoryd checks each and drops one that fails, telling the agent why: the teammate's step exists and
+contains the quote word for word (spacing and case aside), the owner's step exists if one is named, at most three, and
+size limits (quote 12–300 characters, `what` up to 200, `why` up to 300). Both tools work only during a run the owner
+started, and only for the pair the owner chose.
+
+`POST /v1/team/suggest` `{"workflow_id", "item_id"}` → `{"run": <run>, "routine": <the routine's view>}`. Starts the run
+(Claude Code with the owner's login; nothing memory-derived on its command line). `400` while another run holds the
+model slot, naming it; `400` unless the workflow is yours and reviewed and the item is a teammate's workflow.
+
+`GET /v1/team/suggestions?workflow=&item=` →
+`{"suggestions": [<suggestion>], "run": <run> | null, "running": false, "model": "haiku", "routine": "team-learn"}`:
+
+```json
+{"id", "workflow_id", "item_id", "author_name", "item_title", "item_version",
+ "their_step": 3, "their_step_name": "Check the refund policy", "quote": "Damaged items are refunded in full without photos.",
+ "your_step": 2 | null, "your_step_name": "Check the Stripe charge against the order total" | null,
+ "what": "Check the refund policy before you issue the refund.", "why": "…", "created", "state": "new" | "adopted",
+ "adopted_at": null, "note": null | "Adopted from Nina Okafor's \"Handle a refund request\": …"}
+```
+
+A run is `{"workflow_id", "item_id", "started_at", "state": "running" | "finished" | "failed" | "timed_out" |
+"stopped" | "starting", "finished_at", "error", "accepted": 3, "dropped": [{"their_step", "reason"}], "driver",
+"model"}`. `dropped` says in plain words why memoryd refused a suggestion (never the suggestion's text).
+
+`POST /v1/team/suggestions/{id}/adopt` → `{"suggestion", "note", "workflow_id"}`. A suggestion changes nothing by
+itself: Adopt appends `Adopted from <author>'s "<title>": <what>` to your notes on that workflow through the catalog's
+correction path (`POST /v1/workflows/{id}/correct` does the same), and the Maintain agent folds it in on its next
+cycle. Nothing else changes. `POST /v1/team/suggestions/{id}/dismiss` → `{"dismissed": id}`: deleted.
+
+Suggestions are kept in `<home>/team/suggestions.json` (0600), part of the `team` store: Forget of a range, a new
+exclusion and retention delete every suggestion built on a workflow whose evidence they reach, and withdrawing or
+unpinning deletes the suggestions built on that teammate's item. Events: `team` with `change: "suggestions"`;
+the run itself signals `routine` events (`routine: "team-learn"`).
+
+### Sandbox
+
+`memoryd dev` creates, once, two invented teammates at Orbit (Nina Okafor and Tomas Reyes, sample data from
+`fixtures/team_sample.json`) with their own identities under `<home>/sandbox-team/`, a space in `<home>/team-space/`,
+the owner (Jordan Avery) joined, everyone pinned, and their items published and scanned: Nina's version of the refund
+job (with timing), her saved-reply skill, and Tomas's version of the release job. A restart keeps all of it.
+
+`POST /v1/demo/team/suggest` `{"workflow_id"?, "item_id"?}` → as `POST /v1/team/suggest`, replaying the recorded
+suggestion run (`fixtures/team_suggest_run.json`) through a scripted driver: the same tools, checks and receipts, no
+model. It defaults to your refund workflow and Nina's refund item. `POST /v1/demo/team/publish` → a teammate publishes
+the next sample item (`{"member", "item_id", "title"}`; `400` when all are published). `POST /v1/demo/team/withdraw`
+`{"item_id"?}` → a teammate withdraws one of their items (the newest by default). Press Scan to see either.

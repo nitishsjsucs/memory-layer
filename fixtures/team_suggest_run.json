@@ -1,0 +1,28 @@
+{
+  "description": "The team learning agent's tool calls for the sandbox's refund comparison (the owner's \"Handle a customer refund request\" from the recorded workflow run beside Nina Okafor's sample \"Handle a refund request\"), written by hand in the shape a run takes and replayed by POST /v1/demo/team/suggest through a scripted driver: the same tools, checks and receipts as a real run, and no model. The second suggestion misquotes Nina's step on purpose, so the demo shows memoryd dropping it. {workflow_id} and {item_id} are filled in when it is replayed. Invented sample data.",
+  "calls": [
+    {"tool": "get_workflow", "args": {"purpose": "team_learning", "workflow_id": "{workflow_id}"}},
+    {"tool": "team_item", "args": {"item_id": "{item_id}"}},
+    {"tool": "team_suggest", "args": {
+      "their_step": 3, "your_step": 2,
+      "quote": "When the charge includes shipping, refund the order total and keep shipping.",
+      "what": "Check the refund policy before asking #finance about a charge that includes shipping.",
+      "why": "Nina's policy already says to refund the order total and keep shipping, so the refund does not wait for an answer from #finance."}},
+    {"tool": "team_suggest", "args": {
+      "their_step": 5, "your_step": 4,
+      "quote": "Nina always uses the saved reply for every refund email.",
+      "what": "Use a saved reply for refund emails.",
+      "why": "It saves typing."}},
+    {"tool": "team_suggest", "args": {
+      "their_step": 5, "your_step": 4,
+      "quote": "Insert the saved reply “Refund issued” and check the amount it filled in.",
+      "what": "Answer the customer with a saved reply that fills in the amount and the statement timing.",
+      "why": "Her saved reply writes the refunded amount and the 5 to 10 day timing for her, which your reply on the ticket has to spell out each time."}},
+    {"tool": "team_suggest", "args": {
+      "their_step": 3,
+      "quote": "Damaged items are refunded in full without photos.",
+      "what": "Add a step that reads the refund policy for the customer's reason before you issue the refund.",
+      "why": "Her policy check settles what to refund for damaged and wrong-size items before the refund is issued, where your workflow goes straight from the charge to the refund."}}
+  ],
+  "final": "memoryd kept three suggestions from Nina Okafor's refund workflow and dropped one whose quote was not in her step 5."
+}

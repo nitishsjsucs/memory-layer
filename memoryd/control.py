@@ -511,3 +511,7 @@ def register_control(mcp, rt, console_token: str) -> None:
     from .assistant.routes import register_assistant  # /v1/assistant: the owner's assistant panel (memoryd/assistant/)
 
     register_assistant(mcp, rt, console_token)
+
+    from .team.api import register_team  # /v1/team/…: the Team screen and its suggestion agent (memoryd/team/api.py)
+
+    register_team(mcp, rt, console_token)

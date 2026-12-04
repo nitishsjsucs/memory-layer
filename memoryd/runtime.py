@@ -517,4 +517,12 @@ def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capt
     rt.assistant = Assistant(rt)
     rt.stores.register("assistant", holds="memory", forget=rt.assistant.forget_range, reconcile=rt.assistant.reconcile,
                        paths=rt.assistant.paths)
+
+    # Team learning: the suggestion agent's tools (tools/team_learning.py) reach the team library through the gate, and
+    # the sandbox (memoryd dev) gets its invented teammates, once.
+    gate.team = rt.team
+    if getattr(settings, "demo", False):
+        from .team.sandbox import ensure_team
+
+        ensure_team(rt)
     return rt

@@ -166,6 +166,14 @@ class with the `ContextPart` shape in `memoryd/tools/context.py` (name, what, so
 its budget division and its receipt need no change. The console's Control API is specified in
 [docs/control-api.md](docs/control-api.md); it uses a per-start token in `run/console.token`.
 
+<!-- Team (learning from each other) -->
+**Team.** Teammates share reviewed workflows, skills and notes through a shared folder, signed and sealed for the
+members each one pinned ([docs/team.md](docs/team.md)). The console's Team screen compares one of your workflows with
+a teammate's version, and Memory Layer's team learning agent (routine `team-learn`, off by default, started only from
+a comparison) suggests at most three things to adopt, each quoting the teammate's step word for word or dropped by
+memoryd. Adopt adds a line to your notes on that workflow; nothing is shared without your preview and press.
+`memoryd dev` adds two invented teammates at Orbit.
+
 ## Layout
 
 ```

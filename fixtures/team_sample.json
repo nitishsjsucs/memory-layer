@@ -1,0 +1,132 @@
+{
+  "description": "Sample teammates for the sandbox's team space (memoryd dev): two invented colleagues at Orbit, the invented company of fixtures/work_week.json, and the reviewed workflows and skill they share. Everything is invented sample data. memoryd/team/sandbox.py publishes them through the real share path (preview, confirm, seal), so the owner's Memory Layer verifies and opens them like any teammate's items.",
+  "space": {"name": "Orbit support and platform (sample)"},
+  "owner": {"name": "Jordan Avery"},
+  "members": [
+    {
+      "key": "nina",
+      "name": "Nina Okafor",
+      "workflows": [
+        {
+          "id": "wf-sample-nina-refund",
+          "revision": 1,
+          "reviewStatus": "reviewed",
+          "title": "Handle a refund request",
+          "description": "Refund a customer's order from a support ticket: check the order and the card charge, read the refund policy for the reason given, refund in Stripe, then answer with the saved refund reply.",
+          "trigger": "A customer asks for a refund on a support ticket in Orbit Support.",
+          "outcome": "The refund is issued in Stripe, the customer has the saved refund reply, and the refund is noted in #support.",
+          "apps": ["Google Chrome", "Notion", "Slack"],
+          "variations": ["Wrong size: the policy says to refund once the return is scanned, so the ticket waits for the scan."],
+          "handoffs": ["Only refunds the policy does not cover go to #finance."],
+          "openQuestions": [],
+          "timing": {"averageMinutes": 3.5, "sampleCount": 6},
+          "stages": [
+            {"name": "Read the ticket and open the order",
+             "description": "Open the refund ticket and the order in Orbit Admin side by side.",
+             "procedure": [
+               {"kind": "input", "text": "Note the order id, the reason and the amount the customer asks for."},
+               {"kind": "check", "text": "Open the order in Orbit Admin and note its total and how it was paid."}]},
+            {"name": "Check the charge in Stripe",
+             "description": "Confirm the card charge succeeded and note whether it includes shipping.",
+             "procedure": [{"kind": "check", "text": "Open the charge in Stripe and compare it with the order total."}]},
+            {"name": "Check the refund policy",
+             "description": "Before refunding, read the refund policy for the reason the customer gave. It settles most amount questions without asking finance.",
+             "procedure": [
+               {"kind": "check", "text": "Open the refund policy in Notion and find the customer's reason."},
+               {"kind": "decision", "text": "Damaged items are refunded in full without photos."},
+               {"kind": "decision", "text": "When the charge includes shipping, refund the order total and keep shipping."}]},
+            {"name": "Issue the refund in Stripe",
+             "description": "Refund the amount the policy allows to the customer's card.",
+             "procedure": [{"kind": "action", "text": "Refund the amount the policy allows to the card in Stripe."}]},
+            {"name": "Reply with the saved refund reply",
+             "description": "Use the saved reply “Refund issued” in Orbit Support: it fills in the amount and the 5 to 10 day statement timing.",
+             "procedure": [
+               {"kind": "output", "text": "Insert the saved reply “Refund issued” and check the amount it filled in."},
+               {"kind": "output", "text": "Post the refund in #support."}]}
+          ]
+        }
+      ],
+      "skills": {
+        "wf-sample-nina-refund": {
+          "name": "refund-reply",
+          "description": "Reply on the customer's ticket after you issue the refund, with the saved refund reply.",
+          "instructions": "Draft — not execution-tested\n\n1. Open the ticket in Orbit Support and insert the saved reply “Refund issued”.\n2. Check that the amount and the order id it filled in match the refund in Stripe.\n3. Keep the line about the 5 to 10 day statement timing.\n4. Send the reply, then post the refund in #support."
+        }
+      },
+      "share": [
+        {"demo": "refund", "source": {"kind": "workflow", "id": "wf-sample-nina-refund"}, "options": {"blocks": {"timing": true}}},
+        {"source": {"kind": "skill", "id": "wf-sample-nina-refund"}}
+      ]
+    },
+    {
+      "key": "tomas",
+      "name": "Tomas Reyes",
+      "workflows": [
+        {
+          "id": "wf-sample-tomas-release",
+          "revision": 1,
+          "reviewStatus": "reviewed",
+          "title": "Ship an orbit-api release",
+          "description": "Tag the merged change, watch the release run, smoke-test prod, then confirm the rollout and announce it.",
+          "trigger": "A pull request is merged into main on orbit-api.",
+          "outcome": "The new version is live in prod, the smoke test passed, and the release is announced in #releases.",
+          "apps": ["Terminal", "Google Chrome", "Slack"],
+          "variations": ["A flaky test: re-run the failed jobs once; if it fails again, ask in #platform before tagging anything else."],
+          "handoffs": ["A release that fails its smoke test is rolled back and handed to the on-call engineer in #platform."],
+          "openQuestions": [],
+          "stages": [
+            {"name": "Tag and push the version",
+             "description": "Tag main after the merge and push the tag; the release workflow starts on its own.",
+             "procedure": [{"kind": "action", "text": "Create the next version tag on main and push it to origin."}]},
+            {"name": "Watch the release run",
+             "description": "Watch build, tests and image publish in GitHub Actions.",
+             "procedure": [
+               {"kind": "check", "text": "Build, tests and image publish all pass."},
+               {"kind": "decision", "text": "If a test times out, re-run the failed jobs once before asking for help."}]},
+            {"name": "Run the smoke test against prod",
+             "description": "Run the smoke test script against the prod API before announcing anything.",
+             "procedure": [{"kind": "check", "text": "Run make smoke ENV=prod and confirm every check passes."}]},
+            {"name": "Confirm the rollout and announce it",
+             "description": "Confirm the rollout finished in prod, then post the version and the pull request title in #releases.",
+             "procedure": [
+               {"kind": "check", "text": "kubectl rollout status reports the new version rolled out."},
+               {"kind": "output", "text": "Post the shipped version and the pull request title in #releases."}]}
+          ]
+        },
+        {
+          "id": "wf-sample-tomas-merchant",
+          "revision": 1,
+          "reviewStatus": "reviewed",
+          "title": "Approve a new merchant for payouts",
+          "description": "Check a new merchant's documents and identity, make sure the business registration is current, then release payouts and tell the merchant.",
+          "trigger": "A new merchant finishes uploading their documents in Orbit Admin.",
+          "outcome": "Payouts are released for the merchant, or a current document is requested.",
+          "apps": ["Google Chrome", "Slack"],
+          "variations": [],
+          "handoffs": [],
+          "openQuestions": [],
+          "stages": [
+            {"name": "Open the merchant's documents",
+             "description": "Open the new merchant in Orbit Admin and check that all three documents are uploaded.",
+             "procedure": [{"kind": "input", "text": "Note the merchant id and the owner's name."}]},
+            {"name": "Run the identity check",
+             "description": "Run the identity check for the owner and read its result.",
+             "procedure": [{"kind": "check", "text": "The identity check passed for the owner."}]},
+            {"name": "Check the registration date",
+             "description": "A business registration older than a year needs a current document before payouts.",
+             "procedure": [{"kind": "decision", "text": "If the registration expired, request a current document and leave payouts on hold."}]},
+            {"name": "Release payouts and tell the merchant",
+             "description": "Release payouts in Orbit Admin and send the merchant the welcome note.",
+             "procedure": [{"kind": "action", "text": "Release payouts for the merchant."}]}
+          ]
+        }
+      ],
+      "share": [
+        {"source": {"kind": "workflow", "id": "wf-sample-tomas-release"}}
+      ],
+      "later": [
+        {"source": {"kind": "workflow", "id": "wf-sample-tomas-merchant"}}
+      ]
+    }
+  ]
+}
