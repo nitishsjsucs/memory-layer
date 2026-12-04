@@ -26,6 +26,7 @@ from pathlib import Path
 GRACE_S = 3.0  # between SIGTERM and SIGKILL; short, so memoryd's own shutdown stays within a supervisor's patience
 TAIL_BYTES = 16384
 MAX_LINE = 8 << 20  # a longer stdout line arrives in pieces (each fails to parse and is skipped)
+QUIET_AFTER_EXIT_S = 0.3  # stdout held open by a leftover child: once the process itself has exited, stop waiting
 EOF = object()
 
 _LIVE: set["Process"] = set()
@@ -39,6 +40,7 @@ class Process:
         self._tail = bytearray()
         self._tail_lock = threading.Lock()
         self._closed = threading.Event()
+        self._quiet_since: float | None = None
         self.proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, start_new_session=True)
         self.pgid = self.proc.pid  # a new session leader's group id is its pid
@@ -78,11 +80,18 @@ class Process:
             pass
 
     def next_line(self, timeout: float):
-        """The next stdout line, EOF once stdout is closed, or None if nothing arrived within `timeout`."""
+        """The next stdout line, EOF once stdout is closed, or None if nothing arrived within `timeout`. A child the
+        process left behind keeps stdout open after the process exits, so an exited process that has said nothing
+        for a moment counts as EOF too (the group is then ended, the child with it)."""
         try:
-            return self.lines.get(timeout=max(0.0, timeout))
+            line = self.lines.get(timeout=max(0.0, timeout))
+            self._quiet_since = None
+            return line
         except queue.Empty:
-            return None
+            if not self.exited():
+                return None
+            self._quiet_since = self._quiet_since or time.monotonic()
+            return EOF if time.monotonic() - self._quiet_since >= QUIET_AFTER_EXIT_S else None
 
     def stderr_tail(self, chars: int = 800) -> str:
         with self._tail_lock:
@@ -102,7 +111,7 @@ class Process:
             os.killpg(self.pgid, 0)
         except ProcessLookupError:
             return False
-        except PermissionError:  # the id no longer names our group
+        except PermissionError:  # macOS: only zombies are left in the group (nothing that can still run)
             return False
         return True
 
@@ -137,9 +146,10 @@ class Process:
         except subprocess.TimeoutExpired:
             gone = False
         self._closed.set()
-        for t in self._readers:
+        for t, f in zip(self._readers, (self.proc.stdout, self.proc.stderr)):
             t.join(0.5)
-        for f in (self.proc.stdout, self.proc.stderr):
+            if t.is_alive():  # a process outside the group still holds the pipe: closing it now would block on the reader
+                continue
             try:
                 f.close()
             except (OSError, ValueError):
