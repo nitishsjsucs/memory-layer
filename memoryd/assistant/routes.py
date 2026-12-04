@@ -2,7 +2,8 @@
 
 Registered from control.py in one line, as the event stream is. Errors are {"error": "...", "code": "..."}: 409 when the
 assistant cannot take the request now (off, paused, busy, already answering) with a `code` the panel words itself
-around, 404 for an unknown id, 400 for a bad body.
+around, 404 for an unknown id, 400 for a bad body. In the sandbox only, POST /v1/demo/assistant/ask starts the sample
+turn (assistant/sample.py).
 """
 
 from __future__ import annotations
@@ -110,3 +111,28 @@ def register_assistant(mcp, rt, console_token: str) -> None:
     @route("/proposals/{pid}/dismiss", ["POST"])
     def dismiss(request, body):
         return a.dismiss(request.path_params["pid"])
+
+    if getattr(rt.settings, "demo", False):  # sandbox only: memoryd dev never uses the real data folder
+        from .sample import ask_sample
+
+        async def demo_ask(request: Request):
+            """The sample turn (assistant/sample.py): a scripted run through the routines board, real reads through the
+            gate, a hand-written answer, nothing sent to a model. Body: {page?}."""
+            tok = bearer(request.headers)
+            if not (tok and hmac.compare_digest(tok, console_token)):
+                return JSONResponse({"error": "unauthorized"}, status_code=401)
+            raw = await request.body()
+            try:
+                body = json.loads(raw) if raw else {}
+            except json.JSONDecodeError:
+                return JSONResponse({"error": "body is not JSON"}, status_code=400)
+            if not isinstance(body, dict):
+                return JSONResponse({"error": "body must be a JSON object"}, status_code=400)
+            try:
+                return JSONResponse(await anyio.to_thread.run_sync(lambda: ask_sample(rt, body.get("page"))))
+            except Refused as e:
+                return JSONResponse({"error": str(e), "code": e.code}, status_code=e.status)
+            except ValueError as e:
+                return JSONResponse({"error": str(e)}, status_code=400)
+
+        mcp.custom_route("/v1/demo/assistant/ask", methods=["POST"])(demo_ask)

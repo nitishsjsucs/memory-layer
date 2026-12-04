@@ -1,246 +1,225 @@
 # Memory Layer
 
-A local-first memory layer for AI agents. The capture service records what you see and hear on your Mac;
-`memoryd` keeps its own index of that memory and is the purpose-aware privacy gate that is the only way agents
-(Claude Code, Cursor, Claude Desktop) reach it, over MCP. The console is where you approve, pause and audit.
+Memory Layer turns how you work into the most useful context for your AI agents, with your consent. A capture service
+records what you see and hear on your Mac. `memoryd` keeps its own masked index of that memory and is the only way
+agents (Claude Code, Cursor, Claude Desktop) reach it, over MCP: every read passes your policy or your consent, is cut
+down to the agent's scope, and leaves a receipt. Memory Layer's own agents map the work you repeat into a catalog of
+workflows checked against your memory, and the console is where you review, approve, pause, forget and audit.
 Everything binds to 127.0.0.1. This repository is private.
 
-**Status: Phase 1 (own index and console v0).** Agents call `search_memory` with a declared purpose. The gate
-checks the agent's token, its standing grant or an approved consent, and the pause switch. It then searches
-`memory.sqlite` with the grant compiled into the SQL query, so out-of-scope moments never reach ranking. Finally it
-minimises and masks the result and writes a hash-chained receipt before answering. An agent that asks for a
-purpose it does not hold, but may request, gets `consent_pending`; you decide in the console, and it retries.
+## The five promises
 
-**The goal: turn how you work into context agents can use, safely.** Memory Layer's own workflow agents
-(`memoryd/workflows/`) map the jobs you repeat: what starts each one, its steps (every action, input, decision and
-check quoting the moment it was seen in), the variations, the handoffs, where it waits, and how long it takes. Four
-agents share drafts: Discover proposes, Deepen reads every occurrence, Review rereads the sources and publishes,
-Maintain keeps the catalog current. Each is Claude Code (headless) connected only to memoryd as its own agent, so
-every read goes through the gate under your `workflow_mapping` consent. The model plans and memoryd checks: a workflow
-is saved only if every quote appears word for word in a moment that agent could read, at that second, in that app;
-timing is computed from verified start and end moments. Outside agents get the catalog through `find_workflows` and
-`get_workflow`, shaped by their own access: in full, only the steps they could have read themselves, or not at all.
+Every change is judged against these ([docs/build-notes.md](docs/build-notes.md)):
 
-## Quick start
+1. **Masked and in scope.** Nothing reaches an agent or a model unmasked or outside its grant: text, window titles,
+   URLs, speaker names, and anything a model wrote from them.
+2. **Receipted.** Every release of memory-derived content leaves one receipt listing what was released (references
+   and sizes, never the text), including reads by Memory Layer's own agents and anything sent to a model.
+3. **Forgettable.** Forget removes a time range from every store, down to the bytes on disk.
+4. **Excluded means never stored.** Excluded apps and sites never enter any store, and a new exclusion purges what is
+   already there, including anything derived from it.
+5. **The owner decides.** Nothing is installed, scheduled, automated or shared without your press on a button that
+   says so. Screenshots are shown to you only, never to an agent or a model.
+
+## Quick start: the sandbox and the guided demo
+
+Everything here runs on sample data (a day and four earlier days of work at Orbit, an invented payments company) and
+never touches your real data folder.
 
 ```bash
 uv sync
-uv run memoryd demo                       # the advisor demo: ingest, two agents, consent, pause, lens, receipts
-uv run memoryd demo --retrieval capture   # the same demo on the Phase 0 post-filter baseline
-uv run pytest -q                          # scope oracle, crowding, consent, pause, lens, ingest, receipts, Control API
+pnpm --dir console install
+uv run memoryd dev --open       # sample capture + sandbox memoryd (:7341, ~/.memorylayer-dev) + console, opens the tour
+                                # (add --port 7342 if your real memoryd is on 7341)
+uv run pytest -q                # the test suite; no test starts Claude Code
 ```
 
-Guided demo of every use case, live on a sample day (see `docs/demo-runbook.md`):
+The guided demo is 26 steps in 18 chapters on the live sandbox, plus 9 use cases under "More"; the run sheet, with
+timings and what is recorded or sample, is [docs/demo-runbook.md](docs/demo-runbook.md). Without a browser,
+`uv run memoryd demo` runs the core story in a terminal on its own throwaway data. Console development:
+[console/README.md](console/README.md).
 
-```bash
-uv run memoryd dev --open     # sample capture + sandbox memoryd + console, opens the click-through tour
-```
+## Run it on your Mac, with the capture service
 
-Console development (see `console/README.md`):
-
-```bash
-uv run memoryd dev                                        # sample day + memoryd on :7341 with seeded requests
-cd console && MEMORYLAYER_HOME=~/.memorylayer-dev pnpm dev  # http://localhost:5173/#/ and /#/popover
-```
-
-## Run against the capture service
+Build and start the capture service first ([capture/README.md](capture/README.md)). Then:
 
 ```bash
 export MEMORYLAYER_CAPTURE_URL=http://127.0.0.1:3030
 export MEMORYLAYER_CAPTURE_KEY=<capture API key>   # the capture API must require a key
-uv run memoryd doctor                               # capture keyed, policy valid, index and receipts, no agent reaches capture directly
+uv run memoryd doctor                               # capture keyed, policy valid, index and receipts, agent configs
 uv run memoryd connect cursor --name Cursor         # prints the MCP config to paste; the token is shown once
 uv run memoryd connect claude_desktop --install claude-desktop   # or write it for you (backs the file up first)
 uv run memoryd serve                                # MCP at /mcp, console API at /v1, ingest every 10 s
+uv run memoryd service install                      # or start memoryd and the capture service at login
 ```
 
-Claude Code is connected to the sandbox for this folder only (`claude mcp get memory-layer`; remove with
-`claude mcp remove memory-layer -s local`). Its token lives in the sandbox's `clients.json`, which `memoryd dev` keeps
-across restarts. Against the real `memoryd` that token is unknown, so requests are denied.
+Without the capture service, serve the sample day on the real contract:
+`uv run memoryd fixture-capture --port 3030 --key <key>`.
 
-Without capture running, serve the sample day on the real contract: `uv run memoryd fixture-capture --port 3030 --key <key>`.
+**Updating.** Restarting memoryd on new code upgrades an older index by itself in well under a second (it masks stored
+window titles, URLs and speakers as ingest now does, drops URL query values and fragments, and rewrites the file), and
+then ingest catches up from where it stopped. The log says so in one line: `memoryd: upgraded the index (N moments
+masked, M chunk labels rebuilt, file rewritten)`. memoryd reads `policy/policy.yaml` from the checkout unless
+`<home>/policy.yaml` exists, and it re-reads the file when it changes, so changing the checkout under a running
+memoryd changes its policy; restart memoryd after updating the code. An unknown key at any level of the policy file is
+an error; while the file is invalid memoryd is locked (agents refused, nothing stored) until it is fixed
+([docs/architecture.md](docs/architecture.md#when-the-policy-file-is-wrong)).
+
+**Logs.** `memoryd serve --log-level` (default `info`) governs every logger. At `warning` the log holds the start
+line, the upgrade line, and warnings and errors. `memoryd service install` writes logs to `~/.memorylayer/logs`.
 
 | Command | What it does |
 | --- | --- |
 | `memoryd ingest` | one ingest pass now |
-| `memoryd compact` | merge near-duplicate moments already in the index (the same rule ingest now applies) |
+| `memoryd compact` | merge near-duplicate moments already in the index (the rule ingest applies) |
 | `memoryd search "webhook"` | search your own memory (you are the owner; unscoped) |
 | `memoryd lens cursor coding_help "webhook"` | what an agent would get, as a dry run with no receipt |
 | `memoryd consent list` / `approve <id> --for 1h` / `deny <id>` / `revoke <id>` | answer agents' requests (`once`, `1h`, `today`, `7d`) |
-| `memoryd forget --last 15m` (or `--from … --to …`) | permanently delete a time range from the index and the capture service; it is never re-imported, and a receipt records the range and counts. A running memoryd does it (the command asks it over the Control API and says so); only when none answers does the command do it itself |
-| `memoryd pause [--minutes 15]` / `memoryd resume` | deny every agent request, stop ingest, and stop the capture service's recording |
+| `memoryd forget --last 15m` (or `--from … --to …`) | delete a time range from every store and from the capture service, for good; a receipt records the range and counts. A running memoryd does it; only when none answers does the command do it itself |
+| `memoryd pause [--minutes 15]` / `memoryd resume` | refuse every agent, stop ingest, and stop the capture service's recording |
 | `memoryd receipts [--tail N] [--verify] [--export f.jsonl]` | read, verify or export the receipt chain |
-| `memoryd service install` / `uninstall` / `status` | start `memoryd` and the capture service at login (macOS LaunchAgents, logs in `~/.memorylayer/logs`); `--dry-run` shows the files |
-| `memoryd eval [--out docs/eval]` | the Phase 3 evaluation: 5 systems × 56 queries on a seeded corpus (leaks, recall, latency); see [docs/eval/report.md](docs/eval/report.md). With `--verifier`: the workflow verifier, every published quote and citation of the recorded run changed one way at a time (refused, dropped or let through, and why); see [docs/eval/verifier.md](docs/eval/verifier.md) |
+| `memoryd workflows run\|stop\|status` | Memory Layer's workflow agents on a running memoryd (they use your Claude Code login) |
+| `memoryd team …` | team spaces: your identity, members and pins, share, withdraw, scan, library, compare |
+| `memoryd try cursor coding_help "webhook"` | make a sandbox agent ask the sandbox over MCP |
+| `memoryd service install` / `uninstall` / `status` | start memoryd and the capture service at login (macOS LaunchAgents); `--dry-run` shows the files |
+| `memoryd eval [--verifier]` | the evaluations (below) |
 | `memoryd stats --seconds 30` | CPU and memory of memoryd and the capture service |
 | `memoryd revoke <agent>` | revoke an agent's token |
 
-Settings, all optional:
-- `MEMORYLAYER_HOME`: data folder, default `~/.memorylayer`.
-- `MEMORYLAYER_PORT`: default 7341.
-- `MEMORYLAYER_RETRIEVAL`: `index`, or `capture` for the Phase 0 baseline.
-- `MEMORYLAYER_INGEST_INTERVAL`: default 10 s.
-- `MEMORYLAYER_BACKFILL_HOURS`: default 168.
-- `MEMORYLAYER_NOTIFY`: macOS notification on a consent request, default 1.
-- `MEMORYLAYER_POLICY`: path to the policy file.
+Settings, all optional: `MEMORYLAYER_HOME` (data folder, default `~/.memorylayer`), `MEMORYLAYER_PORT` (default 7341),
+`MEMORYLAYER_POLICY` (the policy file), `MEMORYLAYER_INGEST_INTERVAL` (default 10 s), `MEMORYLAYER_BACKFILL_HOURS`
+(default 168), `MEMORYLAYER_NOTIFY` (a macOS notification on a consent request, default 1), `MEMORYLAYER_SEARCH=keyword`
+(embeddings off), `MEMORYLAYER_RETRIEVAL=capture` (the Phase 0 post-filter baseline).
 
-## How a request flows
+## How it fits together
 
-1. **Authenticate.** Each agent sends its own bearer token. Only SHA-256 hashes are stored (`clients.json`).
-2. **Decide.** Unknown agent → deny. Paused → deny. Unknown purpose → deny. Standing grant in `policy.yaml` → allow.
-   Approved, unexpired consent → allow with the scope you approved. Denied in the last hour → deny. Requestable
-   purpose → `consent_pending` with a retry hint. Otherwise → deny.
-3. **Scope, in the query.** Search is hybrid: FTS5 keywords plus local embeddings (bge-small, ONNX on the CPU, nothing
-   leaves the machine), fused by reciprocal rank. Both rankings carry the grant in their WHERE clause, and vectors
-   farther than a cosine distance of 0.42 are dropped, so unrelated questions get nothing rather than filler.
-   `MEMORYLAYER_SEARCH=keyword` turns embeddings off. `memoryd/scope.py` compiles the grant (sources, apps, sites, window-title rules,
-   look-back) and the global exclusions into the SQL WHERE clause of the FTS5 search. A Python oracle with the
-   same rules checks it on random grants in the tests.
-4. **Minimise.** The grant caps snippets (`max_items`) and characters (`max_chars`). Each snippet is one chunk of
-   at most 600 characters. Only the grant's `fields` leave the gate. Every string that leaves (text, app, window
-   title, URL, speaker, anything a summary or a workflow quotes) goes through one function, `Release.entry` in
-   `gate.py`: it drops a field the grant does not release, masks with the grant's `redact` list (URLs also lose
-   credentials, query values and fragment), and charges the character budget one whole entry at a time, so a small
-   budget gives fewer entries, never hollow ones.
-5. **Receipt.** One hash-chained row per call in `ledger.sqlite`, written before the answer leaves. It stores
-   references with the number of characters released from each, mask counts, the grant used and a hash of the query,
-   never the query or the released text. A read cut short by its window limit says so on the answer and the receipt.
-6. **Answer.** Snippets, `consent_pending`, or a reasoned denial. When matches were withheld, the agent gets one
-   fixed line, never how many or where.
+The capture service records on your Mac and serves a keyed search API on loopback. memoryd's ingest pulls from it every
+10 seconds, drops anything on the never-record list, masks keys and card numbers before storage, and writes moments into
+its own index (`memory.sqlite`: chunks, FTS5 and local embeddings). Agents reach memory only through memoryd's MCP
+server, where one admission path decides each call (token, policy, consent, pause), the grant is compiled into the SQL
+query so out-of-scope moments never take part in ranking, one function releases each string (masked again, cut to the
+grant's fields and budget), and a hash-chained receipt is written before the answer leaves. Memory Layer's own agents
+are routines: headless Claude Code runs connected only to memoryd, under their own grants, through the same gate. You
+drive all of it from the console over the Control API. The details, file by file:
+[docs/architecture.md](docs/architecture.md).
 
-Ingest (`memoryd/ingest.py`) pulls from the capture service's search API with one time cursor per content type:
-ocr, accessibility, audio and input. Apps, windows and sites in `ingest.exclude` (password managers, webmail, banks)
-are never recorded, because `capture/run.sh` passes them to the capture service. Ingest re-checks them anyway and drops any match.
-They are purged if a new rule matches what is already stored. Keys and card numbers (`ingest.redact`) are
-masked before storage, in the text, window title, URL and speaker alike. URLs are stored without credentials, query
-values or fragment (the parameter names stay: workflow discovery tells pages apart by them). An index written by an
-older memoryd is masked the same way once, on the first start.
+```
+capture service ──► ingest ──────────► memory.sqlite ──► gate ─────────────────► MCP /mcp ──► outside agents
+  (records)         (exclude, mask)    (FTS5, vectors)   (admit, scope in SQL,             └─► Memory Layer's own
+                                                          release, receipt)                    agents (routines)
+                                                            │
+console ◄── Control API /v1 ──► memoryd                   ledger.sqlite (receipts, consent, pause)
+```
 
-Forget, retention and an exclusion purge delete down to the bytes: deleted rows are zeroed in place
-(`secure_delete`), the full-text index drops their terms at once (FTS5 `secure-delete`, or one merge for a big purge),
-and the write-ahead log is truncated afterwards, so the text cannot be read back from `memory.sqlite`, `-wal` or
-`-shm`. The data folder is private: folders 0700, files 0600 (fixed on every start, also for older installs; the
-capture service's own `capture/` folder is made 0700 but its files are its own). The ledger commits with
-`synchronous=FULL`, so a receipt survives a power cut once its answer has gone out.
+## What agents can call
 
-The capture service grabs a window every few seconds, so most grabs repeat the last one. A grab that shares at least
-90% of its words (`ingest.merge_similarity`) with the same app and window's moment from the previous 10 minutes is
-merged into it. Only its new lines are added, as their own small chunk, and the moment's span (`last_ts`) grows.
-Forget deletes every moment whose span overlaps the range. App and window names lose invisible direction marks
-(for example U+200E before "WhatsApp"), so rules that name an app match. On a first real day this halved the index:
-634 moments became 332, and 11,133 chunks became 5,627.
+The MCP tools are declared once, in `memoryd/tools/`; the server, the stdio bridge, replay and the sandbox all read that
+registry, and `tests/test_readme.py` checks that this list matches it. Each call names a purpose; the answer is shaped
+by the agent's grant or consent for that purpose.
 
-MCP tools (declared once, in `memoryd/tools/`; the server, the stdio bridge, replay and the sandbox all derive from it):
-- `get_context(task, purpose, time_range?)`: start here. The context a task needs in one call, inside the agent's access
-  for that purpose: the reviewed workflow or two that best match the task (shaped by its access exactly as `find_workflows`
-  and `get_workflow` shape them, the best one in full when it fits), what the user did in the last 24 hours that relates
-  to it, and the most relevant moments. Each part says what it is, where it came from and which tool gives more. Matching
-  is the index's keyword and embedding search plus the catalog; no model. One admission, one budget (each part may
-  spend only its share of what the parts before it left, so none starves another), one receipt with a breakdown by part.
-- `search_memory(query, purpose, time_range?, limit?, start?, end?, app?)`: answer a question.
-- `recent_activity(purpose, time_range?, limit?, start?, end?, app?)`: "what was I just doing" (the last hour by
-  default), oldest first; with `start`, read forward from that time (a session in full).
-- `activity_summary(purpose, start?, end?, app?, q?, max_snippets?, max_snippet_chars?)`: where an interval's time went
-  (apps, windows, sessions, key texts, starred sessions).
+- `get_context(task, purpose, time_range?)`: start here. The context a task needs in one call: the reviewed
+  workflows that best match the task (the best one in full when it fits, otherwise an outline), related activity from
+  the last 24 hours, the most relevant moments, and with a team grant what teammates published. One admission, one
+  budget divided between the parts, one receipt with a breakdown by part.
+- `search_memory(query, purpose, time_range?, limit?, start?, end?, app?)`: answer a question from memory.
+- `recent_activity(purpose, time_range?, limit?, start?, end?, app?)`: "what was I just doing", oldest first; with
+  `start`, a session read in full.
+- `activity_summary(purpose, start?, end?, app?, q?, max_snippets?, max_snippet_chars?)`: where an interval's time
+  went (apps, windows, sessions, key texts).
 - `reconstruct_day(purpose, day?, limit?)`: one day as work sessions, each named by its workflow.
-- `find_workflows(purpose, q?, limit?)`: the catalog of work the user repeats, shaped by the agent's access.
-- `get_workflow(purpose, workflow_id)`: one workflow in full: procedure with verified quotes, timing, variations,
+- `find_workflows(purpose, q?, limit?)`: the work the user repeats, shaped by the agent's access: in full, only the
+  steps it could have read itself, or not at all.
+- `get_workflow(purpose, workflow_id)`: one workflow in full: steps with verified quotes, timing, variations,
   bottlenecks, open questions and the owner's notes.
-- `my_access()`: what the agent holds and can request.
-- `request_access(purpose, reason?)`: ask the user up front; the reason appears on the consent card as the agent's words.
-- `workflow_workspace(action, …)`: only for Memory Layer's own workflow agents (drafts, handoffs, publish, finish).
-  Other agents never see it: `/mcp` serves each caller the tool list for its token (a call to an unlisted tool is
-  refused and receipted as `unknown_tool`). A routine's run token is minted for the routine's tools and lists and runs
-  only those. Which ids are Memory Layer's own is one rule, `memoryd/own_agents.py`;
-  a tool can be restricted only to ids that rule accepts.
-- `skill_inventory` and `skill_save`: only for the skill learner, a routine that is off by default. When it sees the
-  same method on two different days it saves one small skill as a draft; memoryd checks every quote word for word and
-  the owner decides on the Skills screen whether to install it. It does not read other AI tools' chat histories.
-  See [Skills](docs/control-api.md#skills-skill-learning).
+- `team_context(purpose, project?, q?, kinds?, member?, limit?)`: what teammates published for a project
+  (decisions, statuses, handoffs, workflows, skills), only with a grant that allows team items.
+- `my_access()`: what the agent holds and what it may request.
+- `request_access(purpose, reason?)`: ask the user up front; the reason appears on the consent card as the agent's
+  words.
 
-To add a tool, write a module in `memoryd/tools/` that declares it in a `TOOLS` tuple (name, description, one-line
-summary, arguments, handler, both activity-label forms; see `memoryd/tools/registry.py`) and add the module's name to
-`REGISTRY` in `memoryd/tools/__init__.py`. To add a part to `get_context` (what teammates published, say), write a
-class with the `ContextPart` shape in `memoryd/tools/context.py` (name, what, source, follow_up, weight, max_items and
-`gather(ask, rel, items) -> Found`, and optionally `applies(ask)` to leave the part out for some grants) and call
-`register(part)` from a module memoryd imports at start-up; the tool, its budget division and its receipt need no
-change. The console's Control API is specified in
-[docs/control-api.md](docs/control-api.md); it uses a per-start token in `run/console.token`.
+Every other tool is listed only to one of Memory Layer's own agents (below); `/mcp` serves each caller the list for its
+token, and a call to an unlisted tool is refused and receipted as `unknown_tool`. To add a tool or a `get_context`
+part, see [docs/architecture.md](docs/architecture.md#the-tool-registry).
 
-<!-- Team (learning from each other) -->
-**Team.** Teammates share reviewed workflows, skills and notes through a shared folder, signed and sealed for the
-members each one pinned ([docs/team.md](docs/team.md)). The console's Team screen compares one of your workflows with
-a teammate's version, and Memory Layer's team learning agent (routine `team-learn`, off by default, started only from
-a comparison) suggests at most three things to adopt, each quoting the teammate's step word for word or dropped by
-memoryd. Adopt adds a line to your notes on that workflow; nothing is shared without your preview and press.
-`memoryd dev` adds two invented teammates at Orbit.
+## Memory Layer's own agents
 
-**Projects.** A project is a name and a scope (apps, sites, window titles, keywords) kept on your Mac; teammates'
-decisions, statuses and handoffs for a project with the same name show on the Projects screen. Memory Layer's project
-agent (routine `team-digest`, off by default, started by you for one project) reads only your moments inside that scope
-and drafts a status whose every bullet cites moments memoryd checked; you edit it and press Share, or not. An agent
-reads team content through `team_context`, or `get_context`, only with a grant that has `team_items`
-([Projects](docs/control-api.md#projects-shared-project-context)).
+Each is a routine declared in `memoryd/routines/builtin/<id>/routine.md` and run as headless Claude Code by one runner
+(`memoryd/routines/`), with its own client, purpose and tool list, one at a time. A model sees only what the routine's
+tools return through the gate (masked, in scope, receipted) plus its prompt. All are off by default; the switches,
+models and schedules are on the console's screens and in
+[docs/control-api.md](docs/control-api.md#routines-memory-layers-own-agents).
 
-## Layout
+| Routine | What it does | Model | What it sends to the model |
+| --- | --- | --- | --- |
+| `workflow-discover`, `-deepen`, `-review`, `-maintain` | map the work you repeat into the catalog; memoryd saves a workflow only when every quote is word for word in a moment that agent could read | Sonnet (the sample run was recorded with Opus) | what `activity_summary`, `recent_activity` and `search_memory` return under your `workflow_mapping` consent, and the shared drafts (`workflow_workspace`) |
+| `assistant` | answers your questions in the assistant panel, one at a time; started only from a question there, after you switch it on | Sonnet | your question, up to 12 earlier messages, up to 42,000 characters of the open screen, and what its reads return (`refine_workflow` proposes edits you apply) |
+| `automate` | proposes one read-only automation from your reviewed workflows; nothing is created until you approve it | Sonnet | your reviewed workflows and last week's activity through its reads, and `automation_workspace` |
+| `skill-learner` | drafts one small skill when it sees the same method on two days; nothing is installed until you install it | Haiku | its reads of recent work, and the existing skills' names (`skill_inventory`, `skill_save`) |
+| `team-learn` | from a comparison you open: at most three things to adopt from a teammate's workflow | Haiku | your workflow and the teammate's shared item (`team_item`, `team_suggest`) |
+| `team-digest` | started by you for one project: drafts your status, every bullet citing checked moments | Haiku | your moments inside that project's scope (`project_moments`, `project_draft`) |
+
+An automation you approve runs as a routine of its own, switched off until you switch it on, with its own client and
+the access you approved. Two features send one structured question with no tools (`ask` in `memoryd/routines/runner.py`,
+which writes the receipt before anything is sent): voice answers (Haiku: the masked transcript and the workflow's open
+questions) and skill and guide drafts from a workflow (the workflow as you see it, and your "About your work" note).
+
+## Teams
+
+Teammates share reviewed workflows, skills and project notes through a folder every member can reach, signed by the
+author and sealed for the members each one pinned; nothing leaves your Mac without a byte-for-byte preview and your
+press. The Team screen compares one of your workflows with a teammate's version, and the Projects screen holds
+teammates' decisions, statuses and handoffs for a project; agents read team content through `team_context` only with
+a grant that allows it. There is no server and no monitoring. Design, threats and status: [docs/team.md](docs/team.md).
+
+## Evaluations
+
+- **Scope push-down** ([docs/eval/report.md](docs/eval/report.md), `memoryd eval`): 5 systems on 56 queries over a
+  seeded synthetic corpus of 296 moments. Unscoped search and output masking alone violate scope on 49 of 56 queries
+  and leak 123 canaries; post-filtering and push-down leak none. Push-down with hybrid search has recall@5 0.85
+  against 0.49 for post-filtering, at a p50 of 3.4 ms against 26 ms.
+- **The workflow verifier** ([docs/eval/verifier.md](docs/eval/verifier.md), `memoryd eval --verifier`): every quote and
+  citation of the recorded run changed one way at a time. 860 mutated cases: 420 refused, 397 saved without the changed
+  citation, 43 let through (all still true of the moment, so 0 misses); 167 unchanged controls, 0 false refusals.
+- **Limits.** Both use a synthetic, template-written corpus of an invented company. A labelled corpus from real
+  capture, larger scale and a usability study are still to do. The verifier checks that quotes are true, not that a
+  workflow is correct or that a true quote sits under the right step.
+
+## Repository layout
 
 ```
-memoryd/
-  capture.py      capture service search client (the pinned contract)
-  ingest.py       time cursors, exclusion re-check, redaction before storage
-  index.py        memory.sqlite: moments, chunks, FTS5; scoped and owner search; lens overlay; scrub and upgrade
-  scope.py        grant → SQL WHERE (and the Python oracle)
-  retrieval.py    IndexRetriever (Phase 1) and CapturePostFilter (Phase 0 baseline)
-  gate.py         decisions, one admission path per call (Call), what leaves (Release), receipts
-  tools/          the MCP tools, one registry: memory reads, workflow reads, access, the agents' workspace; MCP servers
-  lens.py         the owner's lens: what an agent would get, as a dry run
-  workflows/      the workflow agents and their catalog:
-    workspace.py    shared drafts, handoffs, checkpoints and the discovery cycle (who may change what, and when)
-    evidence.py     the server-side checks: citations resolved exactly, quotes matched, timing computed, quality graded
-    catalog.py      catalog.json: atomic publish, stable ids, owner edits and corrections kept, history, forget
-    agents.py       the discovery cycle: which of the four agents runs next; record and replay
-    prompts/        the agents' instructions
-    variables.py    inputs and outputs: values in the text become {name} references; checks agents' suggestions
-    release.py      what an outside agent may see of a workflow, by its own scope
-    activity.py     work sessions and the activity overview the agents start from
-    drafting.py     Markdown export, skill and guide drafts, skill install
-    frame_layout.py the owner's order and hidden frames on a workflow's steps (references only)
-  routines/       Memory Layer's own agents: one file declares each (builtin/), one runner (Claude Code headless, its
-                  own process group), the switchboard and schedule, and their log; `ask` for one structured question
-  assistant/      the owner's assistant panel: one turn = one run of the `assistant` routine; the open page's context;
-                  conversations under <home>/assistant/ (forgettable); proposals applied only by the owner
-  consent.py      consent queue: pending → approved/denied, expiry, once, revoke
-  receipts.py     hash-chained receipts table
-  ledger.py       ledger.sqlite (receipts, consent, pause)
-  control.py      Control API v1 for the console
-  frames.py       the screenshot behind a moment, fetched for the owner only (never an agent, a model or a share)
-  server.py       MCP (one tool list per caller) + Control API app (loopback, CORS for the console only)
-  bridge.py       `memoryd bridge`: stdio MCP for agents that launch a command, forwarding to memoryd
-  runtime.py      wiring, background ingest, notifications
-  sampler.py      CPU and memory sampler
-  voice.py        voice answers: the capture service transcribes on this Mac, one checked fill (docs/control-api.md)
-  cli.py, demo.py, doctor.py, policy.py, redact.py, clients.py, connect.py, config.py, db.py
-  skills/         skill learning: the learner's checks, learned drafts (<home>/skills/), install, Forget, replay
-policy/           policy.yaml (ingest rules, purposes with consent scopes, standing grants)
-console/          console v0: React + shadcn, Tauri 2 menu-bar shell
-docs/             control-api.md
-fixtures/         sample capture day and sample work week (make_work_week.py) for development, tests and the demo
-tests/            pytest suite
+memoryd/            the daemon
+  capture.py          the capture service's search client (the pinned contract)
+  ingest.py           time cursors, exclusions re-checked, masking before storage, near-duplicate merge
+  index.py            memory.sqlite: moments, chunks, FTS5, vectors; scoped and owner search; byte-level delete; upgrade
+  scope.py            a grant → the SQL WHERE clause (and the Python oracle that checks it)
+  retrieval.py        hybrid search over the index; the Phase 0 post-filter baseline
+  gate.py             one admission path per call (Call), one release function (Release.entry), receipts
+  receipts.py, ledger.py, consent.py, policy.py, redact.py, clients.py, own_agents.py
+  stores.py           the store registry Forget runs through
+  events.py           change signals for the console (never content)
+  tools/              the MCP tool registry and every tool; the MCP server's per-caller list
+  routines/           Memory Layer's own agents: declarations (builtin/), runner, process group, board, log
+  workflows/          the workflow catalog, the evidence checks, variables, release by access, drafts
+  assistant/          the owner's assistant panel's turns and conversations
+  automate/           Automate my work: proposals, approved automations, their results
+  skills/             skill learning: learned drafts, checks, install
+  team/               team spaces: item format, members, library, projections, compare, projects, agents' runs
+  control.py, console_views.py   the Control API (each feature adds its own routes)
+  voice.py, frames.py, lens.py    voice answers, the owner-only frames, the lens
+  server.py, bridge.py, runtime.py, cli.py, demo.py, doctor.py, connect.py, service.py, embed.py, files.py
+  evaluation.py, verifier_eval.py   the two evaluations (docs/eval/)
+policy/policy.yaml  ingest rules, purposes with consent scopes, standing grants
+console/            the console: React + shadcn, Tauri 2 menu-bar shell, the guided demo (src/tour/)
+capture/            build and run scripts for the capture service (its source stays out of git)
+fixtures/           the sample day and week, the recorded workflow run, the hand-written sample runs
+docs/               architecture, Control API, demo run sheet, team design, evaluations, build notes
+tests/              pytest suite
 ```
 
-Still to come: `capture/` (the Rust capture service, with Yashwanth). After 295A: embeddings with sqlite-vec
-and RRF behind a flag, retention and delete-range, packaging, and Windows. The evaluation in Phase 3 compares
-push-down against the post-filter baseline kept here (`--retrieval capture`).
+## What is not done
 
-Automate my work (`memoryd/automate/`, the Automations screen): the automation finder, a routine that is off until the
-owner starts it, reads the reviewed workflows and proposes one read-only automation through its own tool
-(`automation_workspace`, `memoryd/tools/automate.py`); memoryd checks the proposal, and only the owner's approval creates
-it, switched off, in `<home>/routines/<id>/` with its own client and a standing grant in the consent ledger. Its results
-are a registered store that Forget, exclusions and retention reach. Routes: docs/control-api.md, "Automations".
-
-## Phase 1 owners
-
-- Yashwanth: ingestor (time cursors, exclusion re-check), CPU and memory sampler, capture service set-up.
-- Nitish: `memory.sqlite` (moments, chunks, FTS5), the scope compiler, keyword search for agents and console, the lens.
-- Shilpa: consent queue (`consent_pending` + retry), receipts table with chain verify, Control API.
-- All: console v0 (menu-bar popover with pause, consent card, receipts list, search with the lens).
+- Evaluation on a labelled corpus from real capture, at larger scale, and a usability study.
+- Team standards, the "adopted" signal and shared automations (team phase T2).
+- A standalone signed `.app` (the Tauri build has not been tried), Windows, and packaging.
+- Anchoring the receipt chain's head outside this Mac: the chain shows edits, not a cut-off tail.
+- Checking that a workflow is right, beyond its quotes being true: that is the owner's review.

@@ -218,6 +218,25 @@ function PreviewList({ p }: { p: ForgetPreview }) {
           {p.skills.length === 1 ? "is" : "are"} deleted: {p.skills.map((x) => x.name).join(", ")}.
         </p>
       )}
+      {/* team spaces: a shared copy that cites this time is withdrawn from the space (teammates' copies go on their next scan) */}
+      {p.team && p.team.length > 0 && (
+        <div className="space-y-1">
+          <p>
+            {plural(p.team.length, "item you shared", "items you shared")} with your team {p.team.length === 1 ? "is" : "are"} withdrawn:
+          </p>
+          <ul className="space-y-1">
+            {p.team.map((t) => (
+              <li key={t.id} className="rounded-md border bg-card px-2.5 py-1.5">
+                <span className="font-medium">{t.title || `A shared ${t.kind}`}</span>
+                <span className="text-muted-foreground">
+                  {" "}
+                  · {t.kind} in {t.space}. Teammates' copies are deleted on their next scan.
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {p.agents_running && (
         <p className="flex items-start gap-1.5 text-warn-fg">
           <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />

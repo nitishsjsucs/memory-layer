@@ -1,8 +1,8 @@
 """A routine is declared once: one markdown file whose front matter says who it runs as and what it may do, and whose
 body is the prompt.
 
-Memory Layer's own agents (the four workflow agents today; the owner's assistant, voice-answer filling, an automation
-proposer, a skill learner and team agents next) are each one file, `<root>/<id>/routine.md`:
+Memory Layer's own agents (the four workflow agents, the owner's assistant, the automation finder, the skill learner and
+the two team agents; see builtin/) are each one file, `<root>/<id>/routine.md`:
 
     ---
     id: workflow-discover                 # the folder's name: lowercase letters, digits and hyphens

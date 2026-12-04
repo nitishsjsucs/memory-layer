@@ -1,5 +1,6 @@
 // Reviewing workflows one after another (#/workflows?wf=<id>&review=1): mark this one, move to the next unreviewed.
-// Keys: R reviewed, E needs edits, N or → next. Ignored while typing in a field or while a dialog is open.
+// Keys: R reviewed, E needs edits, N or → next. Ignored while typing in a field or while a dialog is open (not the guided
+// demo's panel, which handles → itself first).
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Check, ChevronRight, Loader2, PencilLine, X } from "lucide-react"
 import { api, type CatalogWorkflow, type ReviewStatus } from "@/lib/api"
@@ -51,7 +52,9 @@ export function ReviewBar({ w, queue }: { w: CatalogWorkflow; queue: string[] })
   keys.current = { mark, go, next }
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target) || document.querySelector("[role=dialog],[role=alertdialog]")) return
+      // The guided demo's panel (data-tour-panel) is a dialog that leaves the page usable, so it does not stop the keys.
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || typing(e.target)) return
+      if (document.querySelector("[role=dialog]:not([data-tour-panel]),[role=alertdialog]")) return
       const k = e.key.toLowerCase()
       if (k === "r") void keys.current.mark("reviewed")
       else if (k === "e") void keys.current.mark("needs_edits")

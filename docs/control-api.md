@@ -1,9 +1,9 @@
 # Control API v1 (console ↔ memoryd)
 
 The console (Tauri menu-bar app, or the browser during development) talks to `memoryd` over HTTP on loopback.
-Agents never use this API; they use MCP at `/mcp`, which lists each agent the tools its token may call (Memory
-Layer's own workflow agents also see `workflow_workspace`; no other agent does). The tools are declared once, in
-`memoryd/tools/`.
+Agents never use this API; they use MCP at `/mcp`, which lists each agent the tools its token may call (each of
+Memory Layer's own agents also sees its internal tools, such as the workflow agents' `workflow_workspace`; no outside
+agent does). The tools are declared once, in `memoryd/tools/`.
 
 - **Base URL:** `http://127.0.0.1:7341` (`MEMORYLAYER_PORT` changes the port).
 - **Auth:** `Authorization: Bearer <console token>`. The token is rewritten to `~/.memorylayer/run/console.token`
@@ -12,6 +12,53 @@ Layer's own workflow agents also see `workflow_workspace`; no other agent does).
 - **CORS:** allowed only for `http://localhost:*`, `http://127.0.0.1:*`, `tauri://localhost` and `http://tauri.localhost`.
 - **Times** are ISO 8601 UTC strings ending in `Z`. **Errors** are `{"error": "<message>"}` with a 4xx status.
 - `401` for a missing or wrong token. `404` for an unknown id. `400` for a bad body.
+- `409` `{"error", "code"}` when a routine may not start or be switched on now: `paused`, or a feature's own rule
+  (`access_ended`, `question_only`, `disclosure`, `off`, `needs_item`; see [Routines](#routines-memory-layers-own-agents)).
+- `423` `{"error", "code": "policy_invalid", "policy"}` from a route that would act while the policy file is invalid
+  (memoryd is locked; `policy` is the state `/v1/status` shows). A routine start refused for the same reason is
+  `423` `{"error", "code": "policy_invalid"}`. Routes that only describe keep answering, from the last valid file. See
+  [When the policy file is wrong](architecture.md#when-the-policy-file-is-wrong).
+
+## Contents
+
+- [Status and pause](#status-and-pause)
+- [Live updates (event stream)](#live-updates-event-stream)
+- [Policy (read-only in v0)](#policy-read-only-in-v0)
+- [Agents](#agents)
+  - [Memory Layer's own agents](#memory-layers-own-agents)
+- [Consent](#consent)
+- [Receipts](#receipts)
+- [Search (the owner's own memory)](#search-the-owners-own-memory)
+- [Lens: see as an agent (dry run, no receipt)](#lens-see-as-an-agent-dry-run-no-receipt)
+- [Frames (the screenshot behind a moment; the owner only)](#frames-the-screenshot-behind-a-moment-the-owner-only)
+- [Workflows (the catalog the workflow agents keep)](#workflows-the-catalog-the-workflow-agents-keep)
+  - [Variables (inputs and outputs)](#variables-inputs-and-outputs)
+  - [The workflow agents](#the-workflow-agents)
+  - [When evidence goes](#when-evidence-goes)
+  - [Voice answers (the owner speaks instead of typing)](#voice-answers-the-owner-speaks-instead-of-typing)
+- [Routines (Memory Layer's own agents)](#routines-memory-layers-own-agents)
+  - [How a routine runs](#how-a-routine-runs)
+  - [Adding a routine](#adding-a-routine)
+- [Skills (skill learning)](#skills-skill-learning)
+  - [The learner's two tools (`memoryd/tools/skills.py`)](#the-learners-two-tools-memorydtoolsskillspy)
+  - [Routes](#routes)
+  - [Forget, exclusions and retention](#forget-exclusions-and-retention)
+- [Automations (Automate my work)](#automations-automate-my-work)
+- [The owner's assistant](#the-owners-assistant)
+- [Team (learning from each other)](#team-learning-from-each-other)
+  - [You and your spaces](#you-and-your-spaces)
+  - [Members](#members)
+  - [Sharing](#sharing)
+  - [Reading](#reading)
+  - [Suggestions (the team learning agent)](#suggestions-the-team-learning-agent)
+  - [Sandbox](#sandbox)
+- [Projects (shared project context)](#projects-shared-project-context)
+  - [Your projects](#your-projects)
+  - [Notes](#notes)
+  - [The project agent's drafts](#the-project-agents-drafts)
+  - [Team content for agents](#team-content-for-agents)
+  - [Sandbox](#sandbox-1)
+- [Guided demo (sandbox only)](#guided-demo-sandbox-only)
 
 ## Status and pause
 
@@ -21,7 +68,7 @@ Layer's own workflow agents also see `workflow_workspace`; no other agent does).
 {
   "paused": false, "paused_until": null,
   "retrieval": "index",
-  "policy": {"version": 1, "sha256": "3f9a1c2b7d10"},
+  "policy": {"valid": true, "path": "/…/policy.yaml", "version": 1, "sha256": "3f9a1c2b7d10", "error": null, "since": null},
   "index": {"moments": 16, "by_source": {"screen": 12, "audio": 3, "input": 1},
             "first": "2026-12-02T17:12:04Z", "last": "2026-12-02T23:01:09Z",
             "last_ingest": "2026-12-02T23:30:00Z", "excluded_total": 1, "merged_total": 4},
@@ -34,6 +81,8 @@ Layer's own workflow agents also see `workflow_workspace`; no other agent does).
 ```
 
 `resources.capture` is `null` when the capture process cannot be found.
+`policy` says whether the policy file is valid and where it is; while it is not, `error` says what is wrong and `since`
+when it became invalid, and `version` and `sha256` are the last valid file's (null if there was none).
 `index` reads counters the index keeps up to date as it writes, plus two index lookups, so polling it every few
 seconds stays cheap however large the index grows.
 `agents` counts active outside agents only (see [Memory Layer's own agents](#memory-layers-own-agents)). `workflows` is
@@ -119,9 +168,13 @@ anything or writing a receipt:
 {"from": "…Z", "to": "…Z", "moments": 12, "by_source": {"screen": 11, "audio": 1}, "first": "…Z", "last": "…Z",
  "workflows": [{"id", "title", "archived": false, "reviewStatus": "reviewed", "shared": true, "moments": 3, "deleted": false,
                 "skill": true, "guide": false}],
- "agent_drafts": 1, "stars": 1, "agents_running": false}
+ "agent_drafts": 1, "stars": 1, "agents_running": false,
+ "team": [{"id", "kind": "workflow", "title", "space"}]}
 ```
 
+- `team`: the items the owner shared that this Forget withdraws (an item that cited a time in the range, one whose
+  source workflow loses evidence, a note citing a moment about to be deleted). Forget also withdraws an item whose
+  source loses only prose the range held; which words go is not previewed, so neither is that item.
 - `moments` uses Forget's own selection (any moment whose span overlaps the range); `workflows` lists those citing a
   moment Forget would delete (`moments`: how many of their cited moments), with `deleted` when nothing would be left
   and the workflow would go with its versions. A listed workflow that is `shared` stops being shared until the owner
@@ -133,7 +186,9 @@ anything or writing a receipt:
 `{"fetched": 17, "added": 16, "duplicates": 0, "excluded": 1, "masked": {"API_KEY": 1, "CARD": 1}, "purged": 0, "errors": [], "seconds": 0.05}`
 
 When a pass purges moments under a new exclusion rule (`purged`) or retention expires them, the workflow catalog is
-reconciled in the same pass (see [When evidence goes](#when-evidence-goes)).
+reconciled in the same pass (see [When evidence goes](#when-evidence-goes)). While the policy file is invalid a pass
+fetches, purges and expires nothing and moves no cursor: the report has `"stopped": "policy_invalid"` and `why` (the
+error), and the next pass after the fix catches up.
 
 ## Live updates (event stream)
 
@@ -155,7 +210,8 @@ data: {"seq":42,"kind":"receipt","at":1796359653.87,"receipt_seq":117,"client_id
 ```
 
 - Each event's `event` is its kind (`ingest`, `receipt`, `consent`, `pause`, `forget`, `catalog`, `routine`,
-  `assistant`, `team`) and its `data` is the bus event exactly as published. The route adds nothing, and the bus
+  `assistant`, `team`, `policy`) and its `data` is the bus event exactly as published. `policy` `{valid}`: the
+  policy file became invalid (memoryd is locked) or valid again. The route adds nothing, and the bus
   refuses content keys (text, quotes, queries, window titles, URLs, titles, labels, details, notes), so no event carries
   content. The console reads the details through the routes above.
 - `id` is `<boot>.<seq>`: `boot` is new every time memoryd starts, `seq` is the bus's sequence number.
@@ -172,38 +228,8 @@ data: {"seq":42,"kind":"receipt","at":1796359653.87,"receipt_seq":117,"client_id
   adds it; in the browser the dev proxy does) and its own `Last-Event-ID`. There is no second credential, such as a
   ticket, that could leak, expire or be replayed.
 - Not announced (the console's status poll, every 30 s while the stream is live, covers them): capture health and
-  recording state, CPU figures, an agent connected or revoked outside the console, a policy file reload, a timed pause
-  running out, ingest passes that added nothing (including purges and expiry), and the workflow agents' own state
-  changes (`routine` is declared but not yet published).
-
-## Agents
-
-`GET /v1/agents` (revoked agents are listed too, with `"status": "revoked"`)
-
-```json
-{"agents": [
-  {"id": "cursor", "name": "Cursor", "status": "active", "created_at": "…Z",
-   "grants": ["coding_help"],
-   "temporary": [{"consent_id": "c_x1y2", "purpose": "coding_help", "expires_at": "…Z", "uses_left": null}],
-   "last_request": {"seq": 7, "ts": "…Z", "decision": "allow", "purpose": "coding_help"}}
-]}
-```
-
-Each agent also has `"kind"`: `agent` (an outside agent) or `memory_layer` (one of Memory Layer's own).
-
-`POST /v1/agents` body `{"id": "claude_code", "name": "Claude Code"}` (id: lowercase letters, digits and `_`, starting with a letter, 2–41 characters; not a [reserved id](#memory-layers-own-agents)) → `{"id", "name", "token", "snippets": {"claude_code": "<shell command>", "cursor": {…json…}, "claude_desktop": {…json…}}}`.
-The token is returned once. Calling it again for an existing id rotates the token.
-
-`DELETE /v1/agents/{id}` → `{"revoked": true}`
-
-### Memory Layer's own agents
-
-memoryd registers its own agents (the four workflow agents today) as ordinary clients under reserved ids: every id
-starting with `workflow_` (`memoryd/own_agents.py` holds the rule; a new internal agent takes an id under a reserved
-prefix). They are `"kind": "memory_layer"` in `/v1/agents` (with `"status": "revoked"` between runs: each run mints its
-own token and revokes it when it ends), left out of `agents` in `/v1/status` and of Home, and an
-outside agent cannot be connected under a reserved id or as `owner` (400). Receipts of the owner's own actions (Forget,
-drafting) have `client_id: "owner"`.
+  recording state, CPU figures, an agent connected or revoked outside the console, a policy file reload that leaves it
+  valid, a timed pause running out, and ingest passes that added nothing (including purges and expiry).
 
 ## Policy (read-only in v0)
 
@@ -219,9 +245,75 @@ drafting) have `client_id: "owner"`.
 ```
 
 `scope` is a list of plain-English lines describing the grant. Show these lines to people instead of the raw fields.
+The answer also has `valid`, `error` and `since`. While the file is invalid, `valid` is false with the error, and the
+rest is the last valid file's content for reference (empty when memoryd started locked); none of it is in force then.
 A grant that includes team content also has `team_items` (how many items teammates published one answer may include;
 absent or 0 means none) and a scope line saying so; a grant of team content alone (the `team_context` purpose) has no
 `sources`. See "Projects", below.
+
+## Agents
+
+`GET /v1/agents` (revoked agents are listed too, with `"status": "revoked"`)
+
+```json
+{"agents": [
+  {"id": "cursor", "name": "Cursor", "status": "active", "created_at": "…Z",
+   "grants": ["coding_help"],
+   "temporary": [{"consent_id": "c_x1y2", "purpose": "coding_help", "expires_at": "…Z", "uses_left": null}],
+   "last_request": {"seq": 7, "ts": "…Z", "decision": "allow", "purpose": "coding_help"}}
+]}
+```
+
+Each agent also has `"kind"`: `agent` (an outside agent) or `memory_layer` (one of Memory Layer's own). The answer
+also has `own_prefixes`: the id prefixes memoryd reserves for its own agents (`["workflow_", "ml_"]`).
+
+`POST /v1/agents` body `{"id": "claude_code", "name": "Claude Code"}` (id: lowercase letters, digits and `_`, starting with a letter, 2–41 characters; not a [reserved id](#memory-layers-own-agents)) → `{"id", "name", "token", "snippets": {"claude_code": "<shell command>", "cursor": {…json…}, "claude_desktop": {…json…}}}`.
+The token is returned once. Calling it again for an existing id rotates the token.
+
+`DELETE /v1/agents/{id}` → `{"revoked": true}`
+
+### Memory Layer's own agents
+
+memoryd registers its own agents (the nine built-in routines: the four workflow agents, the assistant, the automation
+finder, the skill learner and the two team agents; and each approved automation) as ordinary clients under reserved
+ids: every id starting with `workflow_` or `ml_` (`memoryd/own_agents.py` holds the rule; a new internal agent takes
+an id under a reserved prefix). They are `"kind": "memory_layer"` in `/v1/agents` (with `"status": "revoked"` between runs: each run mints its
+own token and revokes it when it ends), left out of `agents` in `/v1/status` and of Home, and an
+outside agent cannot be connected under a reserved id or as `owner` (400). Receipts of the owner's own actions (Forget,
+drafting) have `client_id: "owner"`.
+
+## Consent
+
+An agent that asks for a purpose it has no standing grant for gets `consent_pending` instead of a flat denial, but only if
+the purpose is *requestable* (it has a `consent_grant` template in policy.yaml). The user approves or denies in the console;
+the agent retries.
+
+`GET /v1/consent?status=pending` (or `status=all`, default `pending`) →
+
+```json
+{"consent": [
+  {"id": "c_x1y2", "client_id": "claude_desktop", "agent_name": "Claude Desktop",
+   "purpose": "coding_help", "purpose_description": "Help with code, terminals and developer docs",
+   "status": "pending", "requested_at": "…Z", "request_expires_at": "…Z", "requests": 2,
+   "decided_at": null, "duration": null, "expires_at": null, "uses_left": null,
+   "scope": ["Screen text only", "Apps: Code, Cursor, Terminal, iTerm2", "Last 24 hours", "Up to 3 snippets, 800 characters", "Masks emails, phone numbers, keys and card numbers"],
+   "reason": "I need your terminal output to debug the failing deploy"}
+]}
+```
+
+`status` is one of `pending`, `approved`, `denied`, `expired`, `revoked` or `used`. `reason` is the agent's own
+one-line reason from `request_access` (at most 200 characters, control characters removed), or `null`. It is
+untrusted text: show it as a quote.
+
+`POST /v1/consent/{id}/approve` body `{"duration": "once" | "1h" | "today" | "7d"}` → the updated consent.
+- `once` allows one search, and expires after an hour if unused.
+- `today` lasts until local midnight.
+
+`POST /v1/consent/{id}/deny` → the updated consent. The agent is told `consent_denied` for the next hour.
+
+`POST /v1/consent/{id}/revoke` → ends an approved consent early.
+
+`GET /v1/consent/{id}/preview?q=webhook%20deploy` → a lens result (below) for the scope the user is being asked to approve.
 
 ## Receipts
 
@@ -296,39 +388,6 @@ A receipt:
 
 `GET /v1/receipts/verify` → `{"ok": true, "count": 9, "first_bad_seq": null, "detail": "", "head": "<record_hash of the last receipt>"}`
 
-## Consent
-
-An agent that asks for a purpose it has no standing grant for gets `consent_pending` instead of a flat denial, but only if
-the purpose is *requestable* (it has a `consent_grant` template in policy.yaml). The user approves or denies in the console;
-the agent retries.
-
-`GET /v1/consent?status=pending` (or `status=all`, default `pending`) →
-
-```json
-{"consent": [
-  {"id": "c_x1y2", "client_id": "claude_desktop", "agent_name": "Claude Desktop",
-   "purpose": "coding_help", "purpose_description": "Help with code, terminals and developer docs",
-   "status": "pending", "requested_at": "…Z", "request_expires_at": "…Z", "requests": 2,
-   "decided_at": null, "duration": null, "expires_at": null, "uses_left": null,
-   "scope": ["Screen text only", "Apps: Code, Cursor, Terminal, iTerm2", "Last 24 hours", "Up to 3 snippets, 800 characters", "Masks emails, phone numbers, keys and card numbers"],
-   "reason": "I need your terminal output to debug the failing deploy"}
-]}
-```
-
-`status` is one of `pending`, `approved`, `denied`, `expired`, `revoked` or `used`. `reason` is the agent's own
-one-line reason from `request_access` (at most 200 characters, control characters removed), or `null`. It is
-untrusted text: show it as a quote.
-
-`POST /v1/consent/{id}/approve` body `{"duration": "once" | "1h" | "today" | "7d"}` → the updated consent.
-- `once` allows one search, and expires after an hour if unused.
-- `today` lasts until local midnight.
-
-`POST /v1/consent/{id}/deny` → the updated consent. The agent is told `consent_denied` for the next hour.
-
-`POST /v1/consent/{id}/revoke` → ends an approved consent early.
-
-`GET /v1/consent/{id}/preview?q=webhook%20deploy` → a lens result (below) for the scope the user is being asked to approve.
-
 ## Search (the owner's own memory)
 
 `GET /v1/moments?refs=frame:3,ax:7` → `{"moments": {"frame:3": {"id": 12, "ref": "frame:3", "ts": "…Z"}}}`: where each
@@ -347,6 +406,51 @@ memory no longer holds (forgotten, excluded or expired) is left out. At most 500
 - With `q`, any of its words can match (stop words are dropped, at most six words) and results are ranked by relevance.
 - Without `q`, results are moments in the time range, newest first. Use this for the timeline.
 - The text is shown as stored: secrets and card numbers are already masked at ingest, and excluded apps are never stored.
+
+## Lens: see as an agent (dry run, no receipt)
+
+`POST /v1/lens` body
+`{"agent": "cursor", "purpose": "coding_help", "q": "webhook deploy", "time_range": null, "from": "…Z", "to": "…Z"}`
+
+- `q` is optional.
+- `from` and `to` are the timeline's view window. They are optional and default to the scope's own window.
+- `time_range` is what the agent would pass: `last_hour`, `today`, `last_24h` or `last_7d`.
+
+```json
+{"decision": "allow", "reason": "granted", "grant_source": "policy",
+ "scope": {"lines": ["Screen text only", "Apps: Code, Cursor, Google Chrome, iTerm2, Terminal", "Sites: github.com, …",
+                     "Hides windows matching *gmail*, *bank*, …", "Last 7 days", "Up to 5 snippets, 1200 characters",
+                     "Releases time, app, text", "Masks emails, phone numbers, keys and card numbers"],
+           "from": "…Z", "to": "…Z", "fields": ["time", "app", "text"], "max_items": 5, "max_chars": 1200,
+           "masked": ["EMAIL", "PHONE", "API_KEY", "CARD"]},
+ "items": [{"time": "…Z", "app": "Terminal", "text": "stripe.error.SignatureVerificationError: …"}],
+ "note": "More moments matched, but they are outside your access for this purpose.",
+ "counts": {"visible": 9, "hidden": 7, "hidden_by_reason": {"app_not_allowed": 5, "source_not_allowed": 2}},
+ "moments": [{"id": 1, "visible": false, "reason": "app_not_allowed"}, {"id": 3, "visible": true, "reason": null}]}
+```
+
+- `items` and `note` are exactly what the agent would receive for `q` (the same search and the same release: fields,
+  masking and budget). Both are empty or `null` without `q`.
+- `moments` covers every stored moment in the view window (the newest 5,000). Each is marked visible or hidden, with
+  the reason, for the timeline overlay. When the window holds more, `cut_short: {"kept": "newest", "cutoff": "…Z"}`
+  says where the overlay stops; it is absent otherwise.
+- `decision` is `allow`, `would_ask` or `deny`. With `would_ask` (reason `consent_required`, `grant_source` `consent_template`), the agent has no grant but could request one; the preview then uses the scope it would be asked for.
+- `deny` returns `{"decision": "deny", "reason": "...", "message": "..."}` only.
+
+- An unknown or revoked agent returns `200` with `{"decision": "deny", "reason": "unknown_client"}`.
+- Other `deny` reasons: `policy_invalid` (the policy file is invalid, so every agent is refused; checked right after
+  `unknown_client`), `purpose_unknown`, `purpose_not_granted`, `consent_denied`.
+- The lens ignores pause: it shows what the agent would get once you resume.
+- `grant_source` is `policy`, `consent:<id>` (an approved consent, or the request being previewed) or `consent_template`.
+- A preview without `q` returns no `items`. Use `counts` and `moments` to show what is visible.
+
+Hidden reasons (`excluded` only shows for a moment stored before a new exclusion rule, until the next ingest pass purges it):
+- `excluded`
+- `source_not_allowed`
+- `outside_time_window`
+- `app_not_allowed`
+- `site_not_allowed`
+- `window_denied`
 
 ## Frames (the screenshot behind a moment; the owner only)
 
@@ -672,7 +776,8 @@ is sent, one receipt (tool `voice_transcribe`, client `owner`) records `audio: {
   "references", "questions", "question_chars", "transcript_chars", "masked", "chars"}` gives the sizes sent. No text. A
   failed model call is a `502` with code `fill_failed`; its receipt stays, since the text had left.
 - In the sandbox, the sample transcript filled into the workflow it was written for uses the sample fill (written by hand)
-  (`fixtures/voice_sample.json`): `recorded: true`, and the receipt has `reason: "recorded_fill"`, `sent_to_model:
+  (`fixtures/voice_sample.json`): `recorded: true` and `sample: {"made": "by_hand", "model": null}` (from the fixture;
+  null elsewhere), and the receipt has `reason: "recorded_fill"`, `sent_to_model:
   false`, an empty `released` and a `note` saying nothing was sent (the field and reason keep their older names; the
   fill was not recorded from a model). The sample fill proposes three answers; one quote
   is deliberately not in the transcript, so the sandbox shows memoryd dropping it.
@@ -680,8 +785,9 @@ is sent, one receipt (tool `voice_transcribe`, client `owner`) records `audio: {
 ## Routines (Memory Layer's own agents)
 
 A routine is one of Memory Layer's own agents, declared once in a markdown file and run one way (`memoryd/routines/`).
-The four workflow agents are routines today. Built-in routines ship in `memoryd/routines/builtin/<id>/routine.md`;
-routines the owner approved will live in `<home>/routines/<id>/routine.md`.
+Nine routines are built in (`memoryd/routines/builtin/<id>/routine.md`): the four workflow agents (group `workflows`),
+`assistant`, `automate`, `skill-learner`, `team-learn` and `team-digest`. An automation the owner approves is a routine
+of its own, in `<home>/routines/<id>/routine.md` (see [Automations](#automations-automate-my-work)).
 
 `GET /v1/routines` returns everything the routines screen shows, so the screen needs no call per routine:
 
@@ -697,7 +803,8 @@ routines the owner approved will live in `<home>/routines/<id>/routine.md`.
                 "cost": {"duration_ms", "duration_api_ms", "turns", "input_tokens", "output_tokens", "cache_read_tokens",
                          "cache_write_tokens", "usd"}, "error": null, "model": "sonnet", "driver": "claude-code", "cycle": "…"},
    "recent": [<the last 5 runs, newest first, in the same shape>]}],
- "refused": [{"path", "id", "reason"}], "running": "workflows" | "<routine id>" | null, "paused": false, "models": {…}}
+ "refused": [{"path", "id", "reason"}], "running": "workflows" | "<routine id>" | null, "paused": false, "locked": false,
+ "models": {…}}
 ```
 
 - `state`: `running` while a run of this routine is in progress, else `idle`. A run's `state` is `running`, then how it
@@ -708,7 +815,8 @@ routines the owner approved will live in `<home>/routines/<id>/routine.md`.
 - `refused` lists routine files that were not loaded, with the reason (an outside agent's client id, an unknown tool, a
   tool its client may not call, an unknown purpose or field, a prompt file outside its folder). Nothing of a refused
   file is loaded.
-- `running` is what holds the one model-using slot (see below).
+- `running` is what holds the one model-using slot (see below). `locked`: the policy file is invalid, so nothing
+  starts.
 
 `GET /v1/routines/{id}` → the same, plus `prompt` (exactly what the model is sent as its system prompt) and `runs`
 (the last 10, newest first, each with `activity`: `[{"at", "label", "status": "running|error", "detail"?}]`). Labels name
@@ -716,10 +824,12 @@ at most a search query or a draft title, in curly quotes; Forget turns them into
 
 `POST /v1/routines/{id}/start` → the routine's view. A grouped routine starts its group's cycle (for `workflows`, the
 same as `POST /v1/workflows/agents/run`). 400 while another run holds the slot, naming it. 404 for an unknown id.
+A start the board refuses is `{"error", "code"}` (see "One check" below).
 
 `POST /v1/routines/{id}/stop` → the view, once the run has ended (a grouped routine stops its group's cycle).
 
-`POST /v1/routines/{id}/switch` `{"on": true|false}` → the view. 400 unless `on` is a boolean.
+`POST /v1/routines/{id}/switch` `{"on": true|false}` → the view. 400 unless `on` is a boolean. A switch-on the board
+refuses is `{"error", "code"}`.
 
 What the switch means, and how runs are queued:
 
@@ -735,6 +845,13 @@ What the switch means, and how runs are queued:
   There is no stored queue: once a minute the scheduler starts, among the switched-on routines and groups that are due,
   the one started least recently, if the slot is free and memory is not paused. The others are still due a minute later.
   An owner's start while the slot is taken is refused (400) rather than queued unseen.
+- **One check.** Every start (the schedule, these routes, a feature's own route or button) and every switch-on passes
+  `Routines.check` (`memoryd/routines/board.py`), whatever the route. Nothing starts while memory is paused (409
+  `paused`) or the policy file is invalid (423 `policy_invalid`). A feature adds its own rules, and its code passes
+  `via` (the feature's name) so they can tell its own route from the general ones: the assistant starts only from a
+  question in its panel (`question_only`) while it is switched on (`off`), and is switched on only in its panel, after
+  its disclosure (`disclosure`); an automation whose access the owner ended stays off (`access_ended`); the two team
+  agents start only from what the owner picked (`needs_item`). All of these are 409.
 - **Events.** `routine` events signal every change: `{routine: <id>, state: running|finished|failed|timed_out|stopped}`
   for a run, `{routine: <switch>, state: on|off}` for a switch, and `{routine: "workflows", state: <cycle state>}` when
   the workflow cycle starts and ends. Read the details here.
@@ -782,76 +899,6 @@ shutdown end the whole group: SIGTERM, then SIGKILL after 3 s.
 4. Test it with a scripted driver (`run(..., driver=...)` or `rt.routines.driver_factory`), never the real `claude`:
    see `tests/test_routines.py`. One that sends memory-derived text to a model without tools uses `ask`, with the
    receipt it writes before the model starts.
-
-## Lens: see as an agent (dry run, no receipt)
-
-`POST /v1/lens` body
-`{"agent": "cursor", "purpose": "coding_help", "q": "webhook deploy", "time_range": null, "from": "…Z", "to": "…Z"}`
-
-- `q` is optional.
-- `from` and `to` are the timeline's view window. They are optional and default to the scope's own window.
-- `time_range` is what the agent would pass: `last_hour`, `today`, `last_24h` or `last_7d`.
-
-```json
-{"decision": "allow", "reason": "granted", "grant_source": "policy",
- "scope": {"lines": ["Screen text only", "Apps: Code, Cursor, Google Chrome, iTerm2, Terminal", "Sites: github.com, …",
-                     "Hides windows matching *gmail*, *bank*, …", "Last 7 days", "Up to 5 snippets, 1200 characters",
-                     "Releases time, app, text", "Masks emails, phone numbers, keys and card numbers"],
-           "from": "…Z", "to": "…Z", "fields": ["time", "app", "text"], "max_items": 5, "max_chars": 1200,
-           "masked": ["EMAIL", "PHONE", "API_KEY", "CARD"]},
- "items": [{"time": "…Z", "app": "Terminal", "text": "stripe.error.SignatureVerificationError: …"}],
- "note": "More moments matched, but they are outside your access for this purpose.",
- "counts": {"visible": 9, "hidden": 7, "hidden_by_reason": {"app_not_allowed": 5, "source_not_allowed": 2}},
- "moments": [{"id": 1, "visible": false, "reason": "app_not_allowed"}, {"id": 3, "visible": true, "reason": null}]}
-```
-
-- `items` and `note` are exactly what the agent would receive for `q` (the same search and the same release: fields,
-  masking and budget). Both are empty or `null` without `q`.
-- `moments` covers every stored moment in the view window (the newest 5,000). Each is marked visible or hidden, with
-  the reason, for the timeline overlay. When the window holds more, `cut_short: {"kept": "newest", "cutoff": "…Z"}`
-  says where the overlay stops; it is absent otherwise.
-- `decision` is `allow`, `would_ask` or `deny`. With `would_ask` (reason `consent_required`, `grant_source` `consent_template`), the agent has no grant but could request one; the preview then uses the scope it would be asked for.
-- `deny` returns `{"decision": "deny", "reason": "...", "message": "..."}` only.
-
-- An unknown or revoked agent returns `200` with `{"decision": "deny", "reason": "unknown_client"}`.
-- Other `deny` reasons: `purpose_unknown`, `purpose_not_granted`, `consent_denied`.
-- The lens ignores pause: it shows what the agent would get once you resume.
-- `grant_source` is `policy`, `consent:<id>` (an approved consent, or the request being previewed) or `consent_template`.
-- A preview without `q` returns no `items`. Use `counts` and `moments` to show what is visible.
-
-Hidden reasons (`excluded` only shows for a moment stored before a new exclusion rule, until the next ingest pass purges it):
-- `excluded`
-- `source_not_allowed`
-- `outside_time_window`
-- `app_not_allowed`
-- `site_not_allowed`
-- `window_denied`
-
-## Guided demo (sandbox only)
-
-These routes exist only when memoryd runs as the sample-day sandbox (`memoryd dev`, which sets `MEMORYLAYER_DEMO=1` and
-never uses the real data folder). `GET /v1/status` reports `"demo": true` there, and the console then shows its
-"Guided demo" button.
-
-`POST /v1/demo/agent` body `{"agent": "cursor" | "claude_desktop" | any other id for an unregistered agent,
-"tool": any tool that agent's MCP server lists ("get_context" | "search_memory" | "recent_activity" | "activity_summary" | "reconstruct_day" | "find_workflows" | "get_workflow" | "team_context" | "my_access" | "request_access"),
-"args": {…the tool's arguments…}}` →
-`{"agent", "tool", "args", "result": <exactly what the MCP tool returns>, "receipt": <the receipt it left>}`. It runs the
-same gate code as the MCP tools, with the sandbox agent's own token, and every argument reaches the tool. A tool the
-agent's server does not list (`workflow_workspace` is listed only to Memory Layer's own workflow agents) returns `400`
-and leaves an `unknown_tool` receipt, as over MCP; an argument the server would reject (a wrong type, a `limit` out of
-bounds) returns `400` with the reason.
-
-`POST /v1/demo/reset` restores the full sample day and week in the sample capture service, empties memory.sqlite and the
-ledger (receipts, consent, pause), and ingests again. It returns the ingest report.
-
-`POST /v1/demo/tamper` copies the ledger, flips one receipt's decision in the copy (the first refusal, else the first
-pending request), and verifies both: `{"edited_seq", "edited": "deny → allow", "copy": {"ok": false, "first_bad_seq", "detail"}, "original": {"ok": true, "count"}}`.
-
-`POST /v1/demo/voice/transcribe` `{"workflow_id"?, "questions"?}` (voice answers) sends a stand-in recording the whole
-way (receipt, sample capture service) and returns the sample transcript as `POST /v1/voice/transcribe` does; with
-`workflow_id` it is also filled (the sample fill stands in for the model) and the answer gains `fill`. Nothing is saved.
-Against anything but the sample capture service it is a `400`.
 
 ## Skills (skill learning)
 
@@ -1047,7 +1094,13 @@ unknown id, 400 for a bad body.
 ```
 
 `code` says why not: `not_loaded` (the routine file was refused), `off`, `no_claude` (Claude Code is not installed),
-`no_grant`, `paused` (memory is paused), `busy` (another routine holds the one model slot).
+`no_grant`, `paused` (memory is paused), `busy` (another routine holds the one model slot), `policy_invalid` (the
+policy file is invalid; memoryd is locked).
+
+A turn starts only through `POST /v1/assistant/ask` (the general `POST /v1/routines/assistant/start` is refused, 409
+`question_only`), and the assistant is switched on only through `POST /v1/assistant/settings` with the disclosure (the
+general switch is refused, 409 `disclosure`). In the sandbox, `POST /v1/demo/assistant/ask` asks the sample question
+the same way (see [Guided demo](#guided-demo-sandbox-only)).
 
 `POST /v1/assistant/settings` `{"on"?, "model"?, "disclosure"?}` → the status. Switching on needs `disclosure` equal to
 the version the panel showed (400 `disclosure` otherwise). Switching off stops a running turn and revokes the token.
@@ -1418,8 +1471,59 @@ real share path.
   the project and your Memory Layer scans it in. `400` once published.
 - `POST /v1/demo/team/draft` `{"project_id"?}` → as `POST /v1/team/projects/{id}/draft`, replaying the hand-written
   sample run (`fixtures/team_digest_run.json`, not recorded from a model) through a scripted driver with the run's own
-  token: the same tools, checks and receipts. Its last bullet cites a moment outside the project and is dropped.
+  token: the same tools, checks and receipts. Its last bullet cites a moment outside the project and is dropped. The
+  answer adds `sample`: `{"made": "by_hand", "model": null}`, from the fixture.
 - `POST /v1/demo/team/draft/publish` `{"draft_id"?}` → what `POST /v1/team/share` answers, plus `draft_id`: acts as your
   press on Share for the newest draft (the same preview, confirm token and seal).
 - `POST /v1/demo/team/context` `{"agent"?}` → as `POST /v1/demo/agent` with `team_context` for the project's decisions
   (Claude Desktop by default): the first time it is a consent request, approved or denied on the Agents screen.
+
+## Guided demo (sandbox only)
+
+These routes exist only when memoryd runs as the sample-day sandbox (`memoryd dev`, which sets `MEMORYLAYER_DEMO=1` and
+never uses the real data folder). `GET /v1/status` reports `"demo": true` there, and the console then shows its
+"Guided demo" button.
+
+`POST /v1/demo/agent` body `{"agent": "cursor" | "claude_desktop" | any other id for an unregistered agent,
+"tool": any tool that agent's MCP server lists ("get_context" | "search_memory" | "recent_activity" | "activity_summary" | "reconstruct_day" | "find_workflows" | "get_workflow" | "team_context" | "my_access" | "request_access"),
+"args": {…the tool's arguments…}}` →
+`{"agent", "tool", "args", "result": <exactly what the MCP tool returns>, "receipt": <the receipt it left>}`. It runs the
+same gate code as the MCP tools, with the sandbox agent's own token, and every argument reaches the tool. A tool the
+agent's server does not list (`workflow_workspace` is listed only to Memory Layer's own workflow agents) returns `400`
+and leaves an `unknown_tool` receipt, as over MCP; an argument the server would reject (a wrong type, a `limit` out of
+bounds) returns `400` with the reason.
+
+`POST /v1/demo/reset` puts the sandbox back to the start of the guided demo, then ingests again and returns the ingest
+report. It restores the full sample day and week in the sample capture service; empties memory.sqlite and the ledger
+(receipts, consent, pause); clears the catalog, its skill and guide drafts and the workflow agents' workspace; stops
+every running routine and turn; deletes approved automations (their routines, clients and grants) and proposals,
+learned skills and the sandbox's install folder; deletes the assistant's conversations and switches it off; empties the
+routines' log; and builds the team state and the sample teammates again from `fixtures/team_sample.json`. 400 against
+anything but the sample capture service.
+
+`POST /v1/demo/workflows/verify-tampered` → `{"workflow", "original", "changed": {"stage", "from", "to"}, "tampered"}`:
+copies the refund workflow (else the first), changes one quote (an amount, else an appended word) and runs memoryd's
+publish check on both with the Review agent's own access. `original` is null when it passes; `tampered` is the reason
+the check refuses the copy. Nothing is saved. 400 before the agents have saved a workflow.
+
+`POST /v1/demo/assistant/ask` `{"page"?}` → `{"chat_id", "turn_id"}`, as `POST /v1/assistant/ask` with the sample
+question (`fixtures/assistant_sample.json`, `made: "by_hand"`). It goes through the assistant's own ask path with a
+scripted driver: its reads go through the gate under `owner_assistant` and leave receipts, and the answer is the
+hand-written one. Nothing is sent to a model: the turn's receipt has `reason: "sample_turn"`, `model: null`,
+`sent_to_model: false` and a note, and the turn has `model: null` and `sample`. Everything else is as for a question
+asked in the panel: the assistant must be switched on (409 `off`), and pause (409 `paused`), the grant and the one slot
+(409 `busy`) apply.
+
+The other sandbox routes are documented with their feature: `POST /v1/demo/workflows/replay` and `/record`
+([The workflow agents](#the-workflow-agents)), `POST /v1/demo/skills/replay` ([Skills](#skills-skill-learning)),
+`POST /v1/demo/automations/propose` and `/{id}/run` ([Automations](#automations-automate-my-work)),
+`POST /v1/demo/team/suggest`, `/publish` and `/withdraw` ([Team](#team-learning-from-each-other)), and
+`POST /v1/demo/team/decision`, `/draft`, `/draft/publish` and `/context` ([Projects](#projects-shared-project-context)).
+
+`POST /v1/demo/tamper` copies the ledger, flips one receipt's decision in the copy (the first refusal, else the first
+pending request), and verifies both: `{"edited_seq", "edited": "deny → allow", "copy": {"ok": false, "first_bad_seq", "detail"}, "original": {"ok": true, "count"}}`.
+
+`POST /v1/demo/voice/transcribe` `{"workflow_id"?, "questions"?}` (voice answers) sends a stand-in recording the whole
+way (receipt, sample capture service) and returns the sample transcript as `POST /v1/voice/transcribe` does; with
+`workflow_id` it is also filled (the sample fill stands in for the model) and the answer gains `fill`. Nothing is saved.
+Against anything but the sample capture service it is a `400`.

@@ -1,10 +1,10 @@
 """Memory Layer's own agents, told apart from the owner's outside agents by one rule.
 
-memoryd registers its own agents (the four workflow agents today) as ordinary clients, so every read they make passes
-the same gate, scope, masking and receipts as any agent's. They are reserved ids: every client id that starts with one
-of PREFIXES. The console counts "your agents" without them, and an outside agent can never be connected under a
-reserved id (it would take over the internal agent's token). A new internal agent takes an id under one of these
-prefixes, or adds its own prefix here; nothing else needs to change.
+memoryd registers its own agents (the routines in routines/builtin/, and each approved automation) as ordinary
+clients, so every read they make passes the same gate, scope, masking and receipts as any agent's. They are reserved
+ids: every client id that starts with one of PREFIXES. The console counts "your agents" without them, and an outside
+agent can never be connected under a reserved id (it would take over the internal agent's token). A new internal agent
+takes an id under one of these prefixes, or adds its own prefix here; nothing else needs to change.
 
 Receipts of the owner's own actions (Forget, drafting a skill) carry the client id OWNER, which is not an agent either.
 """

@@ -4,6 +4,7 @@
 // `request` (transport.ts): it is audio, not JSON, and only XHR reports when the upload has finished, which is when the
 // console can say "transcribing" instead of "uploading". Everything else is JSON through `request`.
 
+import type { Sample } from "./demo"
 import { isTauri, tauriInvoke } from "../tauri"
 import { enc, qs, request, TRANSPORT } from "./transport"
 
@@ -43,7 +44,9 @@ export interface VoiceFill {
   dropped: { total: number; reasons: Record<string, number> }
   questions: string[]
   masked: Record<string, number>
+  /** The sandbox's prepared fill stood in for the model (nothing was sent to one); `sample` says how it was made. */
   recorded: boolean
+  sample?: Sample | null
   model: string | null
   receipt_id: number | null
 }

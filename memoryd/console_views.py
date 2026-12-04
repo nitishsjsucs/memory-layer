@@ -220,6 +220,8 @@ def forget_preview(rt, start: datetime, end: datetime) -> dict:
         "stars": len(stars), "agents_running": bool(rt.agents is not None and rt.agents.running()),
         # skill learning: the learned skill drafts this Forget deletes, by name, so the owner is told which
         "skills": rt.skills.forget_preview(start, end) if getattr(rt, "skills", None) is not None else [],
+        # the items the owner shared with a team that this Forget withdraws (team/service.py forget_preview)
+        "team": rt.team.forget_preview(start, end, {w["id"] for w in workflows}, doomed) if getattr(rt, "team", None) is not None else [],
     }
 
 

@@ -1,7 +1,10 @@
 # Teams: learning from each other, and shared context for agents
 
-Status: design, with foundations being built on `next` (`memoryd/team/`). The agent-facing parts and the console
-screen come after the tool registry and the agent runner exist.
+Status (4 Dec 2026): T0 and T1 are built on `next`: the item format, spaces, the library, sharing with an exact
+preview, comparison, the suggestion agent, shared project context (projects, notes, the project agent's drafts,
+`team_context` and the team part of `get_context`), the Team and Projects screens, and sample teammates in the sandbox
+and the guided demo. T2 is not built. This document keeps the design as it was decided; the implementation notes
+below say where the code went its own way.
 
 ## Two goals
 
@@ -174,14 +177,15 @@ Keys carried in invite links.
 
 ## Phases
 
-- **T0, foundations (`memoryd/team/`, no console, no agents):** identity and cards; the signed, sealed item format;
-  spaces (create, join, pin, publish, withdraw, scan); the local library; projections of a workflow, a skill draft and
-  a note with masking and an exact preview; local comparison of two workflow projections; the sharer's record and its
-  Forget rule; a `memoryd team` command; receipts for share and withdraw.
-- **T1 (after the tool registry and the agent runner):** the `team_context` tool and purposes; the suggestion agent
-  and the project agent; the console's Team screen, share dialog and compare view; `get_context` integration; sample
-  teammates in the sandbox and their place in the guided demo.
-- **T2:** team standards, the "adopted" signal, shared automations (arriving switched off).
+- **T0, foundations (`memoryd/team/`, no console, no agents). Built:** identity and cards; the signed, sealed item
+  format; spaces (create, join, pin, publish, withdraw, scan); the local library; projections of a workflow, a skill
+  draft and a note with masking and an exact preview; local comparison of two workflow projections; the sharer's
+  record and its Forget rule; a `memoryd team` command; receipts for share and withdraw.
+- **T1 (after the tool registry and the agent runner). Built:** the `team_context` tool and purposes; the suggestion
+  agent (`team-learn`) and the project agent (`team-digest`); the console's Team and Projects screens, share dialog
+  and compare view; `get_context` integration; sample teammates in the sandbox and their place in the guided demo
+  (the chapters "Learn from a teammate" and "What the team knows", docs/demo-runbook.md).
+- **T2. Not built:** team standards, the "adopted" signal, shared automations (arriving switched off).
 
 ## Implementation notes (T0)
 

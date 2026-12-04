@@ -1,4 +1,5 @@
 {
+  "made": "by_hand",
   "description": "A hand-written sample run of the project agent (routine team-digest) for the sandbox's \"Refunds policy\" project on the sample week of fixtures/work_week.json. Not recorded from a model: written by hand in the shape a run takes and replayed by POST /v1/demo/team/draft through a scripted driver, with the same tools, checks and receipts as a real run. A citation {find, app} is filled in from the moments this run's project_moments calls returned (their time and app), as a model copies them; one marked outside names a moment the run never read (the calendar invite, which is outside the project), so the sandbox shows memoryd dropping that bullet.",
   "calls": [
     {"tool": "project_moments", "args": {}},

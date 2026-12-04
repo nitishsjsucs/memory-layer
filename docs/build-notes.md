@@ -1,7 +1,7 @@
 # Build notes for the `next` branch
 
 A working document for everyone (people and agents) building on `next`. Read it before changing anything.
-`README.md`, `docs/control-api.md` and `docs/demo-runbook.md` describe the product as it is.
+`README.md`, `docs/architecture.md`, `docs/control-api.md` and `docs/demo-runbook.md` describe the product as it is.
 
 ## What Memory Layer is for
 
@@ -55,12 +55,25 @@ Every change is judged against these. If a change cannot keep one, stop and repo
 | `memoryd/redact.py` | The only masking code. |
 | `memoryd/receipts.py` / `memoryd/ledger.py` | The only way to write a receipt. |
 
-Planned on `next` (check whether they exist yet before you start; your brief says which you can rely on):
+Built on `next` (both were planned here first; use them, do not write a second one):
 
-- `memoryd/tools/`: the one registry of MCP tools (name, arguments, gate handler, activity label). The MCP server, the
-  stdio bridge, the sandbox demo and replay all read it.
-- `memoryd/routines/`: the one runner for Memory Layer's own agents (a prompt, its own client id and purpose, a tool
-  allowlist, a schedule, an output check), plus the one helper for a single structured model call.
+| Module | Use it for |
+|---|---|
+| `memoryd/tools/` | The one registry of MCP tools (name, arguments, who may call it, gate handler, activity label). The MCP server, the stdio bridge, the sandbox demo and replay all read it. `tests/test_readme.py` keeps the README's tool list equal to it. |
+| `memoryd/routines/` | The one runner for Memory Layer's own agents (a routine file: prompt, client id, purpose, tool allowlist, schedule), the board with its one start check (`Routines.check`: pass `via="<feature>"` from a feature's own code) and one model slot, and `ask`, the one helper for a single structured model call (it writes the receipt first). |
+
+Behaviour every change must keep (each has tests):
+
+- **The policy file.** An unknown key at any level is an error. While the file is missing, unreadable or invalid,
+  memoryd is locked rather than failing (`PolicySource` in `memoryd/runtime.py`): agents are refused with
+  `policy_invalid`, ingest moves nothing, routines do not start, routes that would act answer a typed `423`. A route
+  you add that acts must refuse while locked; one that describes shows the last valid file as not in force.
+- **Logging.** `--log-level` governs every logger, third-party ones included. At `warning` the log holds the start
+  line, the upgrade line (`memoryd: upgraded the index (N moments masked, M chunk labels rebuilt, file rewritten)`),
+  and warnings and errors. A child process's output pipe is always read (`memoryd/demo.py`, `routines/process.py`): an
+  unread pipe fills and blocks the writer inside its next log call.
+- **Sample runs say how they were made.** Every replayable fixture has `made: "recorded"` (a real model run) or
+  `"by_hand"`; the console and the guided demo say "recorded" only for the first.
 
 ## Conventions
 
@@ -68,7 +81,11 @@ Planned on `next` (check whether they exist yet before you start; your brief say
   4xx status, sandbox-only routes under `/v1/demo/`. Document every new route in `docs/control-api.md`.
 - **Console** (`console/`): React, Tailwind, shadcn/ui. Loading, empty and error states for every panel. Keyboard
   reachable, with accessible names and pressed/selected states. No text under 12 px. Copy states only what the code
-  guarantees, in plain words.
+  guarantees, in plain words. Screens lay out by container queries (`@3xl/main:`), and a grid with container-query
+  columns always gets a base column rule (`grid-cols-1`), so the narrowest width has a defined layout too.
+- **Guided demo** (`console/src/tour/`): a step's `run` does the real thing through the same API the screen's buttons
+  call, and says in the panel what the tour pressed for the presenter. Change a step, then run
+  `node console/scripts/tour-check.mjs all` against a sandbox (docs/demo-runbook.md) and update the run sheet's table.
 - **Tests** (`tests/`): every promise a change touches gets a test that would fail if the promise broke. Prefer one
   test that checks the bytes or the receipt over three that check return values.
 - **Docs**: when behaviour changes, change the doc in the same commit.

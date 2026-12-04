@@ -29,6 +29,7 @@ export type DemoTool =
   | "request_access"
   | "my_access"
   | "team_context"
+  | "get_context"
 
 /** What find_workflows / get_workflow release to an outside agent (see memoryd/workflows/release.py). */
 export interface ReleasedWorkflow {

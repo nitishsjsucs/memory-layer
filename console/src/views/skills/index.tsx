@@ -83,7 +83,7 @@ function Removals({ removals }: { removals: SkillsOverview["removals"] }) {
 
 function Learned({ data, onChanged }: { data: SkillsOverview; onChanged: () => void }) {
   return (
-    <section aria-labelledby="sk-learned" className="rounded-xl border bg-card p-4 shadow-xs">
+    <section data-tour="skills-learned" aria-labelledby="sk-learned" className="rounded-xl border bg-card p-4 shadow-xs">
       <SectionLabel right={data.learned.length ? <span>{plural(data.learned.length, "draft")}</span> : undefined}>
         <span id="sk-learned">Learned drafts</span>
       </SectionLabel>

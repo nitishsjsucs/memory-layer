@@ -1,5 +1,6 @@
 // Shared project context: the owner's projects, teammates' notes for them and the project agent's drafts
 // (docs/control-api.md, "Projects"). memoryd's own field names, unchanged.
+import type { Sample } from "./demo"
 import { enc, request } from "./transport"
 import type { LibraryItem, ShareSource } from "./team"
 
@@ -132,7 +133,11 @@ export const projectsApi = {
   demoTeamDecision: () =>
     request<{ member: string; item_id: string; type: NoteType; project: string; added: number }>("POST", "/v1/demo/team/decision", {}),
   demoTeamDraft: (projectId?: string) =>
-    request<{ run: DigestRun; routine: Record<string, unknown> }>("POST", "/v1/demo/team/draft", projectId ? { project_id: projectId } : {}),
+    request<{ run: DigestRun; routine: Record<string, unknown>; sample?: Sample | null }>(
+      "POST",
+      "/v1/demo/team/draft",
+      projectId ? { project_id: projectId } : {},
+    ),
   demoTeamDraftPublish: (draftId?: string) =>
     request<{ item_id: string; version: number; draft_id: string; receipt_id: number | null }>(
       "POST",

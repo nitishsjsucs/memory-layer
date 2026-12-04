@@ -42,7 +42,7 @@ export function Panel({
   className?: string
 }) {
   return (
-    <section aria-labelledby={id} className={cn("rounded-xl border bg-card p-4 shadow-xs", className)}>
+    <section data-tour={id} aria-labelledby={id} className={cn("rounded-xl border bg-card p-4 shadow-xs", className)}>
       <div className="flex flex-wrap items-start gap-2">
         <div className="min-w-0 flex-1">
           <h2 id={id} className="text-[14px] font-semibold">

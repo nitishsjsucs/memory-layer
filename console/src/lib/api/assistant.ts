@@ -2,6 +2,7 @@
 // turn at a time, what each turn read, and the proposals it makes about a workflow. memoryd announces every change with
 // an `assistant` event carrying only the conversation's id; the panel then reads the conversation here.
 import { enc, request } from "./transport"
+import type { Sample } from "./demo"
 import type { Receipt } from "./receipts"
 
 /** Why the assistant cannot answer now; null when it can. */
@@ -98,6 +99,8 @@ export interface AssistantTurn {
   stopping?: boolean
   /** A removed turn keeps only its shape and says why. */
   removed?: { reason: string; why: string; at: string }
+  /** Sandbox only: a sample turn (memoryd/assistant/sample.py), its answer written by hand; how its fixture was made. */
+  sample?: Sample | null
 }
 
 export interface AssistantChat {
@@ -145,4 +148,7 @@ export const assistantApi = {
     request<{ proposal: AssistantProposal; workflow_id: string }>("POST", `/v1/assistant/proposals/${enc(id)}/apply`),
   dismissAssistantProposal: (id: string) =>
     request<{ proposal: AssistantProposal }>("POST", `/v1/assistant/proposals/${enc(id)}/dismiss`),
+  /** Sandbox only: the sample turn (a scripted run with real reads through the gate, an answer written by hand). */
+  demoAssistantAsk: (page: AssistantPage) =>
+    request<{ chat_id: string; turn_id: string; sample: Sample }>("POST", "/v1/demo/assistant/ask", { page }),
 }

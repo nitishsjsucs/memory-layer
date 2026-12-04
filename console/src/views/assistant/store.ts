@@ -86,4 +86,6 @@ export const panel = {
   /** Show one conversation (null: a new one). */
   show: (chatId: string | null) => set({ open: true, chatId: chatId || null, list: false, focus: state.focus + 1 }),
   showList: (list: boolean) => set({ list }),
+  /** The state now, for code outside React (the guided demo closes the panel only if it opened it). */
+  current: (): PanelState => state,
 }

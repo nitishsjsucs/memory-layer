@@ -1,7 +1,7 @@
 # Memory Layer console (v0)
 
-The user's window into `memoryd`: approve consent requests, pause access, read receipts, and see what each agent can see.
-Two surfaces from one Vite + React 19 + TypeScript + Tailwind v4 + shadcn/ui (new-york, neutral) app:
+The owner's window into `memoryd`: review workflows, answer agents' requests, pause, forget, read receipts, and see what
+each agent can see. Two surfaces from one Vite + React 19 + TypeScript + Tailwind v4 + shadcn/ui (new-york, neutral) app:
 
 | Route        | What                                                                          |
 | ------------ | ----------------------------------------------------------------------------- |
@@ -11,7 +11,18 @@ Two surfaces from one Vite + React 19 + TypeScript + Tailwind v4 + shadcn/ui (ne
 | `#/memory`   | Memory: search, day timeline, results, "See as" agent lens, Forget a chosen range |
 | `#/agents`   | Agents: one page per outside agent (grants, temporary access, requests, receipts, See as); `?view=requests` lists every request |
 | `#/receipts` | Receipts: filters (agent, whose, decision, workflow, request), detail sheet, chain verification |
+| `#/skills`   | Skills: what the skill learner drafted, drafts made from workflows, installed skills, the learner itself |
+| `#/automations` | Automations: the automation finder, its proposals, and the automations you approved (each with its test runs) |
+| `#/team`     | Team: you and your spaces, the scan, the library of what teammates shared, a comparison with suggestions, what you shared, members |
+| `#/projects` | Projects: your projects (a name and a scope), what teammates published for each, your notes, the project agent's drafts |
 | `#/consent`  | Opens Agents' list of requests (kept for old links)                            |
+
+Beside every screen: the assistant panel (the top bar's button, or ⌘J / Ctrl+J), which answers questions about your
+memory and workflows once you switch it on after reading what it sends where. Above every screen: a banner when memoryd
+is unreachable, or, while memoryd's policy file is invalid, the policy banner (`PolicyBanner` in
+`src/components/status.tsx`): what is wrong, the file's path, since when, what has stopped, and that it clears by itself
+once the file is valid. It cannot be dismissed. Home's "Needs you" lists the policy file first while it is invalid, and
+the popover shows the banner in short.
 
 Links carry state in the query: `#/memory?day=&m=<ref>&agent=&purpose=` (a moment, optionally through an agent's lens),
 `#/agents?agent=<id>&request=<consent id>`, `#/receipts?seq=<n>` (one receipt open), `#/workflows?wf=<id>&review=1`.
@@ -115,6 +126,8 @@ console/
   src/views/workflows/        Workflows screen, one file per panel
   src/views/agents/           Agents screen: the list, one agent's page, every request, the connect dialog
   src/views/receipts.tsx      Receipts screen
+  src/views/skills/, automations/, team/, projects/   the Skills, Automations, Team and Projects screens
+  src/views/assistant/        the assistant panel: dock, disclosure, conversation, list of conversations
   src/components/             states (loading, error, stale), confirm dialog, consent card, receipt sheet, Forget dialog
                               (preview, confirm, result), status, bits; path.tsx shows every folder path (`~`, middle
                               shortened, full path on hover and to screen readers, a copy button)
@@ -122,6 +135,7 @@ console/
                               a step's frames with move and hide, the Memory panel's frame; at most 3 load at once
   src/components/ui/          shadcn/ui components
   src/tour/                   guided demo (store.ts is the only part loaded before it opens)
+  scripts/tour-check.mjs      runs every guided-demo step against a live sandbox, without a browser
   src-tauri/                  Tauri 2 menu-bar shell
 ```
 
@@ -138,7 +152,9 @@ action, and a sentence that names another screen links to it.
 Width rules: the top bar is a container (`@container/top`) and stays on one line; labels turn screen-reader-only as it
 narrows, and the status details move into its popover. `<main>` is a container too (`@container/main`), so screens lay
 out by the room they actually get, with or without the assistant panel; use `@3xl/main:` and friends, not `md:`/`lg:`,
-inside a screen (dialogs keep `sm:`). `PageHeader` puts its actions under the title when they do not fit. The assistant
+inside a screen (dialogs keep `sm:`). Every responsive grid under `src/views` has a base `grid-cols-1` before its
+container-query columns, so the narrowest width has a defined layout too. `PageHeader` puts its actions under the title
+when they do not fit. The assistant
 panel opens at its narrowest width (340 px), remembers a wider one, and stays closed after a reload unless it was open
 in the same window session (sessionStorage).
 
@@ -163,11 +179,28 @@ a run, `receipt`, until memoryd publishes `routine`), polling every 2 s only whi
 
 ## Guided demo
 
-`src/tour/` holds a click-through tour of every use case. It runs on the live sandbox (`uv run memoryd dev --open`), which starts everything and opens it.
-- **The script:** `steps.tsx`, one entry per step. Each step has a title, explanation, screen (`route`), spotlight target (`spot`, a `data-tour` attribute) and an optional live action (`run`).
-- **The overlay:** `tour.tsx` draws the spotlight and the step panel, renders agent answers with masked values highlighted
-  (workflow and day answers in their own layout), and has a chapter menu. It loads only when the tour opens; `store.ts`
-  holds its open/step state. ← and → move between steps unless a text field or a control that uses arrows has focus;
-  Esc closes it. The step panel goes in the first corner the spotlight leaves free; for a wide spotlight it goes above
-  or below it (scrolling if short), for a tall one beside it at a narrower width.
-- **Availability:** the "Guided demo" button appears only when `/v1/status` reports `demo: true`. `?tour` in the URL starts the tour on load.
+`src/tour/` holds the guided demo: one main path (26 steps in 18 chapters) and nine use cases under "More" (12 steps),
+on the live sandbox (`uv run memoryd dev --open`). The run sheet is [docs/demo-runbook.md](../docs/demo-runbook.md).
+
+- **The script:** `steps.tsx`, one entry per step: `chapter`, `title`, `body` (at most three short sentences), `note`
+  (one presenter note), `route` (the screen, or a function of what earlier steps found), `spot` (a `data-tour`
+  attribute to spotlight), and `run`, the live action: the real call, through the same API the screen's buttons use.
+  `onEnter` and `leave` open and close the assistant panel for its chapter. `MAIN` and `MORE` are the two lists.
+- **Setup and waits:** `ensure.ts`. A chapter entered alone sets up what it needs (`ensureCatalog` replays the agents'
+  run at full speed, `ensureReviewed`, `ensureConsent`, `ensureShared`), and says so in the panel as a fact starting
+  "The tour …". Every wait is `until(what, probe, maxMs)`: bounded (30 s by default, 1 minute for a sample run, 2 for
+  the replay, 4 for a run started elsewhere) and failing with a sentence that names what did not happen. Every step that makes a call first resumes memory if it is
+  paused (`ensureResumed`, which says so), so a later step's call or sample run never meets a paused sandbox.
+- **What the panel shows:** `results.tsx`: facts first, then each agent call (who asked what, under which grant, the
+  decision, the items, the receipt line with masked values highlighted), then anything else the step returns.
+- **The overlay:** `tour.tsx` draws the spotlight and the step panel (a non-modal `role="dialog"`), places the panel in
+  the first corner the spotlight leaves free, and has the chapter menu (the step title). → and ← move between steps
+  unless a text field, a control that uses arrows or another dialog has focus; Enter does not advance; P or the Notes
+  button shows the presenter notes (hidden by default, kept for the window in `sessionStorage`); Esc closes. A failed
+  step shows its error and Retry. "1. Home" resets the sandbox; the last main step offers Start over. The panel takes
+  focus when the tour opens and gives it back when it closes; transitions are off under reduced motion.
+- **Availability:** the "Guided demo" button appears only when `/v1/status` reports `demo: true`. `?tour` in the URL
+  starts the tour on load.
+- **Checking it:** `MEMORYLAYER_PORT=<port> MEMORYLAYER_HOME=<sandbox home> node scripts/tour-check.mjs [main|cold|more|all]`
+  loads the same `steps.tsx` through Vite, runs every step's `run` against the sandbox in order (and each chapter alone
+  on a fresh reset), checks what each step must show, and checks that every `spot` exists in the console's code.

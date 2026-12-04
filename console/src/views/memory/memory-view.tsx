@@ -24,6 +24,12 @@ const MOMENTS_CHANGED: Topic[] = ["ingest", "forget"]
 const LENS_CHANGED: Topic[] = ["ingest", "forget", "policy", "consent", "agents"]
 const NO_AGENTS: never[] = []
 
+/** "from|to" (ISO times, from the URL) as a range in ms, or null unless both are valid and in order. */
+function parseRange(v: string): [number, number] | null {
+  const [a, b] = v.split("|").map((x) => (x ? new Date(x).getTime() : Number.NaN))
+  return Number.isFinite(a) && Number.isFinite(b) && a < b ? [a, b] : null
+}
+
 export function MemoryView() {
   const route = useRoute()
   const { online, error } = useConnection()
@@ -43,9 +49,11 @@ export function MemoryView() {
       ? { agent: route.query.get("agent")!, purpose: route.query.get("purpose")! }
       : null
 
-  // The selected moment (m=<ref>) and range mode (forget=range) are part of the URL, so a link can open either.
+  // The selected moment (m=<ref>) and range mode (forget=range) are part of the URL, so a link can open either. A link
+  // can also name the range (rf and rt, ISO times; the guided demo does), adopted when it changes.
   const mRef = route.query.get("m")
   const rangeMode = route.query.get("forget") === "range"
+  const routeRange = rangeMode ? `${route.query.get("rf") ?? ""}|${route.query.get("rt") ?? ""}` : ""
   const current: Query = Object.fromEntries(route.query)
   const setRoute = (next: { day?: Date; lens?: LensChoice | null }) => {
     const d = next.day ?? day
@@ -71,7 +79,12 @@ export function MemoryView() {
   const dq = useDebounced(q.trim(), 250)
   const [source, setSource] = useState<Source | "all">("all")
   const [fit, setFit] = useState(true)
-  const [range, setRange] = useState<[number, number] | null>(null)
+  const [range, setRange] = useState<[number, number] | null>(() => parseRange(routeRange))
+  const [lastRouteRange, setLastRouteRange] = useState(routeRange)
+  if (routeRange !== lastRouteRange) {
+    setLastRouteRange(routeRange)
+    setRange(parseRange(routeRange))
+  }
   const [forgetTarget, setForgetTarget] = useState<ForgetTarget | null>(null)
 
   const from = isoSeconds(day)
@@ -142,7 +155,7 @@ export function MemoryView() {
   )
   const setRangeMode = (on: boolean) => {
     setRange(null)
-    navigate("/memory", { ...current, forget: on ? "range" : null })
+    navigate("/memory", { ...current, forget: on ? "range" : null, rf: null, rt: null })
   }
 
   const bySource = useMemo(() => {
