@@ -390,28 +390,42 @@ function Examples({ examples, fields, onRemove, busy }: { examples: VariableExam
   return (
     <ul className="flex flex-wrap gap-1.5" aria-label="Examples">
       {examples.map((e, i) => (
-        <li key={i} className="inline-flex max-w-full items-center gap-1 rounded-md border bg-background/60 py-0.5 pr-1 pl-2 text-xs">
-          {e.value != null ? (
-            <span className="truncate font-mono">{e.value}</span>
-          ) : (
-            <span className="text-muted-foreground italic">hidden: memory no longer holds the moment it came from</span>
-          )}
-          <span className="shrink-0 text-muted-foreground">· {labelOf(fields, e.field)}</span>
-          {onRemove && (
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              disabled={busy}
-              aria-label={`Remove the example${e.value != null ? ` “${e.value}”` : ""} from ${labelOf(fields, e.field)}`}
-              title="Remove this example"
-              onClick={() => onRemove(i)}
-            >
-              <X aria-hidden />
-            </Button>
+        <li key={i} className={cn("flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5", e.unquoted && e.value != null && "basis-full")}>
+          <ExampleChip e={e} fields={fields} onRemove={onRemove && (() => onRemove(i))} busy={busy} />
+          {e.unquoted && e.value != null && (
+            <span className="text-xs text-muted-foreground">
+              Not in a verified quote, so it is tied to every moment {e.field.startsWith("stages[") ? "this step" : "this workflow"} cites:
+              forgetting any of them removes this example.
+            </span>
           )}
         </li>
       ))}
     </ul>
+  )
+}
+
+function ExampleChip({ e, fields, onRemove, busy }: { e: VariableExample; fields: Field[]; onRemove?: () => void; busy?: boolean }) {
+  return (
+    <span className="inline-flex max-w-full items-center gap-1 rounded-md border bg-background/60 py-0.5 pr-1 pl-2 text-xs">
+      {e.value != null ? (
+        <span className="truncate font-mono">{e.value}</span>
+      ) : (
+        <span className="text-muted-foreground italic">hidden: memory no longer holds the moment it came from</span>
+      )}
+      <span className="shrink-0 text-muted-foreground">· {labelOf(fields, e.field)}</span>
+      {onRemove && (
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          disabled={busy}
+          aria-label={`Remove the example${e.value != null ? ` “${e.value}”` : ""} from ${labelOf(fields, e.field)}`}
+          title="Remove this example"
+          onClick={onRemove}
+        >
+          <X aria-hidden />
+        </Button>
+      )}
+    </span>
   )
 }
 

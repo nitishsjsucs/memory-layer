@@ -2,18 +2,22 @@
 
 Use it to develop and demo the gate without capture running, and as the contract-test fixture:
 it speaks the same request parameters, bearer-key auth and response shape as the real API.
+It also answers the frame routes (/frames/{id}, /frames/{id}/thumbnail, /frames/{id}/metadata) with a drawn sample
+frame for each sample screen moment, and its delete-range takes those frames with the moments.
 """
 
 from __future__ import annotations
 
 import hmac
 import json
+import re
+import textwrap
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from .capture import parse_ts
@@ -63,6 +67,56 @@ def _hit(m: dict) -> dict:
 
 
 _TYPES = {"all": {"OCR", "Audio", "Input"}, "ocr": {"OCR"}, "accessibility": {"OCR"}, "audio": {"Audio"}, "input": {"Input"}}
+
+# ---------------------------------------------------------------------------------------------- sample frames
+# The sample data has no pixels, so each screen moment gets a drawing of an app window holding its own invented text,
+# app and window title, marked "Sample frame". It is an SVG of plain shapes and text (memoryd refuses anything else, see
+# frames.safe_svg). Every string is escaped as if it were hostile, including the characters that would let text spell
+# an attribute, a link or a stylesheet.
+FRAME_W, FRAME_H = 1280, 800
+_ESCAPES = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "=": "&#61;", "(": "&#40;", ":": "&#58;",
+            "@": "&#64;"}
+
+
+def _x(value) -> str:
+    text = "".join(_ESCAPES.get(ch, ch) for ch in str(value or "") if ch >= " " or ch == "\t")
+    return re.sub(r"(?i)\b(h)(ref)|(f)(oreignobject)", lambda m: f"&#{ord(m.group(1) or m.group(3))};{m.group(2) or m.group(4)}", text)
+
+
+def _lines(text: str, width: int = 76, most: int = 13) -> list[str]:
+    out: list[str] = []
+    for para in (text or "").splitlines() or [""]:
+        out += textwrap.wrap(para, width) or [""]
+    return out[:most - 1] + ["…"] if len(out) > most else out
+
+
+def sample_frame(m: dict, width: int = FRAME_W) -> bytes:
+    """The sample frame for one sample screen moment, `width` px wide (same drawing, scaled)."""
+    local = m["ts"].astimezone().strftime("%a %d %b %Y, %H:%M:%S")
+    app, window, url = m.get("app") or "App", m.get("window") or "", m.get("url") or ""
+    rows = [f'<text x="64" y="{204 + 38 * i}" font-size="26" fill="#1f2937">{_x(line)}</text>' for i, line in enumerate(_lines(m["text"]))]
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{round(width * FRAME_H / FRAME_W)}" '
+        f'viewBox="0 0 {FRAME_W} {FRAME_H}" font-family="Helvetica, Arial, sans-serif">',
+        f"<title>Sample frame: {_x(app)}, {_x(local)}</title>",
+        f'<rect width="{FRAME_W}" height="{FRAME_H}" fill="#e5e7eb"/>',
+        f'<rect x="24" y="24" width="{FRAME_W - 48}" height="{FRAME_H - 48}" rx="14" fill="#ffffff" stroke="#9ca3af" stroke-width="2"/>',
+        f'<rect x="24" y="24" width="{FRAME_W - 48}" height="56" rx="14" fill="#f3f4f6"/>',
+        '<circle cx="56" cy="52" r="8" fill="#ef4444"/><circle cx="82" cy="52" r="8" fill="#f59e0b"/><circle cx="108" cy="52" r="8" fill="#22c55e"/>',
+        f'<text x="140" y="59" font-size="20" font-weight="bold" fill="#111827">{_x(app)}</text>',
+        f'<text x="{FRAME_W // 2 - 60}" y="59" font-size="18" fill="#374151" text-anchor="middle">{_x(window[:60])}</text>',
+        f'<rect x="{FRAME_W - 280}" y="31" width="232" height="42" rx="10" fill="#fde68a" stroke="#b45309" stroke-width="2"/>',
+        f'<text x="{FRAME_W - 164}" y="60" font-size="22" font-weight="bold" fill="#78350f" text-anchor="middle">Sample frame</text>',
+    ]
+    if url:
+        parts += [f'<rect x="56" y="100" width="{FRAME_W - 112}" height="40" rx="8" fill="#f3f4f6" stroke="#d1d5db"/>',
+                  f'<text x="76" y="127" font-size="17" fill="#4b5563">{_x(url[:110])}</text>']
+    parts += rows
+    parts += [
+        f'<text x="64" y="{FRAME_H - 70}" font-size="16" fill="#6b7280">Invented sample data · {_x(local)}</text>',
+        "</svg>",
+    ]
+    return "".join(parts).encode("utf-8")
 
 
 def build_fixture_app(api_key: str, fixture: Path = DEFAULT_FIXTURE, now: datetime | None = None, placed: list[dict] | None = None,
@@ -156,9 +210,49 @@ def build_fixture_app(api_key: str, fixture: Path = DEFAULT_FIXTURE, now: dateti
         state.update(screen_paused=False, audio_running=True)
         return JSONResponse({"moments": len(moments)})
 
+    # Frames: tests change these. `pending` frame ids answer 503 privacy_pending (as the real service does until its image
+    # privacy check has run); `moved` maps a frame id to another capture time (an id reused after a database switch).
+    frames = {"pending": set(), "moved": {}, "served": 0}
+
+    def screen(frame_id: int) -> dict | None:
+        return next((m for m in moments if m["id"] == frame_id and m["type"] == "OCR"), None)
+
+    def not_found(frame_id: int) -> JSONResponse:
+        return JSONResponse({"error": "Frame not found", "frame_id": frame_id}, status_code=404)
+
+    async def frame_metadata(request: Request):
+        if not authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=403)
+        fid = request.path_params["frame_id"]
+        m = screen(fid)
+        if m is None:
+            return not_found(fid)
+        ts = frames["moved"].get(fid, m["ts"])
+        return JSONResponse({"frame_id": fid, "timestamp": ts.isoformat().replace("+00:00", "Z")})
+
+    async def frame_image(request: Request):
+        if not authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=403)
+        fid = request.path_params["frame_id"]
+        width = FRAME_W
+        if request.url.path.endswith("/thumbnail"):
+            raw = request.query_params.get("width", "384")
+            width = int(raw) if raw.isdigit() else 0
+            if not 64 <= width <= 1920:
+                return JSONResponse({"error": "width must be between 64 and 1920", "frame_id": fid}, status_code=400)
+        m = screen(fid)
+        if m is None:
+            return not_found(fid)
+        if fid in frames["pending"]:
+            return JSONResponse({"error": "Image privacy processing is pending", "code": "privacy_pending", "retryable": True}, status_code=503)
+        frames["served"] += 1
+        return Response(sample_frame(m, width), media_type="image/svg+xml", headers={"Cache-Control": "private, no-cache"})
+
     app = Starlette(routes=[
         Route("/fixture/reset", fixture_reset, methods=["POST"]),
         Route("/data/delete-range", delete_range, methods=["POST"]),
+        Route("/frames/{frame_id:int}/metadata", frame_metadata), Route("/frames/{frame_id:int}/thumbnail", frame_image),
+        Route("/frames/{frame_id:int}", frame_image),
         Route("/health", health), Route("/search", search),
         Route("/vision/device/status", vision_status), Route("/vision/device/stop", vision_control, methods=["POST"]),
         Route("/vision/device/start", vision_control, methods=["POST"]),
@@ -166,4 +260,5 @@ def build_fixture_app(api_key: str, fixture: Path = DEFAULT_FIXTURE, now: dateti
         Route("/audio/start", audio_control, methods=["POST"]),
     ])
     app.state.recording = state  # tests read and change it
+    app.state.frames = frames
     return app

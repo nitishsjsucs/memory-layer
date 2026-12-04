@@ -12,8 +12,9 @@ value back in the fields it was applied in; a reference no example accounts for 
 An example is captured text: {value, field, sources, appliedIn}. `sources` are the moments it came from, as
 {ref, timestamp}: the verified quotes of its step that contain it, else any verified quote of the workflow that does,
 else every moment its step (or, for a workflow-level field, the workflow) cites, because the text was written from
-them. Forget, an exclusion or retention that removes one of those moments takes the example with it (catalog.py);
-the name and the description are the owner's words and stay.
+them; such an example is marked `unquoted: true` so the owner is told. Forget, an exclusion or retention that removes
+one of those moments takes the example with it (catalog.py); the name and the description are the owner's words and
+stay.
 
 The Deepen agent may suggest variables (the output contract's `variables`). memoryd keeps a suggestion only if every
 example value is an exact piece of a verified quote in the procedure of the stage it names, keeps it apart from the
@@ -251,17 +252,17 @@ def _times(w: dict) -> dict[str, str]:
     return out
 
 
-def sources_for(w: dict, path: str, value: str, cited: set[str]) -> list[dict]:
-    """The moments an owner's example value came from (see the module docstring). `cited`: every ref the record cites
-    (evidence.cited_refs), and for a step the refs it cites, chosen by the caller."""
+def sources_for(w: dict, path: str, value: str, cited: set[str]) -> tuple[list[dict], bool]:
+    """The moments an owner's example value came from (see the module docstring), and whether they are verified quotes
+    holding it (False: the moments `cited`, every ref the step or the record cites, chosen by the caller)."""
     v = norm(value)
     step = step_of(path)
     for where in ((step,) if step is not None else ()) + (None,):
         hits = {p["ref"]: p["timestamp"] for _, p in _quotes(w, where) if v in norm(p["quote"])}
         if hits:
-            return [{"ref": r, "timestamp": t} for r, t in sorted(hits.items())]
+            return [{"ref": r, "timestamp": t} for r, t in sorted(hits.items())], True
     times = _times(w)
-    return [{"ref": r, "timestamp": times[r]} for r in sorted(cited) if r in times]
+    return [{"ref": r, "timestamp": times[r]} for r in sorted(cited) if r in times], False
 
 
 def refs(w: dict) -> set[str]:

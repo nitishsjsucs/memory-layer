@@ -1158,6 +1158,50 @@ def test_agents_suggest_but_never_change_the_owners_variables(varied):
     assert "variableSuggestions" not in last["receipt"]
 
 
+def test_an_agent_may_write_a_reference_but_never_make_rename_or_feed_a_variable(varied):
+    rt, wid = varied
+    before = copy.deepcopy(rt.catalog.get(wid))
+    mine = before["variables"]
+    order = next(v for v in mine if v["name"] == "Order")
+
+    def agent_tries(p):
+        p["description"] = "Refund {Order} after reading the ticket in {Ghost}"  # a reference, and a name nobody made
+        p["variables"] = [  # owner-shaped entries in the suggestion channel: the same id, a new meaning, a rename, an example
+            {"id": order["id"], "kind": "output", "name": "order", "description": "The agent's meaning",
+             "examples": [{"stage": "Read the refund request", "value": "ORD-20958"}]},
+            {"id": order["id"], "kind": "input", "name": "Order number", "description": "A rename", "suggested": True,
+             "uses": ["title"], "examples": [{"stage": "Read the refund request", "value": "ORD-20958"}]}]
+        p["variableSuggestions"] = [{"id": "s-agent", "kind": "input", "name": "Ghost", "description": "", "examples": []}]
+        p["dismissedVariables"] = ["ticket"]
+        p["userEdits"] = {}
+
+    w = republish(rt, wid, agent_tries)
+    assert w["variables"] == mine  # same ids, names, kinds, descriptions and examples: nothing made, renamed or fed
+    assert w["description"] == "Refund {Order} after reading the ticket in {Ghost}"  # writing a reference is allowed
+    assert w["userEdits"] == before["userEdits"] and w.get("dismissedVariables") == before.get("dismissedVariables")
+    view = rt.catalog.owner_record(w)
+    assert "description" in next(v for v in view["variables"] if v["name"] == "Order")["uses"]
+    assert [v["name"] for v in view["variables"]] == [v["name"] for v in mine]  # {Ghost} stays plain text
+    for s in w.get("variableSuggestions") or []:  # at most a suggestion under memoryd's own id, for the owner to decide
+        assert s["id"] not in (order["id"], "s-agent") and s["name"].lower() not in ("order", "ghost")
+        assert set(s) == {"id", "kind", "name", "description", "examples"}
+
+
+def test_an_example_not_in_a_quote_is_tied_to_every_moment_its_text_came_from(varied):
+    from memoryd.workflows.evidence import cited_refs
+
+    rt, wid = varied
+    w = rt.catalog.get(wid)
+    second = next(e for v in w["variables"] for e in v["examples"] if e["value"] == "ORD-20958")
+    assert "unquoted" not in second and len(second["sources"]) == 1  # the verified quote it was read from
+    w = rt.catalog.edit(wid, {"outcome": "The refund is issued from Desk 7", "expected_revision": w["revision"]})
+    w = rt.catalog.variable(wid, {"action": "create", "kind": "input", "name": "Desk", "field": "outcome", "value": "Desk 7",
+                                  "expected_revision": w["revision"]})
+    desk = next(v for v in w["variables"] if v["name"] == "Desk")["examples"][0]
+    assert desk["unquoted"] is True and len(desk["sources"]) > 1 and {s["ref"] for s in desk["sources"]} <= cited_refs(w)
+    assert rt.catalog.owner_record(w)["variables"][-1]["examples"][0]["unquoted"] is True  # the console says so
+
+
 def test_outside_agents_get_variables_only_with_the_whole_workflow(published):
     rt, g, tok = published, published.gate, TOKENS["claude_desktop"]
     refund = next(w for w in rt.catalog.workflows() if w["title"] == "Handle a refund request")
@@ -1192,13 +1236,22 @@ def test_outside_agents_get_variables_only_with_the_whole_workflow(published):
     assert partial["partial"] and "variables" not in partial and "Build" not in json.dumps(partial)
     shipped = g.get_workflow(tok, WF, ship["id"])["items"][0]
     assert shipped["variables"] == [{"name": "Build", "kind": "output", "used_in": ["Summary"], "examples": ["release build"]}]
-    # an agent's grant without the text field gets the names and no example values
+    # each variable is one entry through gate.Release: without the text field, names and no example values; with it
+    # but the example's moments outside the scope, the whole entry with no examples; never a field set to null
     from dataclasses import replace
 
+    from memoryd.gate import Release
     from memoryd.workflows.release import release_variables
 
-    no_text = replace(rt.gate.policy().decide("cursor", "coding_help").grant, fields=("time", "app"))
-    assert all("examples" not in v for v in release_variables(rt.catalog.get(refund["id"]), no_text, {}, lambda t, n=None: t, None))
+    base, stored = rt.gate.policy().decide("cursor", "coding_help").grant, rt.catalog.get(refund["id"])
+    no_text = release_variables(stored, {}, Release(replace(base, fields=("time", "app"))))
+    assert [v["name"] for v in no_text] == ["Support desk", "Customer"] and all("examples" not in v for v in no_text)
+    unseen = release_variables(stored, {}, Release(replace(base, fields=("time", "app", "text"))))
+    assert [v["examples"] for v in unseen] == [[], []] and None not in [x for v in unseen for x in v.values()]
+    # a budget with room for one entry: that one whole, the next left out and the answer marked cut short
+    tight = Release(replace(base, fields=("time", "app", "text"), max_chars=len("Support desk") + len("Starts when")))
+    assert release_variables(stored, {}, tight) == [{"name": "Support desk", "kind": "input", "used_in": ["Starts when"], "examples": []}]
+    assert tight.truncated and tight.left == 0
 
 
 def test_exports_carry_inputs_and_outputs_and_the_names(published):

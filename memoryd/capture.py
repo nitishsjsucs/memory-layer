@@ -100,6 +100,48 @@ class CaptureError(RuntimeError):
     pass
 
 
+# ---------------------------------------------------------------------------------------------- frames (pixels)
+# Frame routes (pinned 3 Dec 2026): GET /frames/{id}/metadata -> {"frame_id", "timestamp"}; GET /frames/{id} (the image)
+# and GET /frames/{id}/thumbnail?width=64..1920&quality=20..95 (a JPEG), both with fallback=false so the service never
+# substitutes a nearby frame. 404/410: no such frame (deleted, or never kept); 503 {"code": "privacy_pending"}: image
+# privacy processing has not finished. There is no lookup by time, and ids can be reused after a database switch, so a
+# caller must compare the metadata's timestamp with the moment it expects before trusting the pixels.
+_FRAME_REF = re.compile(r"^(frame|ax):(\d{1,18})$")
+
+
+def frame_id_of(ref: str | None) -> int | None:
+    """The capture service's frame id behind a screen moment's reference ("frame:12" OCR text, "ax:12" the
+    accessibility text of the same frame); None for audio, input and anything malformed."""
+    m = _FRAME_REF.match(ref or "")
+    return int(m.group(2)) if m else None
+
+
+class FrameGone(CaptureError):
+    """The capture service has no frame with that id (deleted, expired, or never kept)."""
+
+
+class FramePending(CaptureError):
+    """The capture service is still checking the frame for private content; ask again later."""
+
+
+def _frame_failure(r: httpx.Response, what: str) -> CaptureError:
+    if r.status_code in (404, 410):
+        return FrameGone(f"the capture service has no {what}")
+    code = None
+    try:
+        body = r.json()
+        code = body.get("code") if isinstance(body, dict) else None
+    except ValueError:
+        pass
+    if r.status_code == 503 and code == "privacy_pending":
+        return FramePending("still being checked for private content")
+    if code == "history_access_limited":
+        return FrameGone(f"the {what} is outside the capture service's available history")
+    if r.status_code in (401, 403):
+        return CaptureError("capture service rejected the API key (set MEMORYLAYER_CAPTURE_KEY)")
+    return CaptureError(f"capture service error {r.status_code} for the {what}")
+
+
 class CaptureClient:
     def __init__(self, base_url: str, api_key: str | None, timeout: float = 5.0, http: httpx.Client | None = None):
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
@@ -146,6 +188,51 @@ class CaptureClient:
             raise CaptureError(f"capture service error {r.status_code}")
         moments = (parse_hit(h) for h in r.json().get("data", []))
         return [m for m in moments if m is not None]
+
+    def frame_time(self, frame_id: int) -> datetime:
+        """When the capture service says frame `frame_id` was captured. Raises FrameGone, FramePending or CaptureError."""
+        try:
+            r = self._http.get(f"/frames/{int(frame_id)}/metadata")
+        except httpx.HTTPError as e:
+            raise CaptureError(f"capture service unreachable: {e}") from e
+        if r.status_code != 200:
+            raise _frame_failure(r, "frame")
+        try:
+            body = r.json()
+            if int(body["frame_id"]) != int(frame_id):
+                raise FrameGone("the capture service answered for another frame")
+            return parse_ts(str(body["timestamp"]))
+        except (ValueError, KeyError, TypeError) as e:
+            raise CaptureError("capture service sent unreadable frame metadata") from e
+
+    def frame_image(self, frame_id: int, *, width: int | None, types: tuple[str, ...], limit: int) -> tuple[bytes, str]:
+        """The frame's own pixels (never a nearby frame): the thumbnail at `width` px, or the full image when width is
+        None. Only `types` are accepted, and at most `limit` bytes are read. Raises FrameGone, FramePending or CaptureError."""
+        path = f"/frames/{int(frame_id)}" + ("/thumbnail" if width is not None else "")
+        params: dict[str, str | int] = {"fallback": "false"}
+        if width is not None:
+            params.update(width=width, quality=80)
+        slow = {} if self._external_http else {"timeout": 20}  # extracting a frame from video can take a few seconds
+        try:
+            with self._http.stream("GET", path, params=params, **slow) as r:
+                if r.status_code != 200:
+                    r.read()
+                    raise _frame_failure(r, "frame image")
+                ctype = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
+                if ctype not in types:
+                    raise CaptureError(f"capture service sent a {ctype or 'typeless'} file, not an image memoryd accepts")
+                if int(r.headers.get("content-length") or 0) > limit:
+                    raise CaptureError("the frame is larger than memoryd accepts")
+                body = bytearray()
+                for chunk in r.iter_bytes():
+                    body += chunk
+                    if len(body) > limit:
+                        raise CaptureError("the frame is larger than memoryd accepts")
+        except httpx.HTTPError as e:
+            raise CaptureError(f"capture service unreachable: {e}") from e
+        if not body:
+            raise CaptureError("capture service sent an empty frame")
+        return bytes(body), ctype
 
 
 def capture_args(ex) -> list[str]:

@@ -211,10 +211,16 @@ def sessions(moments: list[Moment], limit: int = 40) -> list[dict]:
     return _spread(out, limit)
 
 
-def activity_summary(moments: list[Moment], start: datetime, end: datetime, put, cite, stars: list[dict] | None = None, *,
+def activity_summary(moments: list[Moment], start: datetime, end: datetime, rel, stars: list[dict] | None = None, *,
                      max_snippets: int = 8, max_snippet_chars: int = 500, q: str | None = None) -> dict:
-    """Where the interval's time went, for an agent deciding what to read. `put` masks text and charges the agent's
-    character budget (None when it no longer fits); `cite` records which moments were released."""
+    """Where the interval's time went, for an agent deciding what to read.
+
+    Everything goes out through `rel` (gate.Release): each entry (an app, a session, a window, a text) whole or not at
+    all, with only the fields the grant releases, masked and charged to the agent's budget; `rel.cite` records the
+    moments texts came from. A section that needs a field the grant does not release (window titles, speakers) is left
+    out. The budget is spent in order of value for the size, so a small one yields the whole outline (apps, then
+    sessions with their apps and case ids) before windows, key texts, audio and snippets."""
+    f = rel.fields
     moments = sorted(moments, key=lambda m: m.ts)
     if q:
         words = [w for w in q.lower().split() if w]
@@ -224,33 +230,45 @@ def activity_summary(moments: list[Moment], start: datetime, end: datetime, put,
     for m in moments:
         if m.source in VISUAL:
             by_app[m.app or "?"].append(m)
-    apps = [{"name": a, "moments": len(ms), "minutes": round(per_app[a], 1), "first_seen": iso(ms[0].ts), "last_seen": iso(ms[-1].ts)}
-            for a, ms in sorted(by_app.items(), key=lambda kv: -per_app[kv[0]])]
-    windows = [{"app": a, "window": put(w, 160) if w else None, "minutes": round(mins, 1)}
-               for (a, w), mins in per_window.most_common(30)]
+
+    def when(*pairs) -> dict:
+        return {k: iso(t) if isinstance(t, datetime) else t for k, t in pairs} if "time" in f else {}
 
     def text_item(m: Moment, chars: int) -> dict | None:
-        t = put(m.text, chars)
-        if t is None:
+        e = rel.entry({"text": (m.text, chars, "text"), "app": (m.app, 80, "app"), "window": (m.window, 160, "window"),
+                       "speaker": (m.speaker, 80, "speaker")})
+        if not e or not e.get("text"):
             return None
-        cite(m, t)
-        item = {"timestamp": iso(m.ts), "source": m.source, "text": t}
-        if m.app:
-            item["app"] = m.app
-        if m.window:
-            item["window"] = m.window
-        if m.speaker:
-            item["speaker"] = m.speaker
-        return item
+        rel.cite(m, chars=sum(len(v) for v in e.values()))  # every character it released
+        return {**when(("timestamp", m.ts)), **({"source": m.source} if "source" in f else {}), **e}
 
+    out: dict = {"time_range": {"start": iso(start), "end": iso(end)}, "data_status": "ok" if moments else "no_capture_in_range",
+                 "total_moments": len(moments), "total_active_minutes": round(total, 1)}
+    # 1. the outline: apps and minutes, then work sessions with their apps and case ids
+    if "app" in f:
+        out["apps"] = [{"name": e["name"], "moments": len(ms), "minutes": round(per_app[a], 1),
+                        **when(("first_seen", ms[0].ts), ("last_seen", ms[-1].ts))}
+                       for a, ms in sorted(by_app.items(), key=lambda kv: -per_app[kv[0]]) if (e := rel.entry({"name": (a, 80, "app")}))]
+    sess = []
+    for x in sessions(moments):
+        e = rel.entry({"apps": (x["apps"], 80, "app"), "ids": (x["ids"], 40, "text")})
+        if e is not None:
+            sess.append({**when(("start", x["start"]), ("end", x["end"])), "minutes": x["minutes"], **({"apps": e["apps"]} if "apps" in e else {}),
+                         "moments": x["moments"], "ids": e["ids"]})
+    # 2. windows (only with their titles), key texts, audio, snippets
+    if "window" in f:
+        out["windows"] = [{**e, "minutes": round(mins, 1)} for (a, w), mins in per_window.most_common(30)
+                          if w and (e := rel.entry({"app": (a, 80, "app"), "window": (w, 160, "window")})) and e.get("window")]
     groups: dict[tuple, Moment] = {}
     for m in moments:
         if m.source in VISUAL and len(m.text.strip()) >= 20:
             groups.setdefault((m.ts.astimezone().date(), m.app, m.window), m)
     key_texts = [x for m in _spread(list(groups.values()), 20) if (x := text_item(m, 240))]
     audio = [m for m in moments if m.source == "audio"]
-    audio_summary = {"segment_count": len(audio), "speakers": sorted({m.speaker for m in audio if m.speaker}),
-                     "top_transcriptions": [x for m in _spread(audio, 5) if (x := text_item(m, 200))]}
+    audio_summary: dict = {"segment_count": len(audio)}
+    if "speaker" in f:
+        audio_summary["speakers"] = [x for sp in sorted({m.speaker for m in audio if m.speaker}) if (x := rel.put(sp, 80, "speaker"))]
+    audio_summary["top_transcriptions"] = [x for m in _spread(audio, 5) if (x := text_item(m, 200))]
     seen, screen, spoken = set(), [], []
     for m in reversed(moments):
         key = m.text.strip().lower()
@@ -261,18 +279,15 @@ def activity_summary(moments: list[Moment], start: datetime, end: datetime, put,
     half = max(1, max_snippets // 2)
     picks = _spread(screen, max_snippets - min(half, len(spoken))) + _spread(spoken, half)
     snippets = [x for m in sorted(picks, key=lambda m: m.ts, reverse=True) if (x := text_item(m, max_snippet_chars))]
-    sess = []
-    for s in sessions(moments):
-        first = s.pop("first")
-        s["first"] = text_item(first, 160)
-        sess.append(s)
-    starred = [s for s in stars or [] if s["start"] <= iso(end) and s["end"] >= iso(start)][:10]
-    return {
-        "time_range": {"start": iso(start), "end": iso(end)},
-        "data_status": "ok" if moments else "no_capture_in_range",
-        "total_moments": len(moments), "total_active_minutes": round(total, 1),
-        "apps": apps, "windows": windows, "sessions": sess, "key_texts": key_texts, "audio_summary": audio_summary,
-        "snippets": snippets, "starred_sessions": starred, "starred_sessions_has_more": len(stars or []) > 10,
-        "guidance": {"next_best_query": "Read one session in full with recent_activity (start and end), or search_memory for an "
-                                        "identifier or phrase you saw. A star marks an example the user chose: intent, not repetition."},
-    }
+    starred = []
+    for x in [x for x in stars or [] if x["start"] <= iso(end) and x["end"] >= iso(start)][:10]:
+        note = rel.put(x.get("note"), 400) if x.get("note") else None
+        if not x.get("note") or note:  # a starred session whose note did not fit is left out, not shown without it
+            starred.append({**x, "note": note} if note else {k: v for k, v in x.items() if k != "note"})
+    out.update(sessions=sess, key_texts=key_texts, audio_summary=audio_summary, snippets=snippets, starred_sessions=starred,
+               starred_sessions_has_more=len(stars or []) > 10,
+               guidance={"next_best_query": "Read one session in full with recent_activity (start and end), or search_memory for an "
+                                            "identifier or phrase you saw. A star marks an example the user chose: intent, not repetition."})
+    order = ("time_range", "data_status", "total_moments", "total_active_minutes", "apps", "windows", "sessions", "key_texts",
+             "audio_summary", "snippets", "starred_sessions", "starred_sessions_has_more", "guidance")
+    return {k: out[k] for k in order if k in out}

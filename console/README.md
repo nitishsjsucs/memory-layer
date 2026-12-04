@@ -112,6 +112,8 @@ console/
   src/views/receipts.tsx      Receipts screen
   src/components/             states (loading, error, stale), confirm dialog, consent card, receipt sheet, Forget dialog
                               (preview, confirm, result), status, bits
+  src/components/frames/      the screenshot behind a moment (owner only): thumbnail, enlarge (Fit/100%/200%), states,
+                              a step's frames with move and hide, the Memory panel's frame; at most 3 load at once
   src/components/ui/          shadcn/ui components
   src/tour/                   guided demo (store.ts is the only part loaded before it opens)
   src-tauri/                  Tauri 2 menu-bar shell
@@ -127,7 +129,7 @@ empty and error state, and says when what it shows is not current.
 `src/views/workflows/` holds the screen. `catalog.tsx` lists the workflows the agents keep (`GET /v1/workflows`);
 `detail.tsx` shows one: `header.tsx` (trigger, outcome, whether it is shared and why, what Forget, an exclusion or
 retention took from it, the evidence grade, review status, archive, Markdown export), `steps.tsx` (the procedure and the
-exact quote each step was verified against, or why there is none), `review-bar.tsx` (review one after another: R, E, N),
+exact quote each step was verified against, or why there is none, and the frames of the step's evidence), `review-bar.tsx` (review one after another: R, E, N),
 `markers.ts` (those notes in words, shared with Home), `insights.tsx` (time per run, bottlenecks, variations),
 `variables.tsx` (inputs and outputs: the owner's variables, the agents' suggestions, step text with variables as
 named chips, and making one from selected text or, from the keyboard, in its dialog), `questions.tsx` (answers and

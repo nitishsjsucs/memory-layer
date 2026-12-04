@@ -1,7 +1,9 @@
 # Control API v1 (console ↔ memoryd)
 
 The console (Tauri menu-bar app, or the browser during development) talks to `memoryd` over HTTP on loopback.
-Agents never use this API; they use MCP at `/mcp`.
+Agents never use this API; they use MCP at `/mcp`, which lists each agent the tools its token may call (Memory
+Layer's own workflow agents also see `workflow_workspace`; no other agent does). The tools are declared once, in
+`memoryd/tools/`.
 
 - **Base URL:** `http://127.0.0.1:7341` (`MEMORYLAYER_PORT` changes the port).
 - **Auth:** `Authorization: Bearer <console token>`. The token is rewritten to `~/.memorylayer/run/console.token`
@@ -193,8 +195,34 @@ A receipt:
 - `grant` is `policy` (a standing grant) or `consent:<id>` (a temporary grant the user approved).
 - `reason` on an `allow` is `granted` (standing grant) or `consented` (approved consent).
 - `pending` receipts carry `consent_id`.
-- Only `allow` receipts carry `grant`, `retrieval`, `scope`, `masked`, `withheld` and `budget`. On `deny`, `pending`, `error` and `my_access` receipts these fields are absent: treat them as empty.
-- `released[].ref` is the same `ref` that `/v1/search` returns for that moment (e.g. `frame:12`, `ax:3`, `audio:7`).
+- Every MCP call leaves exactly one receipt, and every one carries `tool`, `client_id`, `policy_version`,
+  `policy_sha256`, `decision`, `reason`, `released` and `latency_ms` (plus `purpose` and `query_sha256` when the tool
+  takes them).
+- Only `allow` receipts of the reading tools carry `retrieval`, `scope`, `masked`, `withheld` and `budget`; `grant` is
+  on every receipt written after access was granted (an `allow`, or an `error` such as `memory_unavailable`). On
+  `deny`, `pending` and `my_access` receipts these fields are absent: treat them as empty.
+- `released` lists every moment the answer drew on: `ref` is the same `ref` that `/v1/search` returns (e.g. `frame:12`,
+  `ax:3`, `audio:7`), `chars` is every character released from that moment (its text and any app, window title, URL
+  or speaker the grant releases, all masked), 0 for a moment cited without any of its text. `budget.chars` is their sum
+  plus anything derived (a workflow title, a summary's app names), against the grant's `max_chars`.
+- `masked` counts each kind masked in what was released (in any field), not in what was read and left out.
+- Answers are made of whole entries (a moment, an app, a session, a text, a workflow step): each carries every field the
+  grant releases for it, or is left out. A field the grant does not release is absent, never `null`, and a section
+  that needs one is left out (`activity_summary` has no `windows` without window titles, no `speakers` without
+  speakers). When the budget leaves entries out, the answer has `truncated: true` and the receipt
+  `budget.truncated: true` (also set when more matched than the item cap). `activity_summary` spends the budget on its
+  outline first (apps, then sessions with their apps and case ids), then windows, key texts, audio and snippets;
+  its sessions carry no text of their own (key texts do).
+- A call naming a tool the agent's MCP server does not list (an internal tool, or no tool at all) runs nothing and gets
+  MCP's unknown-tool error, but leaves a receipt: `decision: deny`, `reason: unknown_tool`, `tool` the registered
+  tool's name or `unknown` (the agent's own string is never stored).
+- `withheld.at_least: true` means counting stopped at a cap, so the count is a lower bound. It is absent otherwise.
+- `cut_short: {"kept": "newest" | "oldest", "cutoff": "…Z"}` means the time window held more moments than one read
+  covers (20,000; the lens classifies 5,000), so nothing before (`newest`) or after (`oldest`) `cutoff` was read. The
+  agent's answer carries the same field with a `note` to narrow the window. Absent when the whole window was read.
+- `workflow_workspace` receipts carry `action` (and `draft_id` or `workflow_id` when the call named one), `grant`,
+  `masked`, and in `released` every moment the answer cites (a draft's or workflow's evidence), with the size of the
+  quote released from it. The workspace is the agents' own working state, so it is not charged to a budget.
 - `my_access` calls leave receipts too: `tool` is `my_access` and `released` is empty.
 - Receipts never contain the query text or the released text.
 
@@ -251,6 +279,43 @@ memory no longer holds (forgotten, excluded or expired) is left out. At most 500
 - With `q`, any of its words can match (stop words are dropped, at most six words) and results are ranked by relevance.
 - Without `q`, results are moments in the time range, newest first. Use this for the timeline.
 - The text is shown as stored: secrets and card numbers are already masked at ingest, and excluded apps are never stored.
+
+## Frames (the screenshot behind a moment; the owner only)
+
+Pixels are shown to the owner only (promise 5). A screenshot cannot be masked the way text can, so a frame is never an
+MCP tool or part of one, never sent to a model (the workflow agents, skill drafting) and never part of a team share.
+These two routes are the only way to a frame, and they need the console token. The console never talks to the capture
+service: memoryd fetches the frame on the owner's behalf (`memoryd/frames.py`).
+
+`GET /v1/frames/{ref}` (the image) and `GET /v1/frames/{ref}/thumbnail?width=384` (`width` 64 to 1920), where `ref` is
+a moment reference (`frame:12`, `ax:12`; URL-encoded or not). memoryd answers with pixels only when:
+
+- the reference resolves to a moment memory still holds (a merged grab's reference resolves to the moment it joined, and
+  shows that moment's frame); a forgotten, excluded or expired moment's frame is refused even while the capture service
+  still has it, and a moment a new exclusion or the retention cutoff now covers is refused before the next ingest pass
+  purges it. This is checked again after the fetch, in case a Forget ran meanwhile;
+- the capture service's own metadata for the frame names exactly the moment's time (frame ids can be reused after the
+  capture service switches databases);
+- the capture service sends the frame's own pixels (memoryd always asks with `fallback=false`) as JPEG, PNG or WebP, at
+  most 16 MB (4 MB for a thumbnail). The sandbox's sample frames are SVG drawings of shapes and text only; memoryd
+  accepts SVG only in the sandbox (`memoryd dev`) and refuses one with anything else in it.
+
+`200`: the image, with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy:
+same-origin` and `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`. memoryd keeps no
+copy (no disk or memory cache), so there is nothing for Forget to reach. Otherwise `{"error", "code"}`, also `no-store`:
+
+| Status | `code` | Meaning (what the console shows) |
+| --- | --- | --- |
+| 401 | (none) | no console token, or another token (an agent's) |
+| 400 | `bad_ref`, `bad_width` | not a moment reference; width outside 64 to 1920 |
+| 404 | `no_moment` | memory no longer holds this moment (or never did), or your rules now exclude it |
+| 404 | `no_frame` | an audio or input moment: heard or typed, not seen |
+| 404 | `frame_mismatch` | the capture service's frame with this id is from another time |
+| 404 | `frame_unavailable` | the capture service no longer has the frame |
+| 503 | `privacy_pending` | still being checked for private content (the capture service's own image privacy check); ask again later |
+| 502 | `capture_error` | the capture service is unreachable, refused, or sent something that is not an accepted image |
+
+No receipt is written: these are the owner's own reads, like `/v1/search`.
 
 ## Workflows (the catalog the workflow agents keep)
 
@@ -309,8 +374,16 @@ text, quote, timestamp, app, ref}`, `evidence[]`, `openQuestions`, `observedDays
 - The edit, correct and markdown routes, and drafting, use the same rendered record.
 
 - `POST /v1/workflows/{id}/edit` `{"expected_revision", "title"?, "description"?, "trigger"?, "outcome"?, "stages"?,
-  "archived"?, "review_status"?, "review_note"?, "restore_revision"?}`. A stale `expected_revision` is a 409. Edited
-  fields are the owner's: the agents never overwrite them. Each edit keeps the previous version (10 per workflow).
+  "archived"?, "review_status"?, "review_note"?, "restore_revision"?, "frame_layout"?}`. A stale `expected_revision` is
+  a 409. Edited fields are the owner's: the agents never overwrite them. Each edit keeps the previous version (10 per
+  workflow).
+- `frame_layout` `{"order": [ref, …], "hidden": [ref, …]}` (or `null` to clear) is the owner's choice of frames on the
+  steps, stored as `frameLayout` on the record: references and order only, never pixels. A step's frames are the screen
+  moments among its evidence (memoryd picks them; no agent sees a frame), shown in `order` (others after, in evidence
+  order) minus `hidden`. It is keyed by reference, not by step, so it survives the agents renaming, reordering or
+  rewriting steps; an agent's republish carries it over unchanged. References the workflow does not cite are dropped,
+  at most 500 each. It changes no review status and is never part of what an agent, a model or a team share reads.
+  Forget, a new exclusion and retention drop every reference that no longer resolves (record, versions and backup).
 - `POST /v1/workflows/{id}/variables` `{"expected_revision", "action", …}` → `{"workflow": <the full record>}`: one
   change to the workflow's variables (below).
 - `POST /v1/workflows/{id}/correct` `{"correction"?, "answers"?: [{"question", "answer"}]}`: notes and answers the agents
@@ -354,8 +427,10 @@ owner's alone; the workflow agents can only suggest them.
 - Field paths: `title`, `description`, `trigger`, `outcome`, `stages[i].name`, `stages[i].description`,
   `stages[i].procedure[j]` (zero-based). `uses` (computed on read) lists the fields whose text writes `{name}`.
 - An example is captured text: `sources` are the moments it came from (the step's verified quotes that contain it,
-  else the moments the step or workflow cites). When memory no longer holds one, the owner's record shows the example
-  without `value`, marked `sourceUnavailable: true`, and a suggestion with such an example is not shown.
+  else any verified quote of the workflow that does, else every moment the step or workflow cites, marked `unquoted:
+  true`, so forgetting any of them removes it; the console says so next to it). When memory no longer holds one, the
+  owner's record shows the example without `value`, marked `sourceUnavailable: true`, and a suggestion with such an
+  example is not shown.
 - Limits: 40 variables per workflow, unique names (case-insensitive, 1 to 100 characters, no braces), descriptions up to
   1000 characters, 20 examples per variable, values up to 1000 characters, text fields up to 8000 characters.
 
@@ -418,9 +493,11 @@ inside the agent's scope is released in full; one with only some inside releases
 or summary; one with none is withheld. Steps whose evidence was deleted or expired are never released, and an expired
 quote is never released. Receipts add `derived_from: {"catalog_revision", "workflows", "released"}` and list each quote
 released as evidence. A workflow released in full with detail (`get_workflow`) carries the owner's `variables: [{"name",
-"kind", "description", "used_in", "examples"?}]`; example values are released only with the `text` field and when every
-moment they came from is inside the agent's scope, masked, within the budget and listed on the receipt like quotes. A
-partial workflow carries no variables, and the agents' suggestions are never released.
+"kind", "description"?, "used_in", "examples"?}]`, each variable one whole entry: `examples` is there exactly when the
+grant releases `text`, holding only values whose moments are all inside the agent's scope (possibly none), masked,
+charged to the budget and listed on the receipt like quotes (each value's characters on its first moment, the others
+cited at 0). A variable that does not fit the budget is left out and the answer is `truncated`. A partial workflow
+carries no variables, and the agents' suggestions are never released.
 
 ### When evidence goes
 
@@ -487,8 +564,11 @@ ingest pass, in the main file, every saved version, the backup and the agents' w
  "moments": [{"id": 1, "visible": false, "reason": "app_not_allowed"}, {"id": 3, "visible": true, "reason": null}]}
 ```
 
-- `items` and `note` are exactly what the agent would receive for `q`. Both are empty or `null` without `q`.
-- `moments` covers every stored moment in the view window. Each is marked visible or hidden, with the reason, for the timeline overlay.
+- `items` and `note` are exactly what the agent would receive for `q` (the same search and the same release: fields,
+  masking and budget). Both are empty or `null` without `q`.
+- `moments` covers every stored moment in the view window (the newest 5,000). Each is marked visible or hidden, with
+  the reason, for the timeline overlay. When the window holds more, `cut_short: {"kept": "newest", "cutoff": "…Z"}`
+  says where the overlay stops; it is absent otherwise.
 - `decision` is `allow`, `would_ask` or `deny`. With `would_ask` (reason `consent_required`, `grant_source` `consent_template`), the agent has no grant but could request one; the preview then uses the scope it would be asked for.
 - `deny` returns `{"decision": "deny", "reason": "...", "message": "..."}` only.
 
@@ -513,10 +593,13 @@ never uses the real data folder). `GET /v1/status` reports `"demo": true` there,
 "Guided demo" button.
 
 `POST /v1/demo/agent` body `{"agent": "cursor" | "claude_desktop" | any other id for an unregistered agent,
-"tool": "search_memory" | "recent_activity" | "find_workflows" | "get_workflow" | "reconstruct_day" | "activity_summary" | "workflow_workspace" | "request_access" | "my_access",
+"tool": any tool that agent's MCP server lists ("search_memory" | "recent_activity" | "activity_summary" | "reconstruct_day" | "find_workflows" | "get_workflow" | "my_access" | "request_access"),
 "args": {…the tool's arguments…}}` →
 `{"agent", "tool", "args", "result": <exactly what the MCP tool returns>, "receipt": <the receipt it left>}`. It runs the
-same gate code as the MCP tools, with the sandbox agent's own token.
+same gate code as the MCP tools, with the sandbox agent's own token, and every argument reaches the tool. A tool the
+agent's server does not list (`workflow_workspace` is listed only to Memory Layer's own workflow agents) returns `400`
+and leaves an `unknown_tool` receipt, as over MCP; an argument the server would reject (a wrong type, a `limit` out of
+bounds) returns `400` with the reason.
 
 `POST /v1/demo/reset` restores the full sample day and week in the sample capture service, empties memory.sqlite and the
 ledger (receipts, consent, pause), and ingests again. It returns the ingest report.

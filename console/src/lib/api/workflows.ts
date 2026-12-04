@@ -159,6 +159,11 @@ export interface VariableExample {
   /** The fields where this value was replaced by the variable's name (deleting the variable puts it back there). */
   appliedIn?: string[]
   sourceUnavailable?: boolean
+  /**
+   * The value is in no verified quote, so `sources` are every moment its step (or, for a workflow-level field, the
+   * workflow) cites: forgetting any of them removes the example.
+   */
+  unquoted?: boolean
 }
 
 /** Something that changes between runs, made or accepted by the owner. The text writes it as "{name}". */
