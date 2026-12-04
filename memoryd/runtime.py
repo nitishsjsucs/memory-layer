@@ -12,6 +12,7 @@ from typing import Callable
 
 from .capture import CaptureClient, CaptureControl, CaptureError
 from .clients import ClientRegistry
+from .events import EventBus
 from .gate import Gate
 from .index import MemoryIndex
 from .ingest import Ingestor
@@ -19,6 +20,7 @@ from .ledger import Ledger
 from .policy import Policy, load_policy
 from .retrieval import CapturePostFilter, IndexRetriever
 from .sampler import Sampler
+from .stores import StoreRegistry
 
 
 def policy_loader(path: Path) -> Callable[[], Policy]:
@@ -77,6 +79,8 @@ class Runtime:
     catalog: object = None  # workflows.catalog.WorkflowCatalog
     agents: object = None  # workflows.agents.WorkflowAgents
     drafts: object = None  # workflows.drafting.Drafts
+    events: EventBus = field(default_factory=EventBus)  # change signals for the console; never content
+    stores: StoreRegistry = field(default_factory=StoreRegistry)  # every store derived from memory, and how to forget it
 
     def reconcile_capture(self) -> dict:
         """Make the capture service's recording match the pause switch.
@@ -105,42 +109,61 @@ class Runtime:
             return {"recording": self.recording, "error": self.capture_control_error}
 
     def forget(self, start: datetime, end: datetime) -> dict:
-        """Delete [start, end] everywhere: memory.sqlite (moments, chunks, vectors), the capture service's raw data, and the
-        workflow side: citations, drafts, the agents' notes, skill drafts and guides built from changed workflows, and the
-        queries and closing notes in the agents' last-run log. A running agent update is stopped first.
+        """Delete [start, end] from every store in `self.stores` and from the capture service's raw data.
 
-        The index side runs first and records the range as forgotten, so even if the capture service is down or refuses,
-        nothing from the range is ingested again. Leaves one receipt (an owner action: range and counts, no content).
+        The index is registered first, so it runs first and records the range as forgotten: even if a later store or
+        the capture service fails, nothing from the range is ingested again. Each store is isolated; a failure is
+        reported under `errors` and on the receipt, and the rest still run. A running agent update is stopped first,
+        because an agent may hold evidence from the range in its context; the update can be resumed.
+        Always leaves one receipt (an owner action: range, counts and errors, no content).
         """
         from .db import iso
 
         if start >= end:
             raise ValueError("from must be before to")
-        if self.agents is not None and self.agents.running():
-            self.agents.stop()  # an agent may hold evidence from the range in its context; the update can be resumed
+        errors: dict = {}
+        try:
+            if self.agents is not None and self.agents.running():
+                self.agents.stop()
+        except Exception as e:  # noqa: BLE001 - forgetting must go on
+            errors["agents"] = f"{type(e).__name__}: {e}"[:300]
         with self._ingest_lock:
-            idx = self.index.delete_range(start, end)
-            wf = self.catalog.forget(start, end) if self.catalog is not None else None
-            if wf:
-                ids = wf.pop("ids", [])
-                if ids and self.drafts is not None:
-                    wf["skill_drafts"] = self.drafts.drop(ids)
-                if self.agents is not None and self.agents.forget():
-                    wf["agent_log"] = 1
-            if wf and any(wf.values()):
-                idx = {**idx, "workflow_citations": wf}
+            counts, store_errors = self.stores.forget_all(start, end)
+            errors.update(store_errors)
             try:
                 cap = CaptureControl(self.capture).delete_range(start, end)
                 cap_summary = {k: v for k, v in cap.items() if isinstance(v, int) and v}
                 cap_error = None
             except CaptureError as e:
                 cap_summary, cap_error = None, str(e)
+        idx = counts.pop("index", None) or {"moments": 0, "by_source": {}}
+        wf = counts.pop("workflows", None)
+        if wf:
+            idx = {**idx, "workflow_citations": wf}
+        deleted = {"index": idx, "capture": cap_summary, "capture_error": cap_error}
+        if counts:
+            deleted["stores"] = counts
+        if errors:
+            deleted["errors"] = errors
         rec = self.ledger.receipts.append({
             "ts": iso(self.clock()), "tool": "forget", "client_id": "owner", "decision": "allow", "reason": "owner_forget",
-            "range": {"from": iso(start), "to": iso(end)}, "released": [],
-            "deleted": {"index": idx, "capture": cap_summary, "capture_error": cap_error},
+            "range": {"from": iso(start), "to": iso(end)}, "released": [], "deleted": deleted,
         })
-        return {"from": iso(start), "to": iso(end), "index": idx, "capture": cap_summary, "capture_error": cap_error, "receipt_id": rec["seq"]}
+        self.events.publish("forget")
+        return {"from": iso(start), "to": iso(end), **deleted, "receipt_id": rec["seq"]}
+
+    def _forget_workflows(self, start: datetime, end: datetime) -> dict | None:
+        """The workflow side of Forget: citations and drafts, skill drafts and guides built from changed workflows, and
+        the queries and closing notes in the agents' last-run log."""
+        wf = self.catalog.forget(start, end) if self.catalog is not None else None
+        if not wf:
+            return None
+        ids = wf.pop("ids", [])
+        if ids and self.drafts is not None:
+            wf["skill_drafts"] = self.drafts.drop(ids)
+        if self.agents is not None and self.agents.forget():
+            wf["agent_log"] = 1
+        return wf if any(wf.values()) else None
 
     # ---------------------------------------------------------------- guided demo (sandbox only: memoryd dev)
     DEMO_AGENTS = {"cursor", "claude_desktop"}
@@ -331,6 +354,12 @@ class Runtime:
     def ingest_now(self) -> dict:
         with self._ingest_lock:
             rep = self.ingestor.run_once().to_dict()
+            for reason, n in (("excluded", rep.get("purged")), ("expired", rep.get("expired"))):
+                if n:  # the index lost moments: what was derived from them is dropped or flagged
+                    _, errors = self.stores.reconcile_all(reason)
+                    rep["errors"] = [*rep["errors"], *(f"{k}: {v}" for k, v in errors.items())]
+        if rep.get("added"):
+            self.events.publish("ingest", added=rep["added"])
         self.last_ingest = rep
         self.capture_error = "; ".join(rep["errors"]) or None
         return rep
@@ -385,4 +414,10 @@ def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capt
     rt.drafts = Drafts(settings.home / "workflows", clock, rt.catalog.profile)
     rt.agents = WorkflowAgents(rt, settings.home / "workflows", f"http://{settings.host}:{settings.port}/mcp",
                                notify=macos_banner if want_notify and sys.platform == "darwin" else None)
+    # Registration order is the order Forget runs in. The index goes first: it records the range as forgotten.
+    wf_dir = settings.home / "workflows"
+    rt.stores.register("index", holds="memory", forget=index.delete_range,
+                       paths=lambda: [p for p in (Path(f"{settings.index_path}{sfx}") for sfx in ("", "-wal", "-shm")) if p.exists()])
+    rt.stores.register("workflows", holds="memory", forget=rt._forget_workflows,
+                       paths=lambda: sorted(p for p in wf_dir.glob("*") if p.is_file()))
     return rt
