@@ -114,7 +114,9 @@ def align(left: dict, right: dict, *, embed: Embed | None = None, threshold: flo
         out_rows.append(row)
     timing = _diff(_minutes(left.get("timing")), _minutes(right.get("timing")))
     a_name, b_name = labels
-    parts = [f"{len(both)} step{'s' if len(both) != 1 else ''} in both", f"{len(left_only)} only in {a_name}", f"{len(right_only)} only in {b_name}"]
+    whose = lambda n: n if n.lower() in ("yours", "theirs") else f"{n}'s"  # "only in yours", "only in Nina Okafor's"
+    parts = [f"{len(both)} step{'s' if len(both) != 1 else ''} in both", f"{len(left_only)} only in {whose(a_name)}",
+             f"{len(right_only)} only in {whose(b_name)}"]
     if timing:
         d = timing["difference_minutes"]
         parts.append(f"{b_name} takes about {abs(d)} min {'more' if d > 0 else 'less'} per run" if d else "the same time per run")

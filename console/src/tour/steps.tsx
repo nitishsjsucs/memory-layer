@@ -77,7 +77,7 @@ const short = (s: string, n = 110) => (s.length > n ? `${s.slice(0, n - 1)}…` 
 const flat = (s: string) => s.replace(/^#+\s*/gm, "").replace(/\s*\n+\s*/g, " ").trim()
 /** memoryd's reason for dropping something, without the advice it adds for the agent. */
 const firstSentence = (s: string) => s.split(/(?<=\.)\s/)[0]
-const amounts = (s: string) => s.match(/\$\d[\d.,]*/g) ?? []
+const amounts = (s: string) => s.match(/\$\d[\d,]*(?:\.\d+)?/g) ?? []
 /** Plain names of the stores Forget reports (memoryd/stores.py). */
 const STORE_LABEL: Record<string, string> = {
   team: "your team shares",
@@ -801,7 +801,7 @@ export const MAIN: Step[] = [
       facts.push(madeFact(sg.sample, "The suggestion run"))
       if (sg.run) {
         const dropped = sg.run.dropped.map((d) => firstSentence(d.reason)).join(" ")
-        facts.push({ text: `${plural(sg.run.accepted, ["suggestion", "suggestions"])} kept, ${sg.run.dropped.length} dropped by memoryd${dropped ? `: ${dropped}` : ""}.` })
+        facts.push({ text: `${plural(sg.run.accepted, ["suggestion", "suggestions"])} kept, ${sg.run.dropped.length} dropped by memoryd${dropped ? `: ${dropped.replace(/\.$/, "")}` : ""}.` })
       }
       for (const s of sg.suggestions) facts.push({ text: `${s.state === "adopted" ? "Adopted" : "Suggested"}: ${short(s.what, 110)}` })
       return { facts }
@@ -923,7 +923,7 @@ export const MAIN: Step[] = [
     title: "Forget a stretch of time, everywhere",
     body: (
       <p>
-        Choose a range on the timeline: here, the eight minutes of one refund case four days ago. The preview lists everything
+        Choose a range on the timeline: here, the ten minutes of one refund case earlier in the week. The preview lists everything
         Forget would remove, from memory, the capture service and every store that holds something taken from it, including
         the item you shared.
       </p>
@@ -1112,9 +1112,9 @@ export const MORE: Step[] = [
     run: async () => {
       const facts: Fact[] = []
       await ensureResumed(facts)
-      const { all } = await ensureCatalog(facts)
-      if (!all.some((w) => w.reviewStatus === "reviewed"))
-        facts.push({ text: "No workflow is reviewed yet, so no session is named by one. Review one (chapter 5) and ask again.", tone: "warn" })
+      const { refund, release } = await ensureCatalog(facts)
+      await ensureReviewed(refund, facts)  // a session is named only by a workflow the owner reviewed
+      if (release) await ensureReviewed(release, facts)
       await ensureConsent(CD, "Claude Desktop", "workflow_mapping", "1h", MAPPING_REASON, facts)
       return { facts, calls: [await ask(CD, "reconstruct_day", { purpose: "workflow_mapping", day: "yesterday" })] }
     },
