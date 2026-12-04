@@ -12,8 +12,8 @@ Advisor: Vijay Eranti. Team: Venkata Yashwanth Paladugu, Nitish Ratakonda and Sh
 
 **Status.** A research prototype for macOS. A sandbox runs it on sample data (Orbit, an invented payments company)
 without recording anything, and a guided demo walks through it without sending anything to a model. It is not
-packaged: you run it from this checkout, and there is no signed app or installer. This repository is private course
-work and has no licence.
+packaged: you run it from this checkout, and there is no signed app or installer. This repository is course work. It has
+no licence: the code is published for reading and review, and no permission to reuse it is granted.
 
 ## Contents
 
