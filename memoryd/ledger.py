@@ -63,7 +63,8 @@ class PauseState:
 
 class Ledger:
     def __init__(self, path):
-        self.db = Database(path, _receipts.SCHEMA + _consent.SCHEMA + STATE_SCHEMA)
+        # FULL: a receipt is on disk before the answer it records goes out, even if the power fails right after.
+        self.db = Database(path, _receipts.SCHEMA + _consent.SCHEMA + STATE_SCHEMA, synchronous="FULL")
         self.receipts = _receipts.ReceiptStore(self.db)
         self.consent = _consent.ConsentQueue(self.db)
         self.pause = PauseState(self.db)
