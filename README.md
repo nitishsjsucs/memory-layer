@@ -5,26 +5,161 @@ records what you see and hear on your Mac. `memoryd` keeps its own masked index 
 agents (Claude Code, Cursor, Claude Desktop) reach it, over MCP: every read passes your policy or your consent, is cut
 down to the agent's scope, and leaves a receipt. Memory Layer's own agents map the work you repeat into a catalog of
 workflows checked against your memory, and the console is where you review, approve, pause, forget and audit.
-Everything binds to 127.0.0.1. This repository is private.
+Everything binds to 127.0.0.1.
+
+The CMPE 295A/B master's project "A Local-First Memory Layer for Contextual AI Agents", San Jose State University.
+Advisor: Vijay Eranti. Team: Venkata Yashwanth Paladugu, Nitish Ratakonda and Shilpa Yelkur Ramakrishnaiah.
+
+**Status.** A research prototype for macOS. A sandbox runs it on sample data (Orbit, an invented payments company)
+without recording anything, and a guided demo walks through it without sending anything to a model. It is not
+packaged: you run it from this checkout, and there is no signed app or installer. This repository is private course
+work and has no licence.
+
+## Contents
+
+- [Why](#why)
+- [What it does](#what-it-does)
+- [The five promises](#the-five-promises)
+- [Quick start: the sandbox and the guided demo](#quick-start-the-sandbox-and-the-guided-demo)
+- [Run it on your Mac, with the capture service](#run-it-on-your-mac-with-the-capture-service)
+- [How it fits together](#how-it-fits-together)
+- [What agents can call](#what-agents-can-call)
+- [Memory Layer's own agents](#memory-layers-own-agents)
+- [Teams](#teams)
+- [Evaluations](#evaluations)
+- [Documentation](#documentation)
+- [Repository layout](#repository-layout)
+- [What is not done](#what-is-not-done)
+
+## Why
+
+An AI agent knows only what is pasted into it. The context that would help it most is how you actually work: the
+ticket you just read, the command that failed, what was decided on the call. Today you copy that in by hand, or the
+agent goes without. Cloud memory services can collect it for you, but they move sensitive data (keys, customers'
+details, private messages) off your device and give you little control over which agent sees what.
+
+Memory Layer keeps that memory on your Mac, masked before it is stored. Each agent gets only what its purpose allows
+and has to ask you for more, and every release leaves a receipt you can check. Its own agents turn the memory into
+workflows you review, so an agent can follow the way you do a job.
+
+## What it does
+
+A tour of the console, the owner's window into memoryd. Every screenshot is from the sandbox: Orbit and everyone in it
+are invented, and nothing was recorded from a real screen.
+
+### Home
+
+![Home: an agent asking for access, a workflow to review, the workflow agents' questions, what Claude Desktop and Cursor got today, and capture, memory and the workflow agents all working](docs/images/home.png)
+
+What needs you (an agent waiting for access, a workflow to review, the workflow agents' questions), what each of your
+agents got from your memory today, and whether capture, memory and the workflow agents are working. The panel at the
+bottom left shows the policy version, the CPU and memory memoryd and the capture service use, and how many moments
+were never stored.
+
+### Memory
+
+![Memory: a day's timeline by source, the list of moments, and a staging .env moment open with its key shown masked as API_KEY and its frame beside it](docs/images/memory.png)
+
+Your own view of everything stored: the day's timeline by source, the moments, and one moment open. This one is a
+staging `.env` file whose key was masked before it was stored (`STRIPE_WEBHOOK_SECRET=[API_KEY]`); the frame beside it
+is a picture and cannot be masked, so it is shown to you only and never goes to an agent or a model. "See as" shows the
+same memory through one agent's access, as a dry run.
+
+### Workflows
+
+![Workflows: the reviewed and shared workflow "Handle a customer refund request" with its trigger, outcome, evidence grade and steps, each step showing the quote it was checked against and the frames behind it](docs/images/workflows.png)
+
+A workflow Memory Layer's workflow agents mapped from the sample week: when it starts and ends, the apps, an evidence
+grade, and each step with the exact quote it was checked against and the frames behind it (shown to you only).
+memoryd saved it only because every quote is word for word in a moment the agent could read, and an outside agent gets
+it only after you mark it reviewed, shaped by that agent's own access. The check shows the quotes are true, not that
+the steps are right: that is your review.
+
+### Agents
+
+![Agents, requests: Claude Desktop asks for Call prep with its reason; the card lists the sources, apps, sites, hidden windows, look-back, size limits, released fields and masking, with Allow once, 1 hour, Today and Deny](docs/images/agents.png)
+
+An agent without access files a request with its reason, and you answer it here, never in the agent's chat. The card
+lists exactly what the agent would get: sources, apps, sites, hidden windows, look-back, size limits, the fields
+released and what is masked. "Preview what it would see" shows what that access would return before you allow it once,
+for an hour or for today, or deny it.
+
+### Receipts
+
+![Receipts: receipt 43 open, Cursor's get_context under coding help, with 1 reference released, one email masked, 25 matches withheld by reason, the budget used and the hash chain](docs/images/receipts.png)
+
+Every release of memory-derived content, to an agent or to a model, leaves one receipt, written before anything leaves.
+This one is Cursor's `get_context` for a refund task under its coding-help grant: one reference released, one email
+masked, 25 matches withheld by reason (Cursor was told only that more matched outside its access), the budget used, and
+the hashes that chain it to the receipt before. Verify chain recomputes the whole log; it catches an edited, deleted or
+reordered receipt, not a cut-off tail.
+
+### Automations
+
+![Automations: the approved automation "Refund approval cases for finance", switched off, with one finished test run and its result, and what the finder can read](docs/images/automations.png)
+
+The automation finder proposes one read-only automation from your reviewed workflows, and nothing exists until you
+approve it. This one was approved switched off and run once as a test, with its result and receipts (in the sandbox the
+finder's run and the test run are samples written by hand). An automation has no tools to act in other apps: it reads
+inside the scope you approved and hands back one result. The Skills screen works the same way for small skills the
+skill learner drafts: nothing is installed until you press Install.
+
+### Team
+
+![Team, Compare: your refund workflow beside a teammate's version, step by step, with three suggestions that each quote the teammate's step and an Adopt button, and one suggestion memoryd dropped](docs/images/team.png)
+
+Your refund workflow beside a teammate's version of the same job, compared step by step on this Mac (Nina Okafor is one
+of the sandbox's invented teammates). The suggestion agent (a sample run, written by hand) proposed three things to
+adopt, each quoting the teammate's step word for word; memoryd dropped a fourth whose quote was not in that step.
+Nothing changes in your workflow until you press Adopt.
+
+### The guided demo
+
+![The guided demo's panel over Home after its first step: 83 moments stored, 1 never stored, keys and card numbers masked before storage](docs/images/tour.png)
+
+The guided demo runs the story on the live sandbox: 26 steps in 18 chapters, plus 9 use cases under "More". Each step
+makes the real call through the same API as the screen's buttons and says in its panel what it did; the first step
+resets the sandbox. The run sheet is [docs/demo-runbook.md](docs/demo-runbook.md).
+
+### When the policy file is wrong
+
+![The policy banner: the policy file has an error (an unknown key under ingest), the file's path, and what has stopped until it is fixed](docs/images/policy-banner.png)
+
+While the policy file is missing, unreadable or invalid (here, a misspelt key), memoryd is locked rather than failing:
+agents are refused, nothing new is stored, and Memory Layer's own agents do not start. Every screen says what is wrong
+and where the file is, and the lock ends by itself once the file is valid.
 
 ## The five promises
 
-Every change is judged against these ([docs/build-notes.md](docs/build-notes.md)):
+Every change is judged against these ([docs/build-notes.md](docs/build-notes.md)). Where a promise stops, the line
+under it says so.
 
 1. **Masked and in scope.** Nothing reaches an agent or a model unmasked or outside its grant: text, window titles,
    URLs, speaker names, and anything a model wrote from them.
+   - Limit: masking finds four kinds of value by pattern: keys, card numbers, emails and phone numbers (keys and card
+     numbers before storage by default, the others where a grant asks). A secret in another shape, and any other
+     sensitive text, is kept from an agent by its scope (sources, apps, sites, windows, look-back), not by masking.
 2. **Receipted.** Every release of memory-derived content leaves one receipt listing what was released (references
    and sizes, never the text), including reads by Memory Layer's own agents and anything sent to a model.
+   - Limit: the hash chain shows an edited, deleted or reordered receipt, but not that the newest ones were cut off.
+     memoryd does not yet anchor the chain's head outside this Mac; the console shows it so you can keep a copy.
 3. **Forgettable.** Forget removes a time range from every store, down to the bytes on disk.
+   - Limit: it cannot take back what an agent already received, or a copy a teammate made outside Memory Layer; a team
+     space kept in git keeps withdrawn (sealed) items in its history.
 4. **Excluded means never stored.** Excluded apps and sites never enter any store, and a new exclusion purges what is
    already there, including anything derived from it.
+   - Limit: exclusions match apps, sites and window titles. Everything else in an allowed window is stored, masked as
+     the policy says (keys and card numbers by default).
 5. **The owner decides.** Nothing is installed, scheduled, automated or shared without your press on a button that
    says so. Screenshots are shown to you only, never to an agent or a model.
+   - Limit: memoryd checks that quotes are true and reads are in scope, not that a workflow or automation is right.
+     That is your review before you press.
 
 ## Quick start: the sandbox and the guided demo
 
 Everything here runs on sample data (a day and four earlier days of work at Orbit, an invented payments company) and
-never touches your real data folder.
+never touches your real data folder. You need macOS, [uv](https://docs.astral.sh/uv/) and pnpm (with Node.js). The
+first start downloads the small local embedding model once; without a network, memoryd falls back to keyword search.
 
 ```bash
 uv sync
@@ -38,6 +173,11 @@ The guided demo is 26 steps in 18 chapters on the live sandbox, plus 9 use cases
 timings and what is recorded or sample, is [docs/demo-runbook.md](docs/demo-runbook.md). Without a browser,
 `uv run memoryd demo` runs the core story in a terminal on its own throwaway data. Console development:
 [console/README.md](console/README.md).
+
+`--open` (and `--console`) start the console's dev server on port 5173. If 5173 is taken, start the sandbox without
+them and the console on another port: `uv run memoryd dev --port 7342 --home <folder>`, then
+`MEMORYLAYER_PORT=7342 MEMORYLAYER_HOME=<folder> pnpm --dir console dev --port <port>`; the guided demo is then at
+`http://127.0.0.1:<port>/?tour#/`.
 
 ## Run it on your Mac, with the capture service
 
@@ -111,6 +251,37 @@ capture service ──► ingest ──────────► memory.sqlite
 console ◄── Control API /v1 ──► memoryd                   ledger.sqlite (receipts, consent, pause)
 ```
 
+The same flow as a diagram, with the team space folder:
+
+```mermaid
+flowchart LR
+    capture["Capture service<br/>records on this Mac"]
+    subgraph daemon["memoryd, on 127.0.0.1"]
+        ingest["Ingest<br/>never-record list, masking"]
+        index[("memory.sqlite<br/>moments, FTS5, vectors")]
+        gate["Gate<br/>admit, scope in SQL, release"]
+        ledger[("ledger.sqlite<br/>receipts, consent, pause")]
+        mcp["MCP server /mcp"]
+        api["Control API /v1"]
+        teamsvc["Team<br/>share, scan, library"]
+    end
+    outside["Outside agents<br/>Claude Code, Cursor, Claude Desktop"]
+    own["Memory Layer's own agents<br/>routines: headless Claude Code"]
+    console["Console<br/>browser or menu-bar app"]
+    space[("Team space folder<br/>signed, sealed items")]
+
+    capture -->|"keyed search API"| ingest
+    ingest --> index
+    index --> gate
+    gate -->|"receipt before the answer"| ledger
+    gate --> mcp
+    mcp --> outside
+    mcp --> own
+    console -->|"console token"| api
+    teamsvc -->|"after your preview and press"| space
+    space -->|"scan: verify, then open"| teamsvc
+```
+
 ## What agents can call
 
 The MCP tools are declared once, in `memoryd/tools/`; the server, the stdio bridge, replay and the sandbox all read that
@@ -171,6 +342,9 @@ press. The Team screen compares one of your workflows with a teammate's version,
 teammates' decisions, statuses and handoffs for a project; agents read team content through `team_context` only with
 a grant that allows it. There is no server and no monitoring. Design, threats and status: [docs/team.md](docs/team.md).
 
+Limits: withdrawing an item makes every Memory Layer delete its copy, but not a copy a teammate made outside it; a member
+you unpin keeps what they already read; whoever hosts the folder sees who shared how many items and when.
+
 ## Evaluations
 
 - **Scope push-down** ([docs/eval/report.md](docs/eval/report.md), `memoryd eval`): 5 systems on 56 queries over a
@@ -183,6 +357,25 @@ a grant that allows it. There is no server and no monitoring. Design, threats an
 - **Limits.** Both use a synthetic, template-written corpus of an invented company. A labelled corpus from real
   capture, larger scale and a usability study are still to do. The verifier checks that quotes are true, not that a
   workflow is correct or that a true quote sits under the right step.
+
+## Documentation
+
+| File | What it holds |
+| --- | --- |
+| [docs/architecture.md](docs/architecture.md) | how it is built, file by file: the moment path, masking, the index, the gate, receipts, the store registry, the tool registry, routines, events, the console, team spaces |
+| [docs/control-api.md](docs/control-api.md) | the Control API between the console and memoryd, route by route |
+| [docs/demo-runbook.md](docs/demo-runbook.md) | the guided demo's run sheet: setup, controls, every step with its timing, what is recorded and what is sample |
+| [docs/team.md](docs/team.md) | team spaces: the design, the item format, threats and limits, what is built |
+| [docs/build-notes.md](docs/build-notes.md) | the rules for changing anything: the five promises, shared building blocks, conventions, checks before reporting |
+| [docs/eval/report.md](docs/eval/report.md) | the scope push-down evaluation: privacy, utility and overhead of five systems |
+| [docs/eval/results.json](docs/eval/results.json) | that evaluation's numbers, as data |
+| [docs/eval/per_query.json](docs/eval/per_query.json) | that evaluation, query by query |
+| [docs/eval/verifier.md](docs/eval/verifier.md) | the workflow verifier evaluation: every mutation, what was refused and what was let through |
+| [docs/eval/verifier.json](docs/eval/verifier.json) | every verifier case, with the reference before and after the change |
+| [docs/images/](docs/images/) | the screenshots in this README, taken from the sandbox |
+
+The console has its own [console/README.md](console/README.md) (screens, running it, the Tauri shell, the guided demo's
+code) and the capture service's build is in [capture/README.md](capture/README.md).
 
 ## Repository layout
 
@@ -212,7 +405,8 @@ policy/policy.yaml  ingest rules, purposes with consent scopes, standing grants
 console/            the console: React + shadcn, Tauri 2 menu-bar shell, the guided demo (src/tour/)
 capture/            build and run scripts for the capture service (its source stays out of git)
 fixtures/           the sample day and week, the recorded workflow run, the hand-written sample runs
-docs/               architecture, Control API, demo run sheet, team design, evaluations, build notes
+docs/               architecture, Control API, demo run sheet, team design, evaluations, build notes, screenshots
+bench/              an index benchmark on 100k synthetic moments (not part of the test run)
 tests/              pytest suite
 ```
 
