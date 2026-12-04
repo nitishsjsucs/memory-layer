@@ -13,9 +13,10 @@ Kinds in use (add new ones here, in one place):
   catalog     the workflow catalog changed                {revision}
   routine     one of memoryd's own agents changed state   {routine, state}
   assistant   the owner's assistant produced output       {chat_id}
-  team        the team library, a roster, the owner's     {space, change: library|roster|shared|suggestions, added?, updated?,
-              shared items or the team learning agent's    removed?}
-              suggestions changed
+  team        the team library, a roster, the owner's     {space, change: library|roster|shared|suggestions|projects|drafts,
+              shared items, the team learning agent's      added?, updated?, removed?}
+              suggestions, the owner's projects or the
+              project agent's drafts changed
 """
 
 from __future__ import annotations

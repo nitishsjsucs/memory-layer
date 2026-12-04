@@ -15,11 +15,13 @@ REGISTRY = Registry.collect(
     "memoryd.tools.memory",
     "memoryd.tools.workflows",
     "memoryd.tools.access",
+    "memoryd.tools.team_context",  # shared project context: team_context, and the team part of get_context (an agents' tool)
     "memoryd.tools.workspace",
     "memoryd.tools.skills",  # skill learning: the skill learner's skill_inventory and skill_save
     "memoryd.tools.automate",  # Automate my work: the automation finder's own tool
     "memoryd.tools.assistant",  # the owner's assistant: refine_workflow (memoryd/assistant/)
     "memoryd.tools.team_learning",  # team learning: the suggestion agent's two internal tools
+    "memoryd.tools.team_digest",  # shared project context: the project agent's two internal tools
 )
 
 

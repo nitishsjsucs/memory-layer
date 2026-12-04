@@ -24,7 +24,9 @@ from .redact import ALL_TYPES as REDACT_TYPES
 SOURCES = {"screen", "audio", "input"}
 FIELDS = {"time", "app", "window", "url", "speaker", "text", "source"}
 _DOMAIN = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$")
-GRANT_FIELDS = {"sources", "allow_apps", "allow_url_domains", "deny_window_globs", "max_lookback_hours", "fields", "max_items", "max_chars", "redact"}
+GRANT_FIELDS = {"sources", "allow_apps", "allow_url_domains", "deny_window_globs", "max_lookback_hours", "fields", "max_items", "max_chars", "redact",
+                "team_items"}
+MAX_TEAM_ITEMS = 20
 
 
 class PolicyError(ValueError):
@@ -58,6 +60,10 @@ class Grant:
     max_items: int = 5
     max_chars: int = 1200
     redact: tuple[str, ...] = ("EMAIL", "PHONE", "CARD", "API_KEY")
+    # Team content (docs/team.md): how many items teammates published (and the owner's own) one answer may include.
+    # 0, the default, is none. Their characters count against max_chars like everything else, and they are masked with
+    # `redact`. A grant may have no memory sources at all when it includes team content (the team_context purpose).
+    team_items: int = 0
 
     def to_dict(self) -> dict:
         d: dict = {
@@ -73,6 +79,8 @@ class Grant:
             d["allow_apps"] = sorted(self.allow_apps)
         if self.allow_url_domains is not None:
             d["allow_url_domains"] = sorted(self.allow_url_domains)
+        if self.team_items:
+            d["team_items"] = self.team_items
         return d
 
 
@@ -160,6 +168,7 @@ def describe_access(g: Grant, description: str = "") -> dict:
         "max_items": g.max_items,
         "max_chars": g.max_chars,
         "masked": list(g.redact),
+        "team_items": g.team_items,
     }
 
 
@@ -173,6 +182,10 @@ def _join(words: list[str]) -> str:
 
 def scope_lines(g: Grant) -> list[str]:
     """Plain-English description of a grant, for the console, consent cards and the lens."""
+    if not g.sources:  # a grant for team content alone
+        return ["No memory: only what teammates published, and yours",
+                f"Up to {g.team_items} team item{'s' if g.team_items != 1 else ''}, {g.max_chars} characters",
+                *(["Masks " + _join([_MASK_WORDS.get(t, t.lower()) for t in g.redact])] if g.redact else [])]
     lines = [_join([_SOURCE_WORDS[s] for s in sorted(g.sources)]).capitalize() + " only"]
     visual = bool(g.sources & {"screen", "input"})
     if visual:
@@ -187,6 +200,8 @@ def scope_lines(g: Grant) -> list[str]:
     lines.append("Releases " + _join(list(g.fields)))
     if g.redact:
         lines.append("Masks " + _join([_MASK_WORDS.get(t, t.lower()) for t in g.redact]))
+    if g.team_items:
+        lines.append(f"Also team content: up to {g.team_items} item{'s' if g.team_items != 1 else ''} teammates published, and yours")
     return lines
 
 
@@ -225,8 +240,12 @@ def _grant(where: str, purpose: str, raw: dict) -> Grant:
     if extra:
         raise PolicyError(f"{where}: unknown field(s) {sorted(extra)}")
     sources = _as_set(raw.get("sources"), f"{where}.sources")
-    if not sources or not sources <= SOURCES:
-        raise PolicyError(f"{where}.sources must be a non-empty subset of {sorted(SOURCES)}")
+    team_items = raw.get("team_items", 0)
+    if not isinstance(team_items, int) or isinstance(team_items, bool) or not 0 <= team_items <= MAX_TEAM_ITEMS:
+        raise PolicyError(f"{where}.team_items must be a whole number from 0 (no team content) to {MAX_TEAM_ITEMS}")
+    if sources is None or not sources <= SOURCES or (not sources and not team_items):
+        raise PolicyError(f"{where}.sources must be a non-empty subset of {sorted(SOURCES)} "
+                          "(or empty, for a grant of team content alone: team_items)")
     fields = tuple(raw.get("fields", ["time", "app", "text"]))
     if not set(fields) <= FIELDS or "text" not in fields:
         raise PolicyError(f"{where}.fields must include 'text' and only use {sorted(FIELDS)}")
@@ -251,6 +270,7 @@ def _grant(where: str, purpose: str, raw: dict) -> Grant:
         max_items=max_items,
         max_chars=max_chars,
         redact=redact_types,
+        team_items=team_items,
     )
 
 

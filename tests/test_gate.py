@@ -116,4 +116,4 @@ def test_my_access_lists_only_the_callers_grants(env):
     out = env["gate"].my_access(env["tokens"]["claude_desktop"])
     assert out["agent"] == "claude_desktop" and [a["purpose"] for a in out["access"]] == ["meeting_recap"]
     assert "coding_help" not in json.dumps(out["access"])  # Cursor's grant is not visible to Claude Desktop
-    assert [p["purpose"] for p in out["can_request"]] == ["call_prep", "coding_help", "workflow_mapping"]  # the catalogue says it may ask
+    assert [p["purpose"] for p in out["can_request"]] == ["call_prep", "coding_help", "team_context", "workflow_mapping"]  # the catalogue says it may ask

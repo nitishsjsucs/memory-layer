@@ -1,9 +1,9 @@
 // The Team screen: learning from each other's workflows. You and your spaces, the scan, then four tabs: the library of
 // what teammates shared, a comparison with suggestions, what you shared, and the members you pinned.
-import { BookOpen, GitCompareArrows, Share2, Users } from "lucide-react"
+import { BookOpen, FolderKanban, GitCompareArrows, Share2, Users } from "lucide-react"
 import { api } from "@/lib/api"
 import { useConnection } from "@/lib/app-data"
-import { navigate, useAsync, useRoute } from "@/lib/hooks"
+import { href, navigate, useAsync, useRoute } from "@/lib/hooks"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { PageHeader } from "@/components/bits"
 import { ErrorBlock, LoadingBlock, StaleNote } from "@/components/states"
@@ -38,7 +38,17 @@ export function TeamView() {
         <PageHeader
           title="Team"
           description="Learn from how your teammates do the same jobs. Only what each person previewed and pressed Share on leaves their Mac, sealed for the teammates they pinned. Comparisons and suggestions are shown only to you."
-          actions={<StaleNote state={overview} />}
+          actions={
+            <>
+              <StaleNote state={overview} />
+              <a
+                href={href("/projects")}
+                className="inline-flex items-center gap-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+              >
+                <FolderKanban className="size-3.5" aria-hidden /> Project notes and drafts
+              </a>
+            </>
+          }
         />
         {!o ? (
           <div className="rounded-xl border bg-card">

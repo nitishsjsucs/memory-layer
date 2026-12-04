@@ -114,6 +114,24 @@ purposes:
   # starts from a comparison. Not requestable by outside agents.
   team_learning:
     description: "Compare one of your reviewed workflows with a teammate's shared version and suggest what you could adopt"
+  # Shared project context (docs/team.md, Feature 2). team_context is requestable by any agent: what teammates chose to
+  # publish (workflows, skills, project notes) and your own published items, from this Mac's team library only, never
+  # your memory (no sources). Any grant can include team content too: add `team_items: <n>` to it (for example to
+  # coding_help below), and up to n items come with its answers, inside its own character budget and masking.
+  team_context:
+    description: "Read what your teammates chose to publish (workflows, skills, project decisions, statuses and handoffs), and what you published"
+    consent_grant:
+      sources: []
+      team_items: 5
+      max_lookback_hours: 24
+      fields: [time, text]
+      max_items: 5
+      max_chars: 3000
+      redact: [EMAIL, PHONE, API_KEY, CARD]
+  # The project digest (Projects screen, "Draft a status"): only Memory Layer's own project agent holds it, and only during
+  # a run you start for one project. Not requestable by outside agents.
+  team_digest:
+    description: "Draft a status note for one of your projects from your last few days, inside that project's scope, for you to edit and publish"
 
 clients:
   cursor:
@@ -240,4 +258,20 @@ clients:
         fields: [app, text]
         max_items: 2
         max_chars: 16000
+        redact: [EMAIL, PHONE, API_KEY, CARD]
+  # Shared project context: Memory Layer's project agent (Projects screen, "Draft a status"). It has no token, so no
+  # access, until you press Draft for one project; then it reads with its own tool, which memoryd narrows to that
+  # project's scope (apps, sites, window patterns, keywords) inside this grant, and sends what it reads to the model you
+  # use through your own Claude Code login. Seven days, step text and window titles, no URLs.
+  ml_team_digest:
+    grants:
+      team_digest:
+        sources: [screen, input]
+        allow_apps: [Google Chrome, Safari, Arc, Slack, Terminal, iTerm2, Code, Cursor, Linear, Notion]
+        allow_url_domains: [orbitpay.dev, stripe.com, github.com, gitlab.com, atlassian.net, linear.app, notion.so, figma.com]
+        deny_window_globs: ["*bank*", "*1password*", "*private*", "*incognito*", "*.env*", "*secret*"]
+        max_lookback_hours: 168
+        fields: [time, app, window, text]
+        max_items: 20
+        max_chars: 8000
         redact: [EMAIL, PHONE, API_KEY, CARD]

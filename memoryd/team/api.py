@@ -1,4 +1,5 @@
-"""The Team screen's Control API (docs/control-api.md, "Team"): routes over `rt.team`, registered by control.py.
+"""The Team screen's Control API (docs/control-api.md, "Team"): routes over `rt.team`, registered by control.py. The
+Projects screen's routes live in projects_api.py and are registered from here, with the same `route`.
 
 Every route needs the console token. Reads change nothing: no route shares, pins, withdraws, scans or writes a receipt
 as a side effect of a read (tests/test_team_learning.py reads every one and compares the bytes on disk). The suggestion
@@ -407,6 +408,11 @@ def register_team(mcp, rt, console_token: str) -> None:
     @route("/v1/team/suggestions/{sid}/dismiss", ["POST"])
     def dismiss(request, body):
         return team.learning.dismiss(request.path_params["sid"])
+
+    # ---------------------------------------------------------------- projects (the Projects screen: projects_api.py)
+    from .projects_api import register_projects
+
+    register_projects(route, rt)
 
     # ---------------------------------------------------------------- sandbox only (memoryd dev)
     if getattr(rt.settings, "demo", False):
