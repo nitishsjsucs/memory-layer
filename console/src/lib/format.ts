@@ -35,6 +35,25 @@ export function isSameDay(a: Date, b: Date): boolean {
   return startOfDay(a).getTime() === startOfDay(b).getTime()
 }
 
+/** A local calendar day as YYYY-MM-DD (the form memoryd's `day` parameters and the console's URLs use). */
+export function dayKey(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, "0")
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+
+/** The local midnight of a YYYY-MM-DD day, or null if it isn't one. */
+export function parseDayKey(s: string | null | undefined): Date | null {
+  if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return null
+  const [y, m, d] = s.split("-").map(Number)
+  const x = new Date(y, m - 1, d)
+  return Number.isNaN(x.getTime()) || dayKey(x) !== s ? null : x
+}
+
+/** UTC ISO 8601 to the second, as memoryd writes times ("2026-12-02T17:12:04Z"). */
+export function isoSeconds(d: Date): string {
+  return d.toISOString().replace(/\.\d{3}Z$/, "Z")
+}
+
 export function fmtDay(d: Date): string {
   const today = startOfDay(new Date())
   const diff = Math.round((startOfDay(d).getTime() - today.getTime()) / 86_400_000)

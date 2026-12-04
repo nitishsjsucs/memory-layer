@@ -4,7 +4,8 @@
  * receipts are real.
  */
 import type { ReactNode } from "react"
-import { api, type AgentWorkflow, type AgentsStatus, type DemoAgentResult, type DemoTool, type Status } from "@/lib/api"
+import { api, type DemoAgentResult, type DemoTool, type ReleasedWorkflow, type Status, type WorkflowAgentsStatus } from "@/lib/api"
+import { dayKey } from "@/lib/format"
 import { Masked } from "./masked"
 
 export type StepResult = {
@@ -32,14 +33,13 @@ export type Step = {
 }
 
 const Q = "why did the webhook deploy fail? signature error"
-const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
-const yesterday = () => ymd(new Date(Date.now() - 86_400_000))
+const yesterday = () => dayKey(new Date(Date.now() - 86_400_000))
 const ask = (agent: string, tool: DemoTool, args: Record<string, unknown> = {}) => api.demoAgent(agent, tool, args)
 const one = async (p: Promise<DemoAgentResult>): Promise<StepResult> => ({ calls: [await p] })
 const sleep = (ms: number) => new Promise((r) => window.setTimeout(r, ms))
 
 /** Waits for the workflow agents to finish (the replay takes about a minute). */
-async function agentsDone(maxMs = 240_000): Promise<AgentsStatus> {
+async function agentsDone(maxMs = 240_000): Promise<WorkflowAgentsStatus> {
   const t0 = Date.now()
   let st = await api.workflowAgents()
   while (st.running && Date.now() - t0 < maxMs) {
@@ -140,7 +140,8 @@ export const STEPS: Step[] = [
       <>
         <p>
           Memory Layer's own workflow agents read the week through memoryd, like any agent: each is Claude Code with its own
-          token, and its access equals your <b>workflow mapping</b> consent. Discover proposes the jobs you repeat, Deepen
+          token. They read the same apps and sites as your <b>workflow mapping</b> consent, masked the same way, with larger
+          budgets because they read whole work sessions. Discover proposes the jobs you repeat, Deepen
           reads every occurrence in full, Review rereads the sources and publishes. They share drafts and hand them to each
           other.
         </p>
@@ -298,11 +299,11 @@ export const STEPS: Step[] = [
     run: async ({ memo }) => {
       if (memo.wfConsent) await api.approveConsent(memo.wfConsent, "1h").catch(() => undefined)
       const list = await ask("claude_desktop", "find_workflows", { purpose: "workflow_mapping" })
-      const items = (list.result.items ?? []) as unknown as AgentWorkflow[]
+      const items = (list.result.items ?? []) as unknown as ReleasedWorkflow[]
       const target = items.find((w) => w.id === memo.wf) ?? items[0]
       if (!target) return { calls: [list] }
       const full = await ask("claude_desktop", "get_workflow", { purpose: "workflow_mapping", workflow_id: target.id })
-      const w = ((full.result.items ?? []) as unknown as AgentWorkflow[])[0]
+      const w = ((full.result.items ?? []) as unknown as ReleasedWorkflow[])[0]
       if (w) memo.agentWf = JSON.stringify(w)
       if (full.receipt) {
         const rc = full.receipt
@@ -344,7 +345,7 @@ export const STEPS: Step[] = [
     route: (memo) => `/workflows?wf=${memo.wf ?? ""}`,
     run: async ({ memo }) => {
       if (!memo.agentWf) return { facts: [{ text: "Run the previous steps first: the agent has no workflow yet.", tone: "warn" }] }
-      return { node: <HowTo w={JSON.parse(memo.agentWf) as AgentWorkflow} receipt={memo.wfReceipt} /> }
+      return { node: <HowTo w={JSON.parse(memo.agentWf) as ReleasedWorkflow} receipt={memo.wfReceipt} /> }
     },
   },
   {
@@ -786,10 +787,10 @@ export const STEPS: Step[] = [
 ]
 
 /** A how-to filled in from get_workflow's answer only (no model): proof the released context is enough. */
-function HowTo({ w, receipt }: { w: AgentWorkflow; receipt?: string }) {
+function HowTo({ w, receipt }: { w: ReleasedWorkflow; receipt?: string }) {
   return (
     <div className="space-y-2 rounded-lg border bg-background p-3 text-[12.5px] leading-snug">
-      <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">Draft how-to · from the agent's answer</p>
+      <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Draft how-to · from the agent's answer</p>
       <p className="text-[14px] font-semibold">How to: {w.workflow?.replace(/^./, (c) => c.toLowerCase())}</p>
       <p className="text-muted-foreground">
         Starts when <Masked text={w.trigger ?? "?"} />. Done when <Masked text={w.outcome ?? "?"} />.
@@ -821,7 +822,7 @@ function HowTo({ w, receipt }: { w: AgentWorkflow; receipt?: string }) {
       {(w.open_questions?.length ?? 0) > 0 && (
         <p className="text-muted-foreground">Ask the owner: {w.open_questions!.join(" · ")}</p>
       )}
-      <p className="text-[11px] text-muted-foreground">Source: get_workflow{receipt ? `, receipt #${receipt}` : ""}. Nothing here was read from your memory directly.</p>
+      <p className="text-xs text-muted-foreground">Source: get_workflow{receipt ? `, receipt #${receipt}` : ""}. Nothing here was read from your memory directly.</p>
     </div>
   )
 }

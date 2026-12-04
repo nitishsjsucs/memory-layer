@@ -5,85 +5,82 @@
  * to the right screen, and spotlight the part worth pointing at. Next runs the step's action once; Back revisits a
  * step without running it again. Only available when memoryd says it is the sandbox (status.demo).
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
-import { ArrowLeft, ArrowRight, ChevronDown, Loader2, Play, RotateCcw, X } from "lucide-react"
-import { type AgentSession, type AgentWorkflow, type DemoAgentResult } from "@/lib/api"
-import { useAppData } from "@/lib/app-data"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { ArrowLeft, ArrowRight, ChevronDown, Loader2, RotateCcw, X } from "lucide-react"
+import type { DemoAgentResult, ReleasedSession, ReleasedWorkflow } from "@/lib/api"
+import { getAppState, refreshAppData, useAgentName } from "@/lib/app-data"
 import { fmtTime, purposeLabel, reasonLabel } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { AgentAvatar } from "@/components/bits"
 import { Masked } from "./masked"
 import { STEPS, type StepResult, type RunCtx } from "./steps"
-
-/* ------------------------------------------------------------------ store */
-
-type TourState = { open: boolean; index: number; epoch: number }
-let state: TourState = { open: false, index: 0, epoch: 0 }
-const listeners = new Set<() => void>()
-const set = (next: Partial<TourState>) => {
-  state = { ...state, ...next }
-  listeners.forEach((l) => l())
-}
-export const tour = {
-  start: () => set({ open: true, index: 0, epoch: Date.now() }), // a unique id per run, so each run starts clean
-  stop: () => set({ open: false }),
-  go: (index: number) => set({ index: Math.max(0, Math.min(STEPS.length - 1, index)) }),
-}
-const useTour = () =>
-  useSyncExternalStore(
-    (cb) => {
-      listeners.add(cb)
-      return () => listeners.delete(cb)
-    },
-    () => state,
-  )
-
-/** In the console's top bar, only on the sandbox. */
-export function StartDemoButton() {
-  const { status } = useAppData()
-  const t = useTour()
-  if (!status?.demo || t.open) return null
-  return (
-    <Button size="sm" onClick={tour.start} className="gap-1.5">
-      <Play className="size-3.5" /> Guided demo
-    </Button>
-  )
-}
+import { tour, useTour } from "./store"
 
 /* ------------------------------------------------------------------ spotlight */
 
+const SPOT_STEP_MS = 250
+/** Stop measuring once the target has kept still this long; scrolling, resizing or DOM changes start it again. */
+const SPOT_STABLE_MS = 1500
+
+const sameRect = (a: DOMRect, b: DOMRect) =>
+  Math.abs(a.top - b.top) < 1 && Math.abs(a.left - b.left) < 1 && Math.abs(a.width - b.width) < 1 && Math.abs(a.height - b.height) < 1
+
+/** Where the spotlit element is. Measures while it moves or loads, then rests until something on the page changes. */
 function useSpotRect(id: string | undefined, key: unknown) {
   const [rect, setRect] = useState<DOMRect | null>(null)
-  const scrolled = useRef<string | null>(null)
   useEffect(() => {
     setRect(null)
-    scrolled.current = null
     if (!id) return
     let alive = true
-    const tick = () => {
+    let scrolled = false
+    let last: DOMRect | null = null
+    let found = false
+    let stableSince = performance.now()
+    let timer = 0
+
+    const measure = () => {
+      timer = 0
       if (!alive) return
       const el = document.querySelector<HTMLElement>(`[data-tour="${id}"]`)
+      const now = performance.now()
       if (el) {
-        if (scrolled.current !== id) {
+        if (!scrolled) {
           el.scrollIntoView({ block: "nearest", inline: "nearest" })
-          scrolled.current = id
+          scrolled = true
         }
         const r = el.getBoundingClientRect()
-        setRect((prev) =>
-          prev && Math.abs(prev.top - r.top) < 1 && Math.abs(prev.left - r.left) < 1 && Math.abs(prev.width - r.width) < 1 && Math.abs(prev.height - r.height) < 1
-            ? prev
-            : r,
-        )
-      } else {
+        if (!last || !sameRect(last, r)) {
+          last = r
+          stableSince = now
+          setRect(r)
+        }
+        found = true
+      } else if (found || last) {
+        found = false
+        last = null
+        stableSince = now
         setRect(null)
       }
+      if (now - stableSince < SPOT_STABLE_MS) timer = window.setTimeout(measure, SPOT_STEP_MS)
     }
-    tick()
-    const t = window.setInterval(tick, 250)
+    const arm = () => {
+      stableSince = performance.now()
+      if (!timer) timer = window.setTimeout(measure, 0)
+    }
+
+    measure()
+    const mo = new MutationObserver(arm)
+    mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden"] })
+    window.addEventListener("resize", arm)
+    window.addEventListener("scroll", arm, true)
     return () => {
       alive = false
-      window.clearInterval(t)
+      window.clearTimeout(timer)
+      mo.disconnect()
+      window.removeEventListener("resize", arm)
+      window.removeEventListener("scroll", arm, true)
     }
   }, [id, key])
   return rect
@@ -121,10 +118,10 @@ function DecisionLine({ r }: { r: DemoAgentResult }) {
         ? "Consent pending · nothing searched"
         : `Denied · ${reasonLabel(r.result.reason)}`
   const cls = { ok: "border-ok-bd bg-ok-bg text-ok-fg", warn: "border-warn-bd bg-warn-bg text-warn-fg", bad: "border-bad-bd bg-bad-bg text-bad-fg" }[tone]
-  return <span className={cn("inline-flex items-center rounded-full border px-2 py-0.5 text-[11.5px] font-medium", cls)}>{text}</span>
+  return <span className={cn("inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium", cls)}>{text}</span>
 }
 
-export function AgentCall({ r, agentName }: { r: DemoAgentResult; agentName: (id: string) => string }) {
+function AgentCall({ r, agentName }: { r: DemoAgentResult; agentName: (id: string) => string }) {
   const name = r.agent === "stranger" ? "Unregistered agent" : agentName(r.agent)
   const ask =
     (r.args.query as string) ||
@@ -144,7 +141,7 @@ export function AgentCall({ r, agentName }: { r: DemoAgentResult; agentName: (id
   return (
     <div className="space-y-2 rounded-lg border bg-background p-3">
       <div className="flex items-center gap-2">
-        <AgentAvatar name={name} className="size-6 text-[10px]" />
+        <AgentAvatar name={name} className="size-6 text-xs" />
         <div className="min-w-0 text-[12.5px] leading-tight">
           <b className="font-semibold">{name}</b>
           <span className="text-muted-foreground">
@@ -157,14 +154,14 @@ export function AgentCall({ r, agentName }: { r: DemoAgentResult; agentName: (id
       <DecisionLine r={r} />
       {r.result.message && r.result.decision !== "allow" && <p className="text-[12px] text-muted-foreground">{r.result.message}</p>}
       {(r.tool === "find_workflows" || r.tool === "get_workflow") && r.result.decision === "allow" ? (
-        <WorkflowItems items={r.result.items as unknown as AgentWorkflow[]} full={r.tool === "get_workflow"} />
+        <WorkflowItems items={r.result.items as unknown as ReleasedWorkflow[]} full={r.tool === "get_workflow"} />
       ) : r.tool === "reconstruct_day" && r.result.decision === "allow" ? (
-        <SessionItems items={r.result.items as unknown as AgentSession[]} />
+        <SessionItems items={r.result.items as unknown as ReleasedSession[]} />
       ) : !!r.result.items?.length && (
         <ul className="max-h-[210px] space-y-1.5 overflow-y-auto pr-1">
           {r.result.items.map((it, i) => (
             <li key={i} className="text-[12px] leading-snug">
-              <span className="mr-1.5 font-mono text-[10.5px] text-muted-foreground">
+              <span className="mr-1.5 font-mono text-xs text-muted-foreground">
                 {it.time ? fmtTime(it.time) : ""} {it.app ?? it.speaker ?? ""}
               </span>
               <Masked text={it.text} />
@@ -172,9 +169,9 @@ export function AgentCall({ r, agentName }: { r: DemoAgentResult; agentName: (id
           ))}
         </ul>
       )}
-      {r.result.note && <p className="text-[11.5px] text-muted-foreground italic">Note to the agent: {r.result.note}</p>}
+      {r.result.note && <p className="text-xs text-muted-foreground italic">Note to the agent: {r.result.note}</p>}
       {rec && (
-        <p className="border-t pt-1.5 text-[11.5px] text-muted-foreground">
+        <p className="border-t pt-1.5 text-xs text-muted-foreground">
           Receipt #{rec.seq}
           {rec.decision === "allow" && rec.tool !== "my_access" && (
             <>
@@ -195,14 +192,14 @@ export function AgentCall({ r, agentName }: { r: DemoAgentResult; agentName: (id
 }
 
 /** find_workflows / get_workflow, as the agent received them: shaped by its own access. */
-function WorkflowItems({ items, full }: { items: AgentWorkflow[]; full?: boolean }) {
+function WorkflowItems({ items, full }: { items: ReleasedWorkflow[]; full?: boolean }) {
   if (!items?.length) return null
   return (
     <div className="max-h-[300px] space-y-2.5 overflow-y-auto pr-1">
       {items.map((w, i) => (
         <div key={i} className="text-[12px] leading-snug">
           {w.partial ? (
-            <p className="rounded bg-warn-bg/60 px-1.5 py-0.5 text-[11.5px] text-warn-fg">
+            <p className="rounded bg-warn-bg/60 px-1.5 py-0.5 text-xs text-warn-fg">
               {w.note} {w.steps_withheld ? `${w.steps_withheld} step${w.steps_withheld === 1 ? "" : "s"} withheld.` : ""}
             </p>
           ) : (
@@ -216,20 +213,20 @@ function WorkflowItems({ items, full }: { items: AgentWorkflow[]; full?: boolean
             </p>
           )}
           {!w.partial && w.trigger && (
-            <p className="text-[11.5px] text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               <Masked text={w.trigger} /> → <Masked text={w.outcome ?? ""} />
             </p>
           )}
           <ol className="mt-1 space-y-0.5">
             {w.steps.map((s) => (
               <li key={s.n} className="flex gap-1.5">
-                <span className="w-3 shrink-0 text-right font-mono text-[10.5px] text-muted-foreground">{s.n}</span>
+                <span className="w-4 shrink-0 text-right font-mono text-xs text-muted-foreground">{s.n}</span>
                 <span className="min-w-0">
                   <b className="font-medium">{s.name}</b>
-                  {s.apps?.length ? <span className="ml-1 font-mono text-[10.5px] text-muted-foreground">{s.apps.join(", ")}</span> : null}
+                  {s.apps?.length ? <span className="ml-1 font-mono text-xs text-muted-foreground">{s.apps.join(", ")}</span> : null}
                   {full &&
                     s.procedure?.map((p, j) => (
-                      <span key={j} className="block text-[11.5px] text-muted-foreground">
+                      <span key={j} className="block text-xs text-muted-foreground">
                         {p.kind}: {p.detail}
                         {p.quote && (
                           <>
@@ -244,7 +241,7 @@ function WorkflowItems({ items, full }: { items: AgentWorkflow[]; full?: boolean
             ))}
           </ol>
           {full && w.variations?.length ? (
-            <p className="mt-1 rounded bg-muted/70 px-1.5 py-0.5 text-[11.5px]">
+            <p className="mt-1 rounded bg-muted/70 px-1.5 py-0.5 text-xs">
               Variation: <Masked text={w.variations[0]} />
             </p>
           ) : null}
@@ -254,13 +251,13 @@ function WorkflowItems({ items, full }: { items: AgentWorkflow[]; full?: boolean
   )
 }
 
-function SessionItems({ items }: { items: AgentSession[] }) {
+function SessionItems({ items }: { items: ReleasedSession[] }) {
   if (!items?.length) return null
   return (
     <ul className="max-h-[230px] space-y-1.5 overflow-y-auto pr-1">
       {items.map((s, i) => (
         <li key={i} className="text-[12px] leading-snug">
-          <span className="mr-1.5 font-mono text-[10.5px] text-muted-foreground">
+          <span className="mr-1.5 font-mono text-xs text-muted-foreground">
             {s.from ? fmtTime(s.from) : ""} {s.minutes ? `${s.minutes} min` : ""}
           </span>
           <b className="font-semibold">{s.workflow ?? "Not part of a mapped workflow"}</b>
@@ -276,7 +273,7 @@ function SessionItems({ items }: { items: AgentSession[] }) {
 }
 
 function Result({ res }: { res: StepResult }) {
-  const { agentName } = useAppData()
+  const agentName = useAgentName()
   if (!res) return null
   return (
     <div className="space-y-2">
@@ -286,7 +283,7 @@ function Result({ res }: { res: StepResult }) {
         <ul className="space-y-1 rounded-lg border bg-background p-3 text-[12.5px]">
           {res.facts.map((f, i) => (
             <li key={i} className="flex gap-2">
-              <span className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", f.tone === "bad" ? "bg-bad-dot" : f.tone === "warn" ? "bg-warn-dot" : "bg-ok-dot")} />
+              <span aria-hidden className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", f.tone === "bad" ? "bg-bad-dot" : f.tone === "warn" ? "bg-warn-dot" : "bg-ok-dot")} />
               <span>{f.text}</span>
             </li>
           ))}
@@ -299,50 +296,50 @@ function Result({ res }: { res: StepResult }) {
 /* ------------------------------------------------------------------ chapters */
 
 function ChapterMenu({ current, running }: { current: string; running: boolean }) {
-  const [open, setOpen] = useState(false)
   const chapters = STEPS.reduce<{ name: string; index: number }[]>((acc, s, i) => {
     if (!acc.some((c) => c.name === s.chapter)) acc.push({ name: s.chapter, index: i })
     return acc
   }, [])
   return (
-    <div className="relative min-w-0">
-      <button
-        onClick={() => setOpen((o) => !o)}
-        disabled={running}
-        className="flex max-w-full items-center gap-1 truncate text-[11.5px] font-semibold text-sky-600 hover:underline dark:text-sky-400"
-        aria-label="Jump to a chapter"
-      >
-        <span className="truncate">{current}</span> <ChevronDown className="size-3 shrink-0" />
-      </button>
-      {open && (
-        <ul className="absolute bottom-6 left-0 z-10 max-h-[60vh] w-[300px] overflow-y-auto rounded-lg border bg-popover p-1 shadow-lg">
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild disabled={running}>
+        <button
+          type="button"
+          className="flex max-w-full min-w-0 items-center gap-1 truncate rounded-sm text-xs font-semibold text-sky-600 hover:underline disabled:opacity-60 dark:text-sky-400"
+          aria-label={`Chapter: ${current}. Jump to a chapter`}
+        >
+          <span className="truncate">{current}</span> <ChevronDown className="size-3 shrink-0" aria-hidden />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="top" align="start" className="z-[80] max-h-[60vh] w-[300px]">
+        <DropdownMenuRadioGroup
+          value={current}
+          onValueChange={(name) => {
+            const c = chapters.find((x) => x.name === name)
+            if (c) tour.go(c.index)
+          }}
+        >
           {chapters.map((c) => (
-            <li key={c.name}>
-              <button
-                onClick={() => {
-                  setOpen(false)
-                  tour.go(c.index)
-                }}
-                className={cn(
-                  "w-full rounded px-2 py-1 text-left text-[12px] hover:bg-accent",
-                  c.name === current && "bg-accent font-medium",
-                )}
-              >
-                {c.name}
-              </button>
-            </li>
+            <DropdownMenuRadioItem key={c.name} value={c.name} className="text-xs">
+              {c.name}
+            </DropdownMenuRadioItem>
           ))}
-        </ul>
-      )}
-    </div>
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 
 /* ------------------------------------------------------------------ overlay */
 
-export function TourOverlay() {
+/** Keys that move the tour, unless the owner is typing or using a control that arrows already move. */
+const ARROW_WIDGETS =
+  "input, textarea, select, [contenteditable=''], [contenteditable='true'], [role=slider], [role=tablist], [role=tab], [role=radiogroup], [role=radio], [role=menu], [role=menuitem], [role=menuitemradio], [role=listbox], [role=option], [role=grid], [role=combobox], [role=tree], [role=toolbar], [data-slot=toggle-group]"
+const TYPING = "input, textarea, select, [contenteditable=''], [contenteditable='true']"
+
+/** The guided demo's panel and spotlight. Loaded on demand (console.tsx) and mounted only while the demo is open. */
+export default function TourOverlay() {
   const t = useTour()
-  const { refresh, status } = useAppData()
   const [results, setResults] = useState<Record<number, StepResult>>({})
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -357,69 +354,81 @@ export function TourOverlay() {
     if (Object.keys(results).length) setResults({})
   }
 
-  const step = STEPS[t.index]
+  const index = Math.min(t.index, STEPS.length - 1)
+  const step = STEPS[index]
+
+  // The panel takes focus when the demo opens and gives it back when it closes.
+  useEffect(() => {
+    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    panelRef.current?.focus()
+    return () => {
+      if (before && before.isConnected) before.focus()
+      else document.querySelector<HTMLElement>("main")?.focus()
+    }
+  }, [])
 
   const enter = useCallback(
-    async (index: number, runIt: boolean) => {
-      const s = STEPS[index]
+    async (i: number, runIt: boolean) => {
+      const s = STEPS[i]
       setError(null)
-      if (runIt && s.run && results[index] === undefined) {
+      if (runIt && s.run && results[i] === undefined) {
         setRunning(true)
         try {
-          const res = await s.run({ memo: memo.current, status })
-          setResults((r) => ({ ...r, [index]: res ?? null }))
+          const res = await s.run({ memo: memo.current, status: getAppState().status })
+          setResults((r) => ({ ...r, [i]: res ?? null }))
         } catch (e) {
           setError(e instanceof Error ? e.message : String(e))
         } finally {
           setRunning(false)
-          refresh()
+          refreshAppData()
         }
       }
       const route = typeof s.route === "function" ? s.route(memo.current) : s.route
       if (route !== undefined) window.location.hash = `#${route}`
     },
-    [results, refresh, status],
+    [results],
   )
 
   // Run the current step's action when it is first reached.
   const ran = useRef<string>("")
   useEffect(() => {
-    if (!t.open) return
-    const key = `${t.epoch}:${t.index}`
+    const key = `${t.epoch}:${index}`
     if (ran.current === key) return
     ran.current = key
-    void enter(t.index, true)
-  }, [t.open, t.index, t.epoch, enter])
+    void enter(index, true)
+  }, [index, t.epoch, enter])
 
   const next = useCallback(() => {
     if (running) return
-    if (t.index < STEPS.length - 1) tour.go(t.index + 1)
-  }, [running, t.index])
+    if (index < STEPS.length - 1) tour.go(index + 1)
+  }, [running, index])
   const back = useCallback(() => {
-    if (running || t.index === 0) return
-    tour.go(t.index - 1)
-  }, [running, t.index])
+    if (running || index === 0) return
+    tour.go(index - 1)
+  }, [running, index])
 
+  // ← and → move between steps and Escape closes, unless something else on the page handles the key: a text field,
+  // a control arrows already move (the timeline, tabs, toggles, menus), or an open dialog or menu (which marks Escape
+  // as handled). Enter is left to whatever has focus.
   useEffect(() => {
-    if (!t.open) return
     const onKey = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement | null
-      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return
-      if (e.key === "ArrowRight" || e.key === "Enter") {
-        e.preventDefault()
-        next()
-      } else if (e.key === "ArrowLeft") {
-        e.preventDefault()
-        back()
-      } else if (e.key === "Escape") {
+      if (e.defaultPrevented || e.altKey || e.metaKey || e.ctrlKey) return
+      const el = e.target instanceof Element ? e.target : null
+      if (e.key === "Escape") {
+        if (el?.closest(TYPING)) return
         tour.stop()
+      } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+        if (e.shiftKey || el?.closest(ARROW_WIDGETS)) return
+        e.preventDefault()
+        if (e.key === "ArrowRight") next()
+        else back()
       }
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [t.open, next, back])
+  }, [next, back])
 
-  const rect = useSpotRect(t.open ? step?.spot : undefined, `${t.epoch}:${t.index}:${running}`)
+  const rect = useSpotRect(step?.spot, `${t.epoch}:${index}:${running}`)
 
   // Keep the panel off the spotlight: bottom-right by default, bottom-left when the spot sits there.
   const [side, setSide] = useState<"right" | "left">("right")
@@ -431,10 +440,10 @@ export function TourOverlay() {
     setSide(overlapsRight && rect.left > panelW + 24 ? "left" : "right")
   }, [rect])
 
-  if (!t.open || !step) return null
+  if (!step) return null
   const chapterSteps = STEPS.filter((s) => s.chapter === step.chapter)
   const inChapter = chapterSteps.indexOf(step) + 1
-  const last = t.index === STEPS.length - 1
+  const last = index === STEPS.length - 1
 
   return (
     <>
@@ -448,44 +457,58 @@ export function TourOverlay() {
       <div
         ref={panelRef}
         role="dialog"
-        aria-label="Guided demo"
+        aria-labelledby="tour-step-title"
+        aria-describedby="tour-step-body"
+        tabIndex={-1}
         className={cn(
-          "fixed bottom-4 z-[70] flex max-h-[min(78vh,720px)] w-[min(420px,calc(100vw-32px))] flex-col rounded-xl border bg-card text-card-foreground shadow-2xl",
+          "fixed bottom-4 z-[70] flex max-h-[min(78vh,720px)] w-[min(420px,calc(100vw-32px))] flex-col rounded-xl border bg-card text-card-foreground shadow-2xl outline-none",
           side === "right" ? "right-4" : "left-4",
         )}
       >
+        <p className="sr-only" aria-live="polite">
+          Guided demo, step {index + 1} of {STEPS.length}: {step.title}
+        </p>
         <div className="flex items-center gap-2 border-b px-4 py-2.5">
           <ChapterMenu current={step.chapter} running={running} />
           {chapterSteps.length > 1 && (
-            <span className="text-[11px] text-muted-foreground tabular">
+            <span className="text-xs text-muted-foreground tabular" aria-label={`step ${inChapter} of ${chapterSteps.length} in this chapter`}>
               {inChapter}/{chapterSteps.length}
             </span>
           )}
-          <span className="ml-auto text-[11px] text-muted-foreground tabular">
-            {t.index + 1} / {STEPS.length}
+          <span className="ml-auto text-xs text-muted-foreground tabular" aria-hidden>
+            {index + 1} / {STEPS.length}
           </span>
           <button
+            type="button"
             onClick={tour.stop}
             className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
             aria-label="Close the guided demo"
           >
-            <X className="size-4" />
+            <X className="size-4" aria-hidden />
           </button>
         </div>
-        <div className="h-1 w-full bg-muted">
-          <div className="h-1 bg-sky-500 transition-all" style={{ width: `${((t.index + 1) / STEPS.length) * 100}%` }} />
+        <div className="h-1 w-full bg-muted" aria-hidden>
+          <div className="h-1 bg-sky-500 transition-all" style={{ width: `${((index + 1) / STEPS.length) * 100}%` }} />
         </div>
 
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">
-          <h2 className="text-[17px] leading-snug font-semibold text-balance">{step.title}</h2>
-          <div className="space-y-2 text-[13.5px] leading-relaxed text-foreground/90">{step.body}</div>
+          <h2 id="tour-step-title" className="text-[17px] leading-snug font-semibold text-balance">
+            {step.title}
+          </h2>
+          <div id="tour-step-body" className="space-y-2 text-[13.5px] leading-relaxed text-foreground/90">
+            {step.body}
+          </div>
           {running && (
-            <p className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" /> {step.runningText ?? "Running on the live system…"}
+            <p role="status" className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" aria-hidden /> {step.runningText ?? "Running on the live system…"}
             </p>
           )}
-          {error && <p className="rounded-md border border-bad-bd bg-bad-bg px-2.5 py-2 text-[12.5px] text-bad-fg">{error}</p>}
-          {!running && <Result res={results[t.index] ?? null} />}
+          {error && (
+            <p role="alert" className="rounded-md border border-bad-bd bg-bad-bg px-2.5 py-2 text-[12.5px] text-bad-fg">
+              {error}
+            </p>
+          )}
+          {!running && <Result res={results[index] ?? null} />}
           {step.point && !running && (
             <p className="rounded-md border-l-2 border-sky-500 bg-sky-500/5 py-1.5 pr-2 pl-2.5 text-[12.5px]">
               <b className="font-semibold">Point out: </b>
@@ -495,17 +518,19 @@ export function TourOverlay() {
         </div>
 
         <div className="flex items-center gap-2 border-t px-4 py-2.5">
-          <Button variant="ghost" size="sm" onClick={back} disabled={t.index === 0 || running}>
-            <ArrowLeft /> Back
+          <Button variant="ghost" size="sm" onClick={back} disabled={index === 0 || running}>
+            <ArrowLeft aria-hidden /> Back
           </Button>
-          <span className="hidden text-[11px] text-muted-foreground sm:inline">← → keys</span>
+          <span className="hidden text-xs text-muted-foreground sm:inline" aria-hidden>
+            ← → keys
+          </span>
           {last ? (
             <Button size="sm" className="ml-auto" onClick={tour.start}>
-              <RotateCcw /> Restart demo
+              <RotateCcw aria-hidden /> Restart demo
             </Button>
           ) : (
             <Button size="sm" className="ml-auto" onClick={next} disabled={running}>
-              {running ? <Loader2 className="animate-spin" /> : null} Next <ArrowRight />
+              {running ? <Loader2 className="animate-spin" aria-hidden /> : null} Next <ArrowRight aria-hidden />
             </Button>
           )}
         </div>

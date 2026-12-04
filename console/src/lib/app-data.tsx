@@ -1,98 +1,241 @@
-import { createContext, useCallback, useContext, useMemo, type ReactNode } from "react"
-import { toast } from "sonner"
-import { api, ApiError, type Agent, type Consent, type Policy, type Status } from "./api"
-import { useAsync } from "./hooks"
+// Shared state both windows use: memoryd's status, pending consent, agents and policy.
+//
+// The provider fetches; components read through selector hooks, so each one redraws only when the part it reads
+// changed (the status changes on every poll, if only its CPU figures). Actions live outside React state: calling one
+// subscribes a component to nothing.
 
-/** Shared, polled state used by both the popover and the console. */
-interface AppData {
+import { useCallback, useEffect, useRef, useSyncExternalStore, type ReactNode } from "react"
+import { toast } from "sonner"
+import { api, ApiError, memoryVersion, toApiError, type Agent, type Consent, type Policy, type Status } from "./api"
+import { shallowEqual } from "./equal"
+import { ALL_TOPICS, invalidate, type Topic } from "./live"
+import { useAsync } from "./use-async"
+
+/** One fetched list or document, as views need it to draw loading, error and stale states. */
+export interface Slice<T> {
+  data: T | null
+  error: ApiError | null
+  loading: boolean
+  stale: boolean
+}
+
+export interface AppState {
   status: Status | null
-  /** Set when the last status poll failed. */
+  /** Set when the last status poll failed: memoryd is down or refused the token. */
   error: ApiError | null
   /** True until the first status poll answers. */
   booting: boolean
-  pending: Consent[]
-  agents: Agent[]
-  policy: Policy | null
-  agentName: (id: string | null | undefined) => string
-  refresh: () => void
+  pending: Slice<Consent[]>
+  agents: Slice<Agent[]>
+  policy: Slice<Policy>
 }
 
-const Ctx = createContext<AppData | null>(null)
+const EMPTY: Slice<never> = { data: null, error: null, loading: true, stale: false }
+
+/* ------------------------------------------------------------------ store */
+
+let state: AppState = { status: null, error: null, booting: true, pending: EMPTY, agents: EMPTY, policy: EMPTY }
+const listeners = new Set<() => void>()
+const reloaders = new Set<() => void>()
+
+/** Publishes a new state, keeping every part that did not change as the same object. */
+function setState(next: AppState) {
+  const merged: AppState = {
+    ...next,
+    pending: shallowEqual(next.pending, state.pending) ? state.pending : next.pending,
+    agents: shallowEqual(next.agents, state.agents) ? state.agents : next.agents,
+    policy: shallowEqual(next.policy, state.policy) ? state.policy : next.policy,
+  }
+  if (shallowEqual(merged, state)) return
+  state = merged
+  listeners.forEach((l) => l())
+}
+
+function subscribe(cb: () => void) {
+  listeners.add(cb)
+  return () => listeners.delete(cb)
+}
+
+/** The current shared state, for code outside React (the guided demo's steps). */
+export function getAppState(): AppState {
+  return state
+}
+
+/** Fetch status, pending consent and agents again now. */
+export function refreshAppData(): void {
+  reloaders.forEach((r) => r())
+}
+
+/**
+ * Reads one part of the shared state. The component redraws only when `select` returns something different
+ * (by `equal`, default Object.is). Return a primitive or an object compared with shallowEqual.
+ * `select` must read only the state, not props: it is re-run when the state changes, not when the component redraws.
+ */
+export function useAppState<T>(select: (s: AppState) => T, equal: (a: T, b: T) => boolean = Object.is): T {
+  const selectRef = useRef(select)
+  selectRef.current = select
+  const cache = useRef<{ s: AppState; v: T } | null>(null)
+  const get = useCallback(() => {
+    const c = cache.current
+    if (c && c.s === state) return c.v
+    const v = selectRef.current(state)
+    if (c && equal(c.v, v)) {
+      cache.current = { s: state, v: c.v }
+      return c.v
+    }
+    cache.current = { s: state, v }
+    return v
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  return useSyncExternalStore(subscribe, get, get)
+}
+
+/* ------------------------------------------------------------------ hooks */
+
+export interface Connection {
+  /** memoryd answered the last status poll. */
+  online: boolean
+  error: ApiError | null
+  booting: boolean
+}
+
+/** Whether memoryd is reachable. Changes rarely, unlike the status itself. */
+export function useConnection(): Connection {
+  return useAppState((s) => ({ online: !!s.status && !s.error, error: s.error, booting: s.booting }), shallowEqual)
+}
+
+/** The whole status. It changes on every poll; prefer `useAppState` with a selector for one field. */
+export function useStatus(): Status | null {
+  return useAppState((s) => s.status)
+}
+
+export function usePending(): Slice<Consent[]> {
+  return useAppState((s) => s.pending)
+}
+
+export function useAgents(): Slice<Agent[]> {
+  return useAppState((s) => s.agents)
+}
+
+export function usePolicy(): Policy | null {
+  return useAppState((s) => s.policy.data)
+}
+
+const NO_AGENTS: Agent[] = []
+
+/** An agent's display name from its id (the id itself when unknown). Stable while the agent list is. */
+export function useAgentName(): (id: string | null | undefined) => string {
+  const list = useAppState((s) => s.agents.data ?? NO_AGENTS)
+  return useCallback((id) => (id ? (list.find((a) => a.id === id)?.name ?? id) : "—"), [list])
+}
+
+/* ------------------------------------------------------------------ fetching */
 
 export const POLL_MS = 3000
 
+/** What a new status says changed since the last one, as invalidation topics (lib/live.ts). */
+function changedTopics(prev: Status | null, next: Status, reconnected: boolean): Topic[] {
+  if (reconnected) return [...ALL_TOPICS]
+  if (!prev) return [] // the first answer: everything is loading anyway
+  const out: Topic[] = []
+  if (memoryVersion(prev) !== memoryVersion(next)) {
+    out.push("ingest")
+    if (next.index.moments < prev.index.moments || next.index.first !== prev.index.first) out.push("forget")
+  }
+  if (prev.receipts !== next.receipts) out.push("receipt")
+  if (prev.consent_pending !== next.consent_pending) out.push("consent")
+  if (prev.paused !== next.paused || prev.paused_until !== next.paused_until) out.push("pause")
+  if (prev.policy.sha256 !== next.policy.sha256) out.push("policy")
+  if (prev.agents !== next.agents) out.push("agents")
+  return out
+}
+
+function slice<T>(a: { data: T | null; error: ApiError | null; loading: boolean; stale: boolean }): Slice<T> {
+  return { data: a.data, error: a.error, loading: a.loading, stale: a.stale }
+}
+
+/** Polls /v1/status and refetches the rest only when the status says it changed. */
 export function AppDataProvider({ children }: { children: ReactNode }) {
   const status = useAsync(() => api.status(), [], { intervalMs: POLL_MS })
-  const pending = useAsync(() => api.consent("pending"), [], { intervalMs: POLL_MS })
-
-  const s = status.data
-  const online = !!s && !status.error
-  // Agents and policy change rarely: refetch them when the status counters say something moved.
-  const agents = useAsync(() => api.agents(), [s?.agents, s?.receipts, s?.consent_pending, online], {
+  const online = !!status.data && !status.error
+  const pending = useAsync(() => api.consent("pending").then((d) => d.consent), [], {
+    enabled: online,
+    refreshOn: ["consent", "receipt"],
+  })
+  // Temporary grants run out by the clock, with nothing in the status to say so: check now and then as well.
+  const agents = useAsync(() => api.agents().then((d) => d.agents), [], {
     enabled: online,
     intervalMs: 30_000,
+    refreshOn: ["agents", "receipt", "consent"],
   })
-  const policy = useAsync(() => api.policy(), [s?.policy.sha256, online], { enabled: online })
+  const policy = useAsync(() => api.policy(), [], { enabled: online, refreshOn: ["policy"] })
+
+  const prevStatus = useRef<Status | null>(null)
+  const wasOffline = useRef(false)
+  useEffect(() => {
+    const s = status.data
+    if (status.error) {
+      wasOffline.current = true
+      return
+    }
+    if (!s || s === prevStatus.current) return
+    const topics = changedTopics(prevStatus.current, s, wasOffline.current)
+    prevStatus.current = s
+    wasOffline.current = false
+    if (topics.length) invalidate(...topics)
+  }, [status.data, status.error])
+
+  useEffect(() => {
+    setState({
+      status: status.data,
+      error: status.error,
+      booting: !status.data && !status.error,
+      pending: slice(pending),
+      agents: slice(agents),
+      policy: slice(policy),
+    })
+  })
 
   const { reload: rs } = status
   const { reload: rp } = pending
   const { reload: ra } = agents
-  const refresh = useCallback(() => {
-    rs()
-    rp()
-    ra()
+  useEffect(() => {
+    const all = () => {
+      rs()
+      rp()
+      ra()
+    }
+    reloaders.add(all)
+    return () => {
+      reloaders.delete(all)
+    }
   }, [rs, rp, ra])
 
-  const agentList = useMemo(() => agents.data?.agents ?? [], [agents.data])
-  const agentName = useCallback(
-    (id: string | null | undefined) => {
-      if (!id) return "—"
-      return agentList.find((a) => a.id === id)?.name ?? id
-    },
-    [agentList],
-  )
-
-  const value = useMemo<AppData>(
-    () => ({
-      status: s,
-      error: status.error,
-      booting: !s && !status.error,
-      pending: pending.data?.consent ?? [],
-      agents: agentList,
-      policy: policy.data,
-      agentName,
-      refresh,
-    }),
-    [s, status.error, pending.data, agentList, policy.data, agentName, refresh],
-  )
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>
+  return children
 }
 
-export function useAppData(): AppData {
-  const v = useContext(Ctx)
-  if (!v) throw new Error("useAppData must be used inside AppDataProvider")
-  return v
+/* ------------------------------------------------------------------ actions */
+
+/**
+ * Runs a change against memoryd: shows a toast on failure (and on success if given), then refreshes shared state.
+ * Returns the answer, or undefined when it failed.
+ */
+export async function runAction<T>(fn: () => Promise<T>, success?: string | ((r: T) => string)): Promise<T | undefined> {
+  try {
+    const r = await fn()
+    if (success) toast.success(typeof success === "function" ? success(r) : success)
+    return r
+  } catch (e) {
+    toast.error(errorText(toApiError(e)))
+    return undefined
+  } finally {
+    refreshAppData()
+  }
 }
 
-/** Wraps a mutation: shows a toast on failure (and optionally on success), then refreshes polled state. */
-export function useAction() {
-  const { refresh } = useAppData()
-  return useCallback(
-    async <T,>(fn: () => Promise<T>, success?: string | ((r: T) => string)): Promise<T | undefined> => {
-      try {
-        const r = await fn()
-        if (success) toast.success(typeof success === "function" ? success(r) : success)
-        return r
-      } catch (e) {
-        const msg = e instanceof ApiError ? errorText(e) : String(e)
-        toast.error(msg)
-        return undefined
-      } finally {
-        refresh()
-      }
-    },
-    [refresh],
-  )
+/** `runAction`, for components. Subscribes to nothing. */
+export function useAction(): typeof runAction {
+  return runAction
 }
 
 export function errorText(e: ApiError): string {

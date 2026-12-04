@@ -1,21 +1,12 @@
 import { useState } from "react"
 import { ChevronDown, Eraser, Pause, Play, PlugZap, RefreshCw, ShieldAlert } from "lucide-react"
-import { api, TRANSPORT, type ApiError, type Status } from "@/lib/api"
-import { useAction, useAppData } from "@/lib/app-data"
+import { toast } from "sonner"
+import { api, TRANSPORT, toApiError, type ApiError, type ForgetResult, type Status } from "@/lib/api"
+import { errorText, refreshAppData, runAction, useAppState, useConnection } from "@/lib/app-data"
 import { fmtIn, fmtNumber, fmtTime } from "@/lib/format"
 import { useNow } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -26,6 +17,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { StatusDot, type Tone } from "./bits"
+import { ConfirmDialog } from "./confirm"
 
 export function statusTone(s: Status | null, error: ApiError | null): Tone {
   if (error) return "bad"
@@ -46,16 +38,18 @@ export function statusText(s: Status | null, error: ApiError | null): string {
 
 /** "Active · 1,846 moments · 3 agents" */
 export function StatusLine({ className }: { className?: string }) {
-  const { status, error } = useAppData()
-  useNow(10_000)
-  const tone = statusTone(status, error)
+  const { error } = useConnection()
+  const tone = useAppState((s) => statusTone(s.status, s.error))
+  const text = useAppState((s) => statusText(s.status, s.error))
+  const moments = useAppState((s) => s.status?.index.moments)
+  const agents = useAppState((s) => s.status?.agents)
   return (
     <div className={cn("flex min-w-0 items-center gap-2 text-[12.5px]", className)}>
       <StatusDot tone={tone} pulse={tone === "ok"} />
-      <span className="font-medium whitespace-nowrap">{statusText(status, error)}</span>
-      {status && !error && (
+      <span className="font-medium whitespace-nowrap">{text}</span>
+      {moments != null && agents != null && !error && (
         <span className="truncate text-muted-foreground">
-          · {fmtNumber(status.index.moments)} moments · {status.agents} {status.agents === 1 ? "agent" : "agents"}
+          · {fmtNumber(moments)} moments · {agents} {agents === 1 ? "agent" : "agents"}
         </span>
       )}
     </div>
@@ -63,18 +57,17 @@ export function StatusLine({ className }: { className?: string }) {
 }
 
 export function PauseControl({ size = "sm", align = "end" }: { size?: "sm" | "xs"; align?: "start" | "end" }) {
-  const { status, error } = useAppData()
-  const act = useAction()
+  const { online } = useConnection()
+  const paused = useAppState((s) => !!s.status?.paused)
+  const until = useAppState((s) => s.status?.paused_until ?? null)
   const now = useNow(10_000)
-  const disabled = !status || !!error
+  const disabled = !online
 
-  if (status?.paused) {
+  if (paused) {
     return (
       <div className="flex items-center gap-2">
-        {status.paused_until && (
-          <span className="hidden text-xs text-muted-foreground sm:inline">resumes {fmtIn(status.paused_until, now)}</span>
-        )}
-        <Button size={size} onClick={() => act(() => api.resume(), "Resumed. Agents can ask again.")} disabled={disabled}>
+        {until && <span className="hidden text-xs text-muted-foreground sm:inline">resumes {fmtIn(until, now)}</span>}
+        <Button size={size} onClick={() => runAction(() => api.resume(), "Resumed. Agents can ask again.")} disabled={disabled}>
           <Play />
           Resume
         </Button>
@@ -96,9 +89,9 @@ export function PauseControl({ size = "sm", align = "end" }: { size?: "sm" | "xs
           Every agent request is denied, and recording and ingest stop.
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => act(() => api.pause(15), "Paused for 15 minutes")}>For 15 minutes</DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => act(() => api.pause(60), "Paused for 1 hour")}>For 1 hour</DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => act(() => api.pause(null), "Paused until you resume")}>Until I resume</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => runAction(() => api.pause(15), "Paused for 15 minutes")}>For 15 minutes</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => runAction(() => api.pause(60), "Paused for 1 hour")}>For 1 hour</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => runAction(() => api.pause(null), "Paused until you resume")}>Until I resume</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -110,18 +103,81 @@ const FORGET_CHOICES: { minutes: number; label: string }[] = [
   { minutes: 24 * 60, label: "the last 24 hours" },
 ]
 
-/** Permanently delete a recent time range from Memory Layer's index and the capture service, after a confirmation. */
+const plural = (n: number, one: string, many = `${one}s`) => `${fmtNumber(n)} ${n === 1 ? one : many}`
+
+/** "40 frames, 3 audio transcriptions" from memoryd's `{frames_deleted: 40, …}`. */
+function countsText(c: Record<string, unknown>): string {
+  const parts: string[] = []
+  for (const [k, v] of Object.entries(c)) {
+    const label = k.replace(/_deleted$|_removed$/, "").replace(/_/g, " ")
+    if (typeof v === "number") {
+      if (v) parts.push(`${fmtNumber(v)} ${label}`)
+    } else if (v && typeof v === "object") {
+      const inner = countsText(v as Record<string, unknown>)
+      if (inner) parts.push(`${label}: ${inner}`)
+    }
+  }
+  return parts.join(", ")
+}
+
+/** What a Forget removed, store by store, in the words of the confirmation dialog. */
+export function forgetSummary(r: ForgetResult): { title: string; lines: string[]; problems: string[] } {
+  const lines: string[] = []
+  const problems: string[] = []
+  if (r.capture) lines.push(`Capture service: ${countsText(r.capture) || "nothing to delete"}.`)
+  if (r.capture_error) problems.push(`The capture service kept its copy (${r.capture_error}). Memory Layer will still never re-import it.`)
+  const wf = r.index.workflow_citations
+  if (wf) {
+    const w: string[] = []
+    if (wf.workflows) w.push(`quotes and evidence removed from ${plural(wf.workflows, "workflow")}`)
+    if (wf.drafts) w.push(`${plural(wf.drafts, "agent draft or note", "agent drafts or notes")} emptied`)
+    if (wf.skill_drafts) w.push(`${plural(wf.skill_drafts, "skill draft or guide", "skill drafts or guides")} deleted`)
+    if (wf.agent_log) w.push("the agents' last-run log cleared")
+    if (w.length) lines.push(`Workflows: ${w.join(", ")}.`)
+  }
+  for (const [name, c] of Object.entries(r.stores ?? {})) {
+    const t = c && typeof c === "object" ? countsText(c as Record<string, unknown>) : typeof c === "number" ? String(c) : ""
+    if (t) lines.push(`${name.replace(/_/g, " ")}: ${t}.`)
+  }
+  for (const [name, msg] of Object.entries(r.errors ?? {})) problems.push(`${name.replace(/_/g, " ")} failed: ${msg}`)
+  return { title: `Forgot ${plural(r.index.moments, "moment")}`, lines, problems }
+}
+
+async function runForget(minutes: number) {
+  try {
+    const r = await api.forget(minutes)
+    const { title, lines, problems } = forgetSummary(r)
+    const all = [...problems, ...lines, `Receipt #${r.receipt_id} records the range and these counts.`]
+    const description = (
+      <div className="space-y-0.5">
+        {all.map((l) => (
+          <p key={l}>{l}</p>
+        ))}
+      </div>
+    )
+    if (problems.length) {
+      // A store that failed may still hold content from this range: the owner must see it until they dismiss it.
+      toast.error(`${title}, but not everything could be deleted`, { description, duration: Infinity })
+    } else {
+      toast.success(title, { description, duration: 10_000 })
+    }
+  } catch (e) {
+    toast.error(`Forget failed: ${errorText(toApiError(e))}`, { duration: Infinity })
+  } finally {
+    refreshAppData()
+  }
+}
+
+/** Permanently delete a recent time range from every store that holds it, after a confirmation that lists them. */
 export function ForgetControl({ size = "sm", align = "end" }: { size?: "sm" | "xs"; align?: "start" | "end" }) {
-  const { status, error } = useAppData()
-  const act = useAction()
+  const { online } = useConnection()
   const [choice, setChoice] = useState<(typeof FORGET_CHOICES)[number]>(FORGET_CHOICES[0])
   const [open, setOpen] = useState(false)
-  const disabled = !status || !!error
   return (
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="outline" size={size} disabled={disabled}>
+          <Button variant="outline" size={size} disabled={!online}>
             <Eraser />
             Forget
             <ChevronDown className="opacity-60" />
@@ -129,7 +185,7 @@ export function ForgetControl({ size = "sm", align = "end" }: { size?: "sm" | "x
         </DropdownMenuTrigger>
         <DropdownMenuContent align={align} className="w-60">
           <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
-            Delete what was captured, from Memory Layer and the capture service. This cannot be undone.
+            Delete a recent stretch from Memory Layer and the capture service. This cannot be undone.
           </DropdownMenuLabel>
           <DropdownMenuSeparator />
           {FORGET_CHOICES.map((c) => (
@@ -145,44 +201,41 @@ export function ForgetControl({ size = "sm", align = "end" }: { size?: "sm" | "x
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-      <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Forget {choice.label}?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Every screenshot, transcript and indexed moment from {choice.label} is deleted for good, and Memory Layer will
-              never re-import it. A receipt records the time range and the counts, but none of the content.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Keep it</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                const c = choice
-                setOpen(false)
-                void act(
-                    () => api.forget(c.minutes),
-                    (r) =>
-                      `Forgot ${r.index.moments} moment${r.index.moments === 1 ? "" : "s"}` +
-                      (r.capture_error ? " (the capture service kept its copy; it will not be re-imported)" : ""),
-                  )
-              }}
-            >
-              Forget
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmDialog
+        open={open}
+        onOpenChange={setOpen}
+        title={`Forget ${choice.label}?`}
+        confirmLabel="Forget"
+        cancelLabel="Keep it"
+        destructive
+        onConfirm={() => void runForget(choice.minutes)}
+      >
+        <p>Everything from {choice.label} is deleted for good:</p>
+        <ul className="list-disc space-y-0.5 pl-5">
+          <li>the moments in Memory Layer's index: screen text, audio transcripts and input</li>
+          <li>the capture service's recordings for that time: screenshots, audio and their text</li>
+          <li>quotes and evidence from that time in your workflows, and in their earlier versions</li>
+          <li>the workflow agents' drafts that cite it, and their notes that could cover it</li>
+          <li>sessions you starred inside it</li>
+          <li>skill drafts and guides built from the workflows it changes</li>
+          <li>the content of the workflow agents' last-run log</li>
+        </ul>
+        <p>
+          It does not touch skills you already installed into an agent's folder; delete those files yourself if you want
+          them gone. A running workflow agents update is stopped first, and you can resume it.
+        </p>
+        <p>Memory Layer never re-imports this time range. A receipt records the range and the counts, none of the content.</p>
+      </ConfirmDialog>
     </>
   )
 }
 
 /** Visible error state for the whole app: memoryd unreachable, or the token was rejected. */
 export function ConnectionBanner({ className, compact }: { className?: string; compact?: boolean }) {
-  const { error, refresh } = useAppData()
+  const { error } = useConnection()
   if (!error) return null
   const retry = (
-    <Button size="xs" variant="outline" onClick={refresh} className="mt-2">
+    <Button size="xs" variant="outline" onClick={refreshAppData} className="mt-2">
       <RefreshCw />
       Retry now
     </Button>
@@ -198,8 +251,7 @@ export function ConnectionBanner({ className, compact }: { className?: string; c
             {!compact && (
               <>
                 {" "}
-                Start it with <code className="font-mono">uv run memoryd serve</code> (or <code className="font-mono">memoryd dev</code>), or
-                open the console with <code className="font-mono">?mock=1</code> to use sample data. Retrying every 3 s.
+                Start it with <code className="font-mono">uv run memoryd serve</code>. Retrying every 3 s.
               </>
             )}
           </p>

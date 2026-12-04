@@ -44,7 +44,7 @@ The tour is 39 steps in 20 chapters:
 Each step does the real thing. An agent asks memoryd through the same gate code as an MCP call, a consent is approved, recording pauses, a range is forgotten. The tour moves the console to the right screen and spotlights the part to point at. The panel shows what the agent got back, with masked values highlighted, and the receipt line.
 
 Controls:
-- **Next:** the Next button, → or Enter.
+- **Next:** the Next button or →.
 - **Back:** ←. Back never re-runs a step.
 - **Close:** Esc.
 - **Start over:** "Restart demo" on the last step resets the sandbox, as does the "Guided demo" button in the top bar.
@@ -79,7 +79,7 @@ fresh card at any time, run `uv run memoryd try claude_desktop coding_help`.
 
 Fallbacks:
 - **The menu-bar app won't start:** run `cd console && MEMORYLAYER_HOME=~/.memorylayer-dev pnpm dev`, then open `http://127.0.0.1:5173/#/popover` and `#/` in a browser.
-- **memoryd won't start either:** open `http://127.0.0.1:5173/?mock=1#/` (no backend needed).
+- **memoryd won't start either:** the console has no offline mode of its own; the sandbox is the offline path. Stop it, run `uv run memoryd dev` again (it runs entirely on this Mac) and read its terminal output for the error.
 
 ## 1. The problem (1 min, slides)
 

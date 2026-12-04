@@ -1,0 +1,43 @@
+// Typed client for memoryd's control API (docs/control-api.md): `import { api } from "@/lib/api"`.
+//
+// One module per domain, each with its types and endpoints; transport.ts does the HTTP.
+//
+// Naming rule:
+// - Fields that come from memoryd, and request bodies and query parameters sent to it, keep memoryd's names exactly
+//   (snake_case on most routes, camelCase inside the workflow catalog). Never rename them on the way in or out.
+// - Everything the console invents is camelCase: endpoint functions (getters are nouns, `status()`; changes start with a
+//   verb, `revokeAgent()`), their positional arguments, helpers, and any field the console adds.
+
+import { agentsApi } from "./agents"
+import { consentApi } from "./consent"
+import { demoApi } from "./demo"
+import { memoryApi } from "./memory"
+import { policyApi } from "./policy"
+import { receiptsApi } from "./receipts"
+import { statusApi } from "./status"
+import { workflowAgentsApi } from "./workflow-agents"
+import { workflowsApi } from "./workflows"
+
+export const api = {
+  ...statusApi,
+  ...memoryApi,
+  ...agentsApi,
+  ...policyApi,
+  ...receiptsApi,
+  ...consentApi,
+  ...workflowsApi,
+  ...workflowAgentsApi,
+  // Sandbox only (memoryd dev)
+  ...demoApi,
+}
+
+export { ApiError, TRANSPORT, toApiError, type ErrorKind, type TransportKind } from "./transport"
+export * from "./status"
+export * from "./memory"
+export * from "./agents"
+export * from "./policy"
+export * from "./receipts"
+export * from "./consent"
+export * from "./workflows"
+export * from "./workflow-agents"
+export * from "./demo"

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react"
 import type { Receipt } from "@/lib/api"
-import { useAppData } from "@/lib/app-data"
+import { useAgentName } from "@/lib/app-data"
 import { fmtTime, fmtWhen, grantLabel, humanize, purposeLabel, reasonLabel } from "@/lib/format"
 import { navigate } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
@@ -36,17 +36,17 @@ function HashRow({ label, value }: { label: string; value: string | null }) {
   return (
     <div className="flex items-center gap-2 py-0.5">
       <span className="w-28 shrink-0 text-xs text-muted-foreground">{label}</span>
-      <code className="min-w-0 flex-1 truncate font-mono text-[11px]" title={value ?? ""}>
+      <code className="min-w-0 flex-1 truncate font-mono text-xs" title={value ?? ""}>
         {value ?? "—"}
       </code>
-      {value && <CopyButton text={value} label="Copy" className="h-5 px-1.5 text-[10px]" />}
+      {value && <CopyButton text={value} label="Copy" ariaLabel={`Copy ${label}`} />}
     </div>
   )
 }
 
 /** Every field of a receipt, grouped. */
 export function ReceiptSheet({ receipt, onOpenChange }: { receipt: Receipt | null; onOpenChange: (open: boolean) => void }) {
-  const { agentName } = useAppData()
+  const agentName = useAgentName()
   const r = receipt
   return (
     <Sheet open={!!r} onOpenChange={onOpenChange}>
@@ -81,7 +81,7 @@ export function ReceiptSheet({ receipt, onOpenChange }: { receipt: Receipt | nul
                 </Field>
                 <Field label="Grant">
                   {r.grant?.startsWith("consent:") ? (
-                    <button className="underline underline-offset-2" onClick={() => navigate("/consent")}>
+                    <button type="button" className="underline underline-offset-2" onClick={() => navigate("/consent")}>
                       {grantLabel(r.grant)}
                     </button>
                   ) : (
@@ -90,7 +90,7 @@ export function ReceiptSheet({ receipt, onOpenChange }: { receipt: Receipt | nul
                 </Field>
                 {r.consent_id && (
                   <Field label="Consent request" mono>
-                    <button className="underline underline-offset-2" onClick={() => navigate("/consent")}>
+                    <button type="button" className="underline underline-offset-2" onClick={() => navigate("/consent")}>
                       {r.consent_id}
                     </button>
                   </Field>
@@ -128,7 +128,7 @@ export function ReceiptSheet({ receipt, onOpenChange }: { receipt: Receipt | nul
                   ))}
                 </ul>
               )}
-              <p className="text-[11px] text-muted-foreground">References only. Receipts never store the query or the released text.</p>
+              <p className="text-xs text-muted-foreground">References only. Receipts never store the query or the released text.</p>
             </Section>
 
             <Section title="Masked">
@@ -137,7 +137,7 @@ export function ReceiptSheet({ receipt, onOpenChange }: { receipt: Receipt | nul
               ) : (
                 <div className="flex flex-wrap gap-1.5">
                   {Object.entries(r.masked).map(([k, n]) => (
-                    <span key={k} className="inline-flex h-5 items-center gap-1 rounded border bg-muted px-1.5 font-mono text-[11px]">
+                    <span key={k} className="inline-flex h-5 items-center gap-1 rounded border bg-muted px-1.5 font-mono text-xs">
                       [{k}] <b className="tabular">×{n}</b>
                     </span>
                   ))}
@@ -156,7 +156,7 @@ export function ReceiptSheet({ receipt, onOpenChange }: { receipt: Receipt | nul
                 </div>
               )}
               {r.withheld.count > 0 && (
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-xs text-muted-foreground">
                   The agent was told only that more matched outside its access, never how many or where.
                 </p>
               )}
@@ -188,7 +188,7 @@ export function ReceiptSheet({ receipt, onOpenChange }: { receipt: Receipt | nul
 
 /** One-line receipt for the popover and the agents page. */
 export function CompactReceipt({ r, onClick, className }: { r: Receipt; onClick?: () => void; className?: string }) {
-  const { agentName } = useAppData()
+  const agentName = useAgentName()
   const detail =
     r.decision === "allow"
       ? r.tool === "my_access"
@@ -203,7 +203,7 @@ export function CompactReceipt({ r, onClick, className }: { r: Receipt; onClick?
       onClick={onClick}
       className={cn("flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent", className)}
     >
-      <span className="w-10 shrink-0 font-mono text-[11px] text-muted-foreground tabular">{fmtTime(r.ts)}</span>
+      <span className="w-11 shrink-0 font-mono text-xs text-muted-foreground tabular">{fmtTime(r.ts)}</span>
       <span className="min-w-0 flex-1 truncate">
         <b className="font-medium">{agentName(r.client_id)}</b>
         <span className="text-muted-foreground">

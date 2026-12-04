@@ -7,6 +7,7 @@ Two surfaces from one Vite + React 19 + TypeScript + Tailwind v4 + shadcn/ui (ne
 | ------------ | ----------------------------------------------------------------------------- |
 | `#/popover`  | Menu-bar popover (360×520): status, pause, pending consent, last 5 receipts    |
 | `#/`         | Memory: search, day timeline, results, "See as" agent lens                     |
+| `#/workflows`| Workflows: the catalog, Memory Layer's workflow agents, a day's sessions       |
 | `#/agents`   | Agents: grants, temporary access, last request, connect, revoke                |
 | `#/receipts` | Receipts: filters, detail sheet, chain verification                            |
 | `#/consent`  | Consent: pending requests and history                                          |
@@ -20,18 +21,8 @@ cd console
 pnpm install
 ```
 
-**Sample data, no backend:**
-
-```bash
-pnpm dev
-# http://127.0.0.1:5173/?mock=1#/          console
-# http://127.0.0.1:5173/?mock=1#/popover   popover
-```
-
-Mock mode (`src/lib/mock.ts`) answers every endpoint in `docs/control-api.md` in-process with an invented developer's day
-(today and yesterday, local time). State such as pause and consent decisions resets on reload.
-
-**Against memoryd's dev sandbox** (sample capture service + seeded data, on port 7341, data in `~/.memorylayer-dev`):
+**Against memoryd's dev sandbox** (sample capture service + seeded data, on port 7341, data in `~/.memorylayer-dev`). This
+is also the way to try the console without real capture: it runs entirely on this Mac.
 
 ```bash
 # terminal 1, project root
@@ -96,34 +87,52 @@ another 1 to 2 GB of disk.
 
 ```
 console/
-  vite.config.ts            dev/preview proxy that injects the console token
-  src/lib/api.ts            typed client for every endpoint; picks mock / Tauri / browser transport
-  src/lib/mock.ts           in-process memoryd for ?mock=1
-  src/lib/app-data.tsx      shared 3 s polling of /v1/status and pending consent
-  src/lib/tauri.ts          guarded Tauri calls (no-ops in the browser)
-  src/views/popover.tsx     menu-bar popover
-  src/views/console-layout.tsx  sidebar + top bar (status, pause)
-  src/views/memory/         Memory screen: timeline, results, see-as lens
+  vite.config.ts              dev/preview proxy that injects the console token
+  src/App.tsx                 picks the popover or the console window; both load on demand
+  src/console.tsx             the console window: layout, one lazy screen at a time, the tour when open
+  src/screens.tsx             the screens: path, nav label, icon, badge, lazy component (add a screen here)
+  src/lib/api/                typed client: transport.ts (Tauri or browser), then one file per domain
+                              (status, memory, agents, policy, receipts, consent, workflows, workflow-agents, demo);
+                              `import { api } from "@/lib/api"` gets all of it
+  src/lib/use-async.ts        data hook: last good data, out-of-order protection, identical answers keep identity
+  src/lib/live.ts             invalidation topics (named after memoryd's event kinds)
+  src/lib/app-data.tsx        shared store: 3 s /v1/status poll, pending consent, agents, policy; selector hooks;
+                              turns status changes into topics
+  src/lib/tauri.ts            guarded Tauri calls (no-ops in the browser)
+  src/views/popover.tsx       menu-bar popover
+  src/views/console-layout.tsx  sidebar (from screens.tsx) + top bar (status, pause, forget)
+  src/views/memory/           Memory screen: timeline, results, see-as lens
+  src/views/workflows/        Workflows screen, one file per panel
   src/views/{agents,receipts,consent}.tsx
-  src/components/           consent card, receipt sheet, status, shared bits
-  src/components/ui/        shadcn/ui components
-  src-tauri/                Tauri 2 menu-bar shell
+  src/components/             states (loading, error, stale), confirm dialog, consent card, receipt sheet, status, bits
+  src/components/ui/          shadcn/ui components
+  src/tour/                   guided demo (store.ts is the only part loaded before it opens)
+  src-tauri/                  Tauri 2 menu-bar shell
 ```
+
+Data rules: memoryd's field names are kept exactly as sent; names the console invents are camelCase. A screen fetches
+with `useAsync(fn, deps, { refreshOn: [topics] })` and refetches only when one of its topics is invalidated (today
+derived from the status poll; a memoryd event stream can call `invalidate(kind)` instead). Every panel shows a loading,
+empty and error state, and says when what it shows is not current.
 
 ## Workflows
 
-`src/views/workflows.tsx` is the catalog the workflow agents keep (`GET /v1/workflows`): each workflow's trigger and
-outcome, steps with their procedure and the exact quote each was verified against, time per run, variations,
-bottlenecks, open questions you can answer, corrections for the agents, review status, archive, earlier versions,
-Markdown export, and skill and guide drafts. `workflow-agents.tsx` shows the four agents at work (live activity, the
+`src/views/workflows/` holds the screen. `catalog.tsx` lists the workflows the agents keep (`GET /v1/workflows`);
+`detail.tsx` shows one: `header.tsx` (trigger, outcome, review status, archive, Markdown export), `steps.tsx` (the
+procedure and the exact quote each step was verified against), `insights.tsx` (time per run, bottlenecks, variations),
+`questions.tsx` (answers and corrections for the agents), `reuse.tsx` (skill and guide drafts; Install says where it
+writes first) and `history.tsx` (earlier versions). `agents-panel.tsx` shows the four workflow agents at work (activity,
 drafts and their handoffs, refused saves), with Update now, Stop, the model, automatic updates and "About your work".
-`workflow-day.tsx` shows one day as work sessions named by workflow, with stars. In mock mode the screen says workflows
-are not available.
+The first start on a Mac asks first and says what is sent where (`run-button.tsx`). `day.tsx` shows one day as work
+sessions named by workflow, with stars. `use-workflow-agents.ts` polls the agents and tells the catalog views when the
+catalog revision moves.
 
 ## Guided demo
 
 `src/tour/` holds a click-through tour of every use case. It runs on the live sandbox (`uv run memoryd dev --open`), which starts everything and opens it.
 - **The script:** `steps.tsx`, one entry per step. Each step has a title, explanation, screen (`route`), spotlight target (`spot`, a `data-tour` attribute) and an optional live action (`run`).
 - **The overlay:** `tour.tsx` draws the spotlight and the step panel, renders agent answers with masked values highlighted
-  (workflow and day answers in their own layout), and has a chapter menu.
+  (workflow and day answers in their own layout), and has a chapter menu. It loads only when the tour opens; `store.ts`
+  holds its open/step state. ← and → move between steps unless a text field or a control that uses arrows has focus;
+  Esc closes it.
 - **Availability:** the "Guided demo" button appears only when `/v1/status` reports `demo: true`. `?tour` in the URL starts the tour on load.
