@@ -13,6 +13,7 @@ from typing import Callable
 from .capture import CaptureClient, CaptureControl, CaptureError
 from .clients import ClientRegistry
 from .events import EventBus
+from .files import private_umask, secure_tree
 from .gate import Gate
 from .index import MemoryIndex
 from .ingest import Ingestor
@@ -71,6 +72,7 @@ class Runtime:
     clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
     _stop: threading.Event = field(default_factory=threading.Event)
     _ingest_lock: threading.Lock = field(default_factory=threading.Lock)
+    _embed_lock: threading.Lock = field(default_factory=threading.Lock)  # one embedding loop at a time; never held by Forget
     last_ingest: dict | None = None
     capture_error: str | None = None
     capture_control_error: str | None = None
@@ -374,24 +376,45 @@ class Runtime:
             if self._stop.wait(interval):
                 return
 
-    def ingest_now(self) -> dict:
+    def ingest_now(self, embed_budget_s: float | None = None) -> dict:
+        """One ingest pass under the ingest lock, then embedding outside it (so Forget never waits on the model).
+        `embed_budget_s` bounds the embedding time; the background loop passes one, a one-off call embeds everything."""
         with self._ingest_lock:
-            rep = self.ingestor.run_once().to_dict()
+            rep = self.ingestor.run_once(embed=False).to_dict()
             for reason, n in (("excluded", rep.get("purged")), ("expired", rep.get("expired"))):
                 if n:  # the index lost moments: what was derived from them is dropped or flagged
                     _, errors = self.stores.reconcile_all(reason)
                     rep["errors"] = [*rep["errors"], *(f"{k}: {v}" for k, v in errors.items())]
+        rep["embedded"], err = self.embed_pending(embed_budget_s)
+        if err:
+            rep["errors"] = [*rep["errors"], err]
         if rep.get("added"):
             self.events.publish("ingest", added=rep["added"])
         self.last_ingest = rep
         self.capture_error = "; ".join(rep["errors"]) or None
         return rep
 
+    def embed_pending(self, budget_s: float | None = None) -> tuple[int, str | None]:
+        """Embed new chunks in small batches, each stored in its own short transaction (see MemoryIndex.embed_pending).
+        Holds no lock Forget needs. Returns (how many, error or None)."""
+        if self.ingestor.embedder is None or not self._embed_lock.acquire(blocking=False):
+            return 0, None
+        try:
+            return self.index.embed_pending(self.ingestor.embedder, budget_s=budget_s, stop=self._stop.is_set), None
+        except Exception as e:  # keyword search keeps working without vectors
+            return 0, f"embeddings: {e}"
+        finally:
+            self._embed_lock.release()
+
+    EMBED_BUDGET_S = 5.0  # per background pass, so a backlog delays the next ingest pass by seconds, not minutes
+
     def _ingest_loop(self, interval: float) -> None:
         while True:
+            if self.index.scrub_pending:  # also while paused: a Forget must reach the bytes
+                self.index.scrub()
             if not self.ledger.pause.is_paused(self.clock()):
                 try:
-                    self.ingest_now()
+                    self.ingest_now(self.EMBED_BUDGET_S)
                 except Exception as e:  # keep serving; the console shows the error
                     self.capture_error = f"ingest failed: {e}"
             if self._stop.wait(interval):
@@ -399,6 +422,7 @@ class Runtime:
 
     def start_background(self) -> None:
         s = self.settings
+        self.index.scrub_pending = True  # the first pass truncates any WAL a crash left behind
         if s.retrieval == "index" and s.ingest_interval > 0:
             threading.Thread(target=self._ingest_loop, args=(s.ingest_interval,), name="ingest", daemon=True).start()
         self.sampler.sample()
@@ -413,6 +437,8 @@ class Runtime:
 
 def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capture: CaptureClient | None = None, notify: bool | None = None) -> Runtime:
     clock = clock or (lambda: datetime.now(timezone.utc))
+    private_umask()  # nothing created from here on is readable by other accounts
+    secure_tree(settings.home, skip=("capture",))  # and old installs are fixed (the capture service's folder: 0700 only)
     policy = policy_loader(settings.policy_path)
     clients = ClientRegistry(settings.clients_path)
     index = MemoryIndex(settings.index_path)
@@ -427,6 +453,11 @@ def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capt
                 index=index if settings.retrieval == "index" else None,
                 on_consent_request=macos_notifier(clients, policy) if want_notify and sys.platform == "darwin" else None)
     ingestor = Ingestor(capture, index, policy, clock=clock, backfill_hours=settings.backfill_hours, embedder=embedder)
+    upgraded = ingestor.upgrade()  # once, for an index written by an older memoryd
+    if upgraded:
+        done = "file rewritten" if upgraded["vacuumed"] else f"file not rewritten ({upgraded['error']}); retried next start"
+        print(f"memoryd: upgraded the index ({upgraded['moments_masked']} moments masked, {done}) in {upgraded['seconds']} s",
+              file=sys.stderr, flush=True)
     rt = Runtime(settings, policy, clients, index, ledger, capture, ingestor, gate, Sampler.for_settings(settings.capture_url), clock)
     from .workflows.agents import WorkflowAgents
     from .workflows.catalog import WorkflowCatalog

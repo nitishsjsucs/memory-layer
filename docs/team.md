@@ -1,0 +1,176 @@
+# Teams: learning from each other, and shared context for agents
+
+Status: design, with foundations being built on `next` (`memoryd/team/`). The agent-facing parts and the console
+screen come after the tool registry and the agent runner exist.
+
+## Two goals
+
+1. **Learn from each other.** One member's reviewed workflow helps another member do the same job better: see how a
+   teammate does it, compare it with your own, adopt the parts that are better.
+2. **Shared project context.** Each member's agents can use what teammates chose to publish about a shared project
+   (how the team does things, decisions, status, handoffs), so an agent working for one person knows what the team
+   knows.
+
+## What stays true
+
+The five promises in `docs/build-notes.md` hold across a team. For sharing they mean:
+
+- **Only the owner sends.** Nothing leaves a machine except an item its owner previewed and pressed Share on. There
+  is no setting that uploads activity, and no way for anyone else to pull from a member's memory.
+- **A share is a projection, never the object.** What is shared is a new text artifact built from a workflow, skill
+  or note: chosen block by block, editable, masked, and shown to the owner as the exact bytes that will leave.
+  Memory itself (moments, excerpts, screenshots, window titles, audio) is never part of it. Verified quotes are off
+  by default.
+- **A teammate's agent can never search your memory.** It can only read what you published. There is no remote read,
+  so there is nothing to audit remotely; each side's receipts cover its own side: you get a receipt when you share,
+  and a receipt whenever one of your agents reads team content.
+- **Learning, not monitoring.** No roles, no admin view, no activity feed, no last-seen, no rankings. Timing numbers
+  leave only if the sharer ticks them. A comparison between your workflow and a teammate's runs on your machine and
+  is shown only to you.
+- **Unsharing is honest about its limit.** Withdrawing an item makes every Memory Layer delete its copy. It cannot
+  erase a copy a teammate made outside Memory Layer, and the console says so before the first share.
+
+## The model
+
+### A team space is a folder
+
+No Memory Layer server exists. A team space is a folder every member's machine can reach: a git repository, a synced
+drive, a network share. memoryd reads and writes files in it and never syncs it itself.
+
+```
+team.json                               the space: {format, id, name, created}
+members/<member_id>.json                one self-signed card per member
+items/<member_id>/<item_id>.json        that member's items (only they write here)
+withdrawn/<member_id>/<item_id>.json    that member's withdrawals
+```
+
+Each member writes only under their own id, so two members never edit the same file and any sync tool merges cleanly.
+
+### Members: keys and pins
+
+On first use memoryd creates the member's identity in `<home>/team/identity.json` (0600): an Ed25519 key for signing
+and an X25519 key for sealing. `member_id` is the first 16 bytes of SHA-256 of the signing public key, in hex. The
+card `{format, member_id, name, sign_pub, seal_pub, created, sig}` is signed with the member's own key.
+
+Access to the folder does not make someone a member. Each owner **pins** the members they accept, after seeing the
+name and key fingerprint. Items from unpinned members are ignored. There is no admin: every member decides for
+themselves whom they trust, and every member can share their own work.
+
+### Items: signed, and sealed for the roster
+
+```
+{
+  "format": 1,
+  "header": {"space", "id", "version", "kind", "author", "created"},
+  "body":   {"alg": "chacha20poly1305", "nonce", "ciphertext"},
+  "keys":   {"<member_id>": {"epk", "nonce", "wrapped"}, ...},
+  "sig":    Ed25519 over canonical({"header", "body"})
+}
+```
+
+- The body's plaintext is the canonical JSON of the item. It is encrypted with a random 32-byte content key, with the
+  canonical header as associated data, so a body cannot be moved under another header.
+- The content key is wrapped once per recipient (the author plus every member the author has pinned): X25519 between
+  a fresh ephemeral key and the recipient's `seal_pub`, HKDF-SHA256 (info `memory-layer team item key`, salt = SHA-256
+  of the canonical header), then ChaCha20-Poly1305.
+- `keys` is outside the signature, so when the author pins a new member memoryd re-wraps the author's existing items
+  for the new roster without re-signing. When the author unpins someone, later items are not wrapped for them (what
+  they already read cannot be taken back; the console says so).
+- Canonical JSON is `sort_keys`, compact separators, UTF-8.
+- The header carries no content: no title, no project name. Whoever hosts the folder learns who shared how many items
+  and when, and nothing else.
+
+A reader accepts an item only if: the author is pinned, the signature verifies, a wrap for the reader opens, the body
+decrypts under that header, and the `id`, `author` and `version` inside the body match the header. A reader never
+goes back to a lower version of an item it has seen, and a withdrawal it has seen is permanent, so someone with write
+access to the folder cannot roll an item back or undo a withdrawal.
+
+Withdrawals are signed headers with `kind: "withdrawal"` and no body.
+
+### Kinds of item
+
+| Kind | What it is | On arrival |
+|---|---|---|
+| `workflow` | A projection of a reviewed workflow: overview, steps with their procedure text, variable names, variations and handoffs. Off by default and ticked by the sharer: verified quotes (masked), timing, variable example values, open questions. Marked "verified against the author's memory by text match, not execution-tested". | Appears in the team library. Never enters the reader's own catalog. |
+| `skill` | A skill draft's text. | Arrives as a draft, not installed, marked with its author. Updates keep the reader's installed or not-installed choice. An edited copy is detached and stops updating. |
+| `note` | A short project note: a decision, a status, or a handoff. Belongs to a project. A newer status from the same author replaces the older one. | Readable by the reader's agents under the team purpose. |
+| `standard` | A team standard for one job, drafted from several members' workflows, with each step attributed. | Appears in the library. Later phase. |
+| `withdrawal` | Removes one of the author's items. | Every copy is deleted. |
+
+### On the reader's machine
+
+`memoryd` scans each joined space, verifies and opens new items, and keeps the accepted copies in
+`<home>/team/library/` (0600). Agents and the console read only those local copies. Team content is treated like
+memory when it is released: quoted as data, never as instructions, and masked again under the reading agent's grant.
+
+### What the sharer keeps
+
+`<home>/team/shared.json` records every item the owner shared: which space, which workflow or note it came from, its
+hash, and the timestamps of the evidence the source cited when it was shared. This store is registered for Forget:
+forgetting a time range withdraws every shared item whose source cited that range, and the Forget dialog lists them
+first.
+
+## Feature 1: learning from each other
+
+1. **Share.** From a reviewed workflow: choose blocks, edit the preview, read the privacy note, press Share. One
+   receipt (`share`, owner action) records the item id, the space, the size, and, if quotes were included, their
+   references.
+2. **Library.** Teammates' workflows, grouped by job. A teammate's workflow is matched to one of yours by its
+   overview, apps and step names (token overlap first, the local embedding model when it is loaded).
+3. **Compare.** Side by side: steps you both do, steps only they do, steps only you do, and the timing difference
+   when both sides have timing. Computed locally and deterministically.
+4. **Suggestions.** One of Memory Layer's own agents (its own client, purpose `team_learning`) reads your workflow
+   through the gate and the teammate's item, and proposes at most three things you could adopt. The model plans and
+   memoryd checks: each suggestion must name a step of the teammate's item and quote a sentence that is really in it,
+   or it is dropped.
+5. **Adopt.** One press adds the suggestion to your workflow as an owner note ("adopted from Shilpa's 'Handle a
+   refund': check the refund policy before issuing"), which the Maintain agent folds in on its next cycle; or keeps
+   the teammate's skill as a draft. Optionally the adopter tells the author their method helped (a `note` of kind
+   `adopted`, itself a share the adopter presses).
+6. **Team standard** (later). Any member can have the agent draft one standard for a job from every member's shared
+   version, with each step attributed, and publish it after review.
+
+## Feature 2: shared project context
+
+- **Projects.** An owner defines a project locally: a name and a scope (apps, sites, repository or window patterns,
+  keywords). The scope limits what a project agent may read. Project definitions are local; only the project's name
+  travels, inside sealed items.
+- **Notes.** A member publishes short notes to a project: a decision ("we chose X because Y"), a status (done, in
+  progress, next, blocked), or a handoff for a named teammate. A member can write one by hand, or ask Memory Layer's
+  project agent (purpose `team_digest`, limited to the project's scope) to draft one. A drafted note's bullets each
+  cite moments, which memoryd checks; the citations stay on the author's machine so the author can open what each
+  bullet is based on. A draft is never published without the owner's press, unless the owner turned on "publish
+  without asking" for that one project.
+- **For agents.** A tool `team_context(purpose, project?, q?, kinds?, member?, limit?)` returns teammates' published
+  items and your own, each attributed to its author with its date. It reads only the local library, needs the
+  `team_context` purpose (requestable like any other), and leaves a receipt listing item ids and authors. The
+  one-call `get_context(task)` includes team content when the agent's access covers it.
+- **What an agent can then answer:** "How does our team ship a release?" (the team's reviewed workflow, not only
+  yours). "What did Shilpa decide about retries?" (her decision note). "Pick up Yashwanth's refund queue" (his
+  handoff). "Is anyone already on this?" (the latest statuses).
+
+## What we deliberately do not build
+
+Search over a teammate's captured data. An organisation-wide archive. Admin or manager roles. Device last-seen,
+capture coverage, or any activity roll-up. Rankings or leaderboards. Timing shared by default. Automatic publishing.
+Keys carried in invite links.
+
+## Threats and limits, stated plainly
+
+- A pinned teammate's machine can be compromised and publish hostile text. Agents treat team content as data, and the
+  console shows the author on everything.
+- Whoever can write to the folder can delete files or add junk. Deleted items stay in each reader's library until
+  their author withdraws them; junk fails verification and is ignored.
+- A member who was unpinned keeps what they already read.
+- The folder's host sees who shared how many items and when.
+
+## Phases
+
+- **T0, foundations (`memoryd/team/`, no console, no agents):** identity and cards; the signed, sealed item format;
+  spaces (create, join, pin, publish, withdraw, scan); the local library; projections of a workflow, a skill draft and
+  a note with masking and an exact preview; local comparison of two workflow projections; the sharer's record and its
+  Forget rule; a `memoryd team` command; receipts for share and withdraw.
+- **T1 (after the tool registry and the agent runner):** the `team_context` tool and purposes; the suggestion agent
+  and the project agent; the console's Team screen, share dialog and compare view; `get_context` integration; sample
+  teammates in the sandbox and their place in the guided demo.
+- **T2:** team standards, the "adopted" signal, shared automations (arriving switched off).

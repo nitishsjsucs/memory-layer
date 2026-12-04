@@ -40,6 +40,40 @@ def secure_file(path: Path | str) -> None:
         pass
 
 
+def secure_tree(root: Path | str, skip: tuple[str, ...] = ()) -> int:
+    """Make a folder tree private (fixes installs made before modes were enforced): folders 0700, files lose every
+    group and other bit (the owner's own bits, such as execute, stay). Symlinks are not followed. A folder named in
+    `skip` (relative to root) is made 0700 but not entered. Returns how many modes were changed."""
+    root = secure_dir(root)
+    changed = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        here = Path(dirpath)
+        for name in list(dirnames):
+            p = here / name
+            if p.is_symlink():
+                dirnames.remove(name)
+                continue
+            changed += _chmod_if(p, lambda m: DIR_MODE)
+            if p.relative_to(root).as_posix() in skip:
+                dirnames.remove(name)
+        for name in filenames:
+            p = here / name
+            if not p.is_symlink():
+                changed += _chmod_if(p, lambda m: m & 0o700)
+    return changed
+
+
+def _chmod_if(p: Path, want) -> int:
+    try:
+        mode = p.lstat().st_mode & 0o777
+        if want(mode) != mode:
+            p.chmod(want(mode))
+            return 1
+    except OSError:  # not ours, or gone: nothing to fix
+        pass
+    return 0
+
+
 def write_atomic(path: Path | str, data: str | bytes, mode: int = FILE_MODE) -> None:
     """Replace `path` with `data` so a crash or power loss leaves either the old file or the new one, never a torn one."""
     p = Path(path)

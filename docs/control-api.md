@@ -22,7 +22,7 @@ Agents never use this API; they use MCP at `/mcp`.
   "policy": {"version": 1, "sha256": "3f9a1c2b7d10"},
   "index": {"moments": 16, "by_source": {"screen": 12, "audio": 3, "input": 1},
             "first": "2026-12-02T17:12:04Z", "last": "2026-12-02T23:01:09Z",
-            "last_ingest": "2026-12-02T23:30:00Z", "excluded_total": 1},
+            "last_ingest": "2026-12-02T23:30:00Z", "excluded_total": 1, "merged_total": 4},
   "capture": {"ok": true, "url": "http://127.0.0.1:3030", "error": null, "recording": {"screen": true, "audio": true}},
   "consent_pending": 1, "agents": 2, "receipts": 9,
   "resources": {"memoryd": {"cpu_pct": 0.4, "cpu_pct_machine": 0.05, "rss_mb": 61.2},
@@ -31,6 +31,8 @@ Agents never use this API; they use MCP at `/mcp`.
 ```
 
 `resources.capture` is `null` when the capture process cannot be found.
+`index` reads counters the index keeps up to date as it writes, plus two index lookups, so polling it every few
+seconds stays cheap however large the index grows.
 
 `POST /v1/pause` body `{"minutes": 15}` (or `{"minutes": null}` = until resumed) →
 `{"paused": true, "paused_until": "…Z" | null, "capture": {"recording": {"screen": false, "audio": false}, "error": null}}`.
@@ -45,8 +47,11 @@ A timed pause restarts recording when it runs out. memoryd checks every 5 second
 restarts the recording it stopped itself. Audio devices can take a couple of seconds to come back.
 
 `POST /v1/forget` body `{"last_minutes": 60}` or `{"from": "…Z", "to": "…Z"}` →
-`{"from", "to", "index": {"moments": 12, "by_source": {…}}, "capture": {"frames_deleted": 40, …} | null, "capture_error": null | "…", "receipt_id": 31}`.
+`{"from", "to", "index": {"moments": 12, "by_source": {…}, "scrubbed": true}, "capture": {"frames_deleted": 40, …} | null, "capture_error": null | "…", "receipt_id": 31}`.
 - It permanently deletes the range from memory.sqlite (moments, chunks, vectors) and from the capture service.
+- The deleted text is gone from the files too (zeroed pages, full-text terms removed, write-ahead log truncated).
+  `scrubbed: false` means a reader held the write-ahead log for 10 s; memoryd truncates it on its next ingest pass.
+- `memoryd forget` in the terminal calls this route on the running memoryd (with `run/console.token`).
 - The range is remembered, so ingest never re-imports it, even when the capture service could not delete its copy (`capture_error`).
 - One receipt (tool `forget`, client `owner`) records the range and the counts.
 - The workflow side goes too, counted under `index.workflow_citations` (`workflows`, `deleted`, `drafts`, `notes`,

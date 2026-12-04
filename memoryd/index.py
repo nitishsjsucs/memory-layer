@@ -3,16 +3,27 @@
 Moments carry Pensieve-style metadata columns (source, ts, app, window, url, domain, speaker) so the
 scope compiler can express a grant as plain SQL predicates. Text is split into chunks of at most
 CHUNK_CHARS characters; the chunk is the unit agents receive, which bounds every snippet.
-Text is stored after ingest-time redaction, and excluded moments are never stored.
+Text, window titles, URLs and speaker names are stored after ingest-time redaction, and excluded moments are never
+stored.
+
+Forget is true down to the bytes. Deleted rows are zeroed in place (`PRAGMA secure_delete`), the full-text index removes
+a deleted chunk's terms from its pages at once (FTS5 `secure-delete`) instead of leaving them until a merge, and
+`scrub()` truncates the WAL, which still holds the page versions from before the delete. Every deletion path (Forget,
+retention, an exclusion purge) ends with a scrub; `upgrade()` brings an index written by an older memoryd to the same
+state once (masks its old rows, rebuilds the full-text index, VACUUMs away free pages).
 """
 
 from __future__ import annotations
 
 import json
 import re
+import sqlite3
+import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
 
 from .capture import Moment
 from .db import Database, from_us, iso, to_us
@@ -78,7 +89,37 @@ CREATE TABLE IF NOT EXISTS cursors(
   last_added   INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS counters(key TEXT PRIMARY KEY, n INTEGER NOT NULL);
 """
+
+# Kept by triggers so the status the console polls every few seconds reads a handful of rows instead of scanning
+# every moment. Created after the column upgrades in MemoryIndex.__init__, because they name `merged`.
+COUNTER_TRIGGERS = """
+CREATE TRIGGER IF NOT EXISTS moments_count_ai AFTER INSERT ON moments BEGIN
+  UPDATE counters SET n = n + 1 WHERE key = 'moments:' || new.source;
+END;
+CREATE TRIGGER IF NOT EXISTS moments_count_ai_merged AFTER INSERT ON moments WHEN new.merged <> 0 BEGIN
+  UPDATE counters SET n = n + new.merged WHERE key = 'merged';
+END;
+CREATE TRIGGER IF NOT EXISTS moments_count_ad AFTER DELETE ON moments BEGIN
+  UPDATE counters SET n = n - 1 WHERE key = 'moments:' || old.source;
+  UPDATE counters SET n = n - old.merged WHERE key = 'merged' AND old.merged <> 0;
+END;
+CREATE TRIGGER IF NOT EXISTS moments_count_au AFTER UPDATE OF merged ON moments WHEN new.merged <> old.merged BEGIN
+  UPDATE counters SET n = n + new.merged - old.merged WHERE key = 'merged';
+END;
+"""
+SOURCES = ("screen", "audio", "input")
+
+# 2: window titles, URLs and speakers masked at ingest; full-text secure-delete; the file scrubbed once.
+STORAGE_VERSION = 2
+WINDOW_LIMIT = 20000  # most moments one window read returns (the newest are kept)
+CLASSIFY_LIMIT = 5000  # most moments the lens classifies (the newest are kept)
+WITHHELD_CAP = 1000  # the receipt's withheld count stops here and says "at least"
+# FTS5 secure-delete rewrites the pages of every term of a deleted chunk: about 1 ms per moment at 100k moments. Past
+# this many chunks one merge of the whole full-text index is cheaper (about 0.3 s at 100k), so a big retention or
+# exclusion purge does not hold the write lock for minutes. Both leave no deleted term in any page.
+FTS_SECURE_MAX_CHUNKS = 1000
 
 STOPWORDS = set(
     "a an and are as at be but by can could did do does for from had has have how i if in into is it its "
@@ -144,6 +185,31 @@ class Hit:
     score: float
 
 
+@dataclass(frozen=True)
+class Window:
+    """A bounded read of a time window, oldest first.
+
+    When the window holds more than the limit, `truncated` is set and one end is left out: with kept="newest" (the
+    default) nothing before `cutoff` was read; with kept="oldest" (a forward page from the window's start) nothing
+    after it. A caller that reports on the read (a receipt, the lens) should say so.
+    """
+
+    items: list
+    truncated: bool
+    kept: str = "newest"
+    cutoff: datetime | None = None
+
+    @property
+    def moments(self) -> list[Moment]:
+        return self.items
+
+
+class Withheld(Counter):
+    """Matches outside the scope, by first failed rule. `capped`: counting stopped at the cap, so it is "at least"."""
+
+    capped: bool = False
+
+
 def _row_to_stored(r) -> Stored:
     return Stored(
         id=r["id"],
@@ -201,12 +267,44 @@ def new_lines(old: str, new: str) -> list[str]:
 
 class MemoryIndex:
     def __init__(self, path):
-        self.db = Database(path, SCHEMA, on_connect=_load_vec)
+        fresh = str(path) == ":memory:" or not Path(path).exists() or Path(path).stat().st_size == 0
+        self.db = Database(path, SCHEMA, on_connect=_load_vec, secure_delete=True)
+        if fresh:  # written by this version from the first byte: nothing to upgrade
+            self.set_meta("storage_version", str(STORAGE_VERSION))
         cols = {r[1] for r in self.db.conn().execute("PRAGMA table_info(moments)")}
         if "last_ts" not in cols:  # indexes created before merging existed
             self.db.conn().execute("ALTER TABLE moments ADD COLUMN last_ts INTEGER")
             self.db.conn().execute("ALTER TABLE moments ADD COLUMN merged INTEGER NOT NULL DEFAULT 0")
         self.db.conn().execute("CREATE INDEX IF NOT EXISTS moments_window_ts ON moments(source, app_lc, window_lc, ts)")
+        self.fts_secure = self._fts_secure_delete()
+        self._init_counters()
+        self.scrub_pending = False  # a scrub could not truncate the WAL (a reader held on); the next ingest pass retries
+
+    def _fts_secure_delete(self) -> bool:
+        """Turn on FTS5 secure-delete (stored in the table's config, so once is enough). Without it a deleted chunk's
+        terms stay in the index pages until a merge. False on SQLite older than 3.42: `scrub()` then optimizes instead."""
+        c = self.db.conn()
+        row = c.execute("SELECT v FROM chunks_fts_config WHERE k = 'secure-delete'").fetchone()
+        if row is not None and int(row[0]):
+            return True
+        try:
+            c.execute("INSERT INTO chunks_fts(chunks_fts, rank) VALUES ('secure-delete', 1)")
+            return True
+        except sqlite3.OperationalError:
+            return False
+
+    def _init_counters(self) -> None:
+        """Create the status counters, counting once from the rows when they are new (or were reset)."""
+        c = self.db.conn()
+        c.executescript(COUNTER_TRIGGERS)
+        if self.get_meta("counters") == "1":
+            return
+        with self.db.tx(immediate=True) as c:  # the triggers exist now, so no write between count and flag is missed
+            c.execute("DELETE FROM counters")
+            c.executemany("INSERT INTO counters(key, n) VALUES (?, (SELECT count(*) FROM moments WHERE source = ?))",
+                          [(f"moments:{src}", src) for src in SOURCES])
+            c.execute("INSERT INTO counters(key, n) VALUES ('merged', (SELECT coalesce(sum(merged), 0) FROM moments))")
+            c.execute("INSERT INTO meta(key, value) VALUES ('counters', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value")
 
     def _append_lines(self, c, mid: int, text: str, lines: list[str], meta: str) -> str:
         """Append new lines to a stored moment as extra chunks (indexed and embedded like any chunk)."""
@@ -221,18 +319,26 @@ class MemoryIndex:
         return text
 
     # ------------------------------------------------------------------ writes
-    def add(self, moments: list[Moment], now: datetime | None = None, merge_similarity: float | None = None) -> tuple[int, int, int]:
+    def add(self, moments: list[Moment], now: datetime | None = None, merge_similarity: float | None = None,
+            counts: dict | None = None) -> tuple[int, int, int]:
         """Insert moments (already redacted and exclusion-checked). Returns (added, duplicates, merged).
 
         With `merge_similarity`, a screen or input moment whose words overlap at least that much (Jaccard) with the
         latest moment of the same app and window from the previous 10 minutes is merged into it: only its new lines
         are appended, and the span (last_ts) is extended. Its ref is remembered, so re-reads stay duplicates.
+
+        Moments inside a forgotten range are skipped, checked inside this write transaction: a page fetched from the
+        capture service before a Forget can never land after it. `counts["forgotten"]` is increased by how many.
         """
         now_us = to_us(now or datetime.now(timezone.utc))
-        added = dup = merged = 0
-        with self.db.tx() as c:
+        added = dup = merged = skipped = 0
+        with self.db.tx(immediate=True) as c:  # the write lock first, so the forgotten ranges read next are current
+            ranges = self.forgotten()
             for m in moments:
                 if not m.text.strip():
+                    continue
+                if ranges and self.is_forgotten(m.ts, ranges):
+                    skipped += 1
                     continue
                 if c.execute("SELECT 1 FROM moments WHERE ref = ? UNION ALL SELECT 1 FROM merged_refs WHERE ref = ? LIMIT 1", (m.ref, m.ref)).fetchone():
                     dup += 1
@@ -261,6 +367,8 @@ class MemoryIndex:
                 for i, piece in enumerate(chunk_text(m.text)):
                     c.execute("INSERT INTO chunks(moment_id, seq, text, meta) VALUES (?,?,?,?)", (mid, i, piece, meta))
                 added += 1
+        if counts is not None and skipped:
+            counts["forgotten"] = counts.get("forgotten", 0) + skipped
         return added, dup, merged
 
     def compact(self, merge_similarity: float = 0.9) -> dict:
@@ -301,16 +409,41 @@ class MemoryIndex:
                 "chunks_before": before_c, "chunks_after": after_c}
 
     def purge_excluded(self, ex: Exclusions) -> int:
-        """Delete stored moments that match the exclusions (run when the exclusion rules change)."""
+        """Delete stored moments that match the exclusions (run when the exclusion rules change), down to the bytes."""
         clause = exclusion_clause(ex)
         if clause is None:
             return 0
-        with self.db.tx() as c:
+        with self.db.tx(immediate=True) as c:
             ids = [r[0] for r in c.execute(f"SELECT m.id FROM moments m WHERE NOT ({clause.sql})", clause.params)]
             self._delete_ids(c, ids)
+        if ids:
+            self.scrub()
         return len(ids)
 
     def _delete_ids(self, c, ids: list[int], keep_refs: bool = False) -> None:
+        """Delete moments with their chunks, vectors and (unless kept) merged refs, inside the caller's transaction."""
+        if not ids:
+            return
+        bulk = self.fts_secure and self._chunk_count(c, ids) > FTS_SECURE_MAX_CHUNKS
+        if bulk:  # plain deletes now, then one merge drops them from every page (all inside this transaction)
+            c.execute("INSERT INTO chunks_fts(chunks_fts, rank) VALUES ('secure-delete', 0)")
+        self._delete_rows(c, ids, keep_refs)
+        if bulk:
+            c.execute("INSERT INTO chunks_fts(chunks_fts, rank) VALUES ('secure-delete', 1)")
+            c.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('optimize')")
+
+    @staticmethod
+    def _chunk_count(c, ids: list[int]) -> int:
+        n = 0
+        for i in range(0, len(ids), 500):
+            part = ids[i: i + 500]
+            n += c.execute(f"SELECT count(*) FROM chunks WHERE moment_id IN ({','.join('?' * len(part))})", part).fetchone()[0]
+            if n > FTS_SECURE_MAX_CHUNKS:
+                break
+        return n
+
+    @staticmethod
+    def _delete_rows(c, ids: list[int], keep_refs: bool) -> None:
         for i in range(0, len(ids), 500):
             part = ids[i: i + 500]
             qs = ",".join("?" * len(part))
@@ -322,7 +455,8 @@ class MemoryIndex:
 
     def delete_range(self, start: datetime, end: datetime) -> dict:
         """Delete every moment in [start, end] (with its chunks and vectors) and remember the range as forgotten,
-        so ingest never brings it back even if the capture service still holds a copy."""
+        so ingest never brings it back even if the capture service still holds a copy. Then scrub, so the text is gone
+        from the files too; `scrubbed` False means a reader held the WAL and the next ingest pass finishes the job."""
         with self.db.tx(immediate=True) as c:
             rows = c.execute("SELECT id, source FROM moments WHERE ts <= ? AND coalesce(last_ts, ts) >= ?",
                              (to_us(end), to_us(start))).fetchall()  # any moment whose span overlaps the range
@@ -331,7 +465,55 @@ class MemoryIndex:
             ranges.append((to_us(start), to_us(end)))
             c.execute("INSERT INTO meta(key, value) VALUES ('forgotten', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                       (json.dumps(sorted(ranges)),))
-        return {"moments": len(rows), "by_source": dict(Counter(r[1] for r in rows))}
+        return {"moments": len(rows), "by_source": dict(Counter(r[1] for r in rows)), "scrubbed": self.scrub()}
+
+    def scrub(self) -> bool:
+        """Make deleted rows unrecoverable from memory.sqlite, -wal and -shm.
+
+        The deletes already zeroed table, index and freed pages (secure_delete) and removed the chunks' terms from the
+        full-text pages (FTS5 secure-delete). What is left is the WAL, which still holds the page versions written before
+        the delete; a truncating checkpoint copies the current pages home and cuts the WAL to zero bytes. The -shm file
+        only maps page numbers to WAL frames and never holds content.
+        """
+        try:
+            if not self.fts_secure:  # old SQLite: merge every segment, which drops deleted entries
+                with self.db.tx(immediate=True) as c:
+                    c.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('optimize')")
+            ok = self.db.checkpoint()
+        except sqlite3.Error:  # the delete itself has committed; never turn it into a failure, retry the scrub later
+            ok = False
+        self.scrub_pending = not ok
+        return ok
+
+    def upgrade(self, mask: Callable[[str | None, str | None, str | None], tuple[str | None, str | None, str | None]]) -> dict | None:
+        """Bring an index written by an older memoryd up to STORAGE_VERSION, once. None when it already is.
+
+        `mask(window, url, speaker)` returns the values as ingest now stores them. Old rows are masked in place, the
+        full-text index is rebuilt (its pages held the old window titles, and the terms of chunks deleted before
+        secure-delete was on), and VACUUM rewrites the file so free pages from earlier deletes are gone too.
+        """
+        if int(self.get_meta("storage_version") or 1) >= STORAGE_VERSION:
+            return None
+        t0 = time.perf_counter()
+        changed = 0
+        with self.db.tx(immediate=True) as c:
+            for mid, app, window, url, speaker in c.execute("SELECT id, app, window, url, speaker FROM moments").fetchall():
+                w, u, sp = mask(window, url, speaker)
+                if (w, u, sp) == (window, url, speaker):
+                    continue
+                changed += 1
+                c.execute("UPDATE moments SET window = ?, window_lc = ?, url = ?, domain = ?, speaker = ? WHERE id = ?",
+                          (w, (w or "").lower(), u, domain_of(u), sp, mid))
+                meta = " ".join(v for v in (app, w, domain_of(u), sp) if v)
+                c.execute("UPDATE chunks SET meta = ? WHERE moment_id = ?", (meta, mid))
+            c.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')")
+        try:
+            self.db.conn().execute("VACUUM")
+        except sqlite3.OperationalError as e:  # locked by another process: start anyway, and redo the upgrade next start
+            return {"moments_masked": changed, "scrubbed": self.scrub(), "vacuumed": False, "error": str(e),
+                    "seconds": round(time.perf_counter() - t0, 1)}
+        self.set_meta("storage_version", str(STORAGE_VERSION))
+        return {"moments_masked": changed, "scrubbed": self.scrub(), "vacuumed": True, "seconds": round(time.perf_counter() - t0, 1)}
 
     def forgotten(self) -> list[tuple[int, int]]:
         raw = self.get_meta("forgotten")
@@ -348,6 +530,8 @@ class MemoryIndex:
         with self.db.tx(immediate=True) as c:
             ids = [r[0] for r in c.execute("SELECT id FROM moments WHERE ts < ?", (cutoff,))]
             self._delete_ids(c, ids)
+        if ids:
+            self.scrub()
         return len(ids)
 
     def sync_exclusions(self, ex: Exclusions) -> int:
@@ -378,6 +562,14 @@ class MemoryIndex:
         )
 
     # ------------------------------------------------------------------ scoped reads (agents, lens)
+    def _chunk_floor(self, start: datetime) -> int:
+        """The lowest chunk id of any moment at or after `start`. A full-text match below it cannot be in the window, so
+        FTS5 skips those doclist entries instead of joining every match from all time. A pure speed-up: bm25 still
+        uses the whole index's statistics. (INDEXED BY: without it the planner walks every row in id order for min().)"""
+        r = self.db.conn().execute("SELECT min(c.id) FROM moments m INDEXED BY moments_ts JOIN chunks c ON c.moment_id = m.id "
+                                   "WHERE m.ts >= ?", (to_us(start),)).fetchone()
+        return r[0] if r[0] is not None else 1 << 62
+
     def scoped_search(self, scope: CompiledScope, fts: str | None, limit: int) -> list[Hit]:
         """Best chunks inside the scope. The scope is part of the WHERE clause, so it applies before ranking and LIMIT."""
         c = self.db.conn()
@@ -385,9 +577,9 @@ class MemoryIndex:
             sql = (
                 f"SELECT c.id AS chunk_id, c.text AS chunk_text, bm25(chunks_fts, {BM25_WEIGHTS[0]}, {BM25_WEIGHTS[1]}) AS score, {_MOMENT_COLS} "
                 "FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid JOIN moments m ON m.id = c.moment_id "
-                f"WHERE chunks_fts MATCH ? AND {scope.where} ORDER BY score, m.ts DESC LIMIT ?"
+                f"WHERE chunks_fts MATCH ? AND chunks_fts.rowid >= ? AND {scope.where} ORDER BY score, m.ts DESC LIMIT ?"
             )
-            rows = c.execute(sql, [fts, *scope.params, limit]).fetchall()
+            rows = c.execute(sql, [fts, self._chunk_floor(scope.start), *scope.params, limit]).fetchall()
         else:  # no usable keywords: most recent moments in scope
             sql = (
                 f"SELECT c.id AS chunk_id, c.text AS chunk_text, 0.0 AS score, {_MOMENT_COLS} "
@@ -398,65 +590,123 @@ class MemoryIndex:
         return [Hit(_row_to_stored(r), r["chunk_id"], r["chunk_text"], r["score"]) for r in rows]
 
     # ------------------------------------------------------------------ vectors
-    def embed_pending(self, embedder, batch: int = 64, max_batches: int = 1000) -> int:
-        """Embed chunks that have no vector for this embedder's model yet. Returns how many were embedded."""
+    def embed_pending(self, embedder, batch: int = 32, max_batches: int | None = None, budget_s: float | None = None,
+                      stop: Callable[[], bool] | None = None) -> int:
+        """Embed chunks that have no vector for this embedder's model yet. Returns how many vectors were stored.
+
+        Runs outside any lock, in small batches: the model runs with no transaction open, then one short transaction
+        stores the batch. A vector is stored only if its chunk still exists with the same text, so a Forget (or a
+        reused chunk id) between reading and storing never leaves a vector derived from deleted text. Stops after
+        `max_batches`, after `budget_s` seconds, or when `stop()` says so; the rest waits for the next call.
+        """
         from .embed import pack
 
-        done = 0
-        for _ in range(max_batches):
+        done, t0, n = 0, time.perf_counter(), 0
+        skip = 0  # chunk ids below this were tried in this call (a vanished chunk is not retried forever)
+        while max_batches is None or n < max_batches:
+            if (stop is not None and stop()) or (budget_s is not None and time.perf_counter() - t0 >= budget_s):
+                break
+            n += 1
             rows = self.db.conn().execute(
                 "SELECT c.id, c.text FROM chunks c LEFT JOIN chunk_vecs v ON v.chunk_id = c.id AND v.model = ? "
-                "WHERE v.chunk_id IS NULL ORDER BY c.id LIMIT ?", (embedder.model, batch)).fetchall()
+                "WHERE v.chunk_id IS NULL AND c.id >= ? ORDER BY c.id LIMIT ?", (embedder.model, skip, batch)).fetchall()
             if not rows:
                 break
             vecs = embedder.embed_passages([r[1] for r in rows])
-            with self.db.tx() as c:
-                c.executemany("INSERT OR REPLACE INTO chunk_vecs(chunk_id, model, embedding) VALUES (?,?,?)",
-                              [(r[0], embedder.model, pack(v)) for r, v in zip(rows, vecs)])
-            done += len(rows)
+            with self.db.tx(immediate=True) as c:
+                cur = c.executemany(
+                    "INSERT OR REPLACE INTO chunk_vecs(chunk_id, model, embedding) "
+                    "SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM chunks WHERE id = ? AND text = ?)",
+                    [(r[0], embedder.model, pack(v), r[0], r[1]) for r, v in zip(rows, vecs)])
+                done += max(cur.rowcount, 0)
+            skip = rows[-1][0] + 1
         return done
 
     def vector_search(self, scope: CompiledScope, qvec, model: str, limit: int, max_distance: float = VECTOR_MAX_DISTANCE) -> list[Hit]:
         """Nearest chunks inside the scope, by cosine distance. The scope is in the WHERE clause, so it applies before
-        ranking, exactly as for keyword search. An exact scan over in-scope chunks (fast enough for one person's memory)."""
+        ranking, exactly as for keyword search. An exact scan over in-scope chunks (fast enough for one person's memory).
+
+        Each distance is computed once: the materialized CTE keeps only ids and distances, and the text and metadata
+        are read for the few rows that make the cut."""
         from .embed import pack
 
         sql = (
-            f"SELECT c.id AS chunk_id, c.text AS chunk_text, vec_distance_cosine(v.embedding, ?) AS score, {_MOMENT_COLS} "
-            "FROM chunk_vecs v JOIN chunks c ON c.id = v.chunk_id JOIN moments m ON m.id = c.moment_id "
-            f"WHERE v.model = ? AND {scope.where} AND vec_distance_cosine(v.embedding, ?) <= ? ORDER BY score, m.ts DESC LIMIT ?"
+            "WITH d AS MATERIALIZED ("
+            "  SELECT v.chunk_id AS chunk_id, m.ts AS ts, vec_distance_cosine(v.embedding, ?) AS score "
+            "  FROM chunk_vecs v JOIN chunks c ON c.id = v.chunk_id JOIN moments m ON m.id = c.moment_id "
+            f"  WHERE v.model = ? AND {scope.where}), "
+            "best AS MATERIALIZED (SELECT chunk_id, ts, score FROM d WHERE score <= ? ORDER BY score, ts DESC LIMIT ?) "
+            f"SELECT c.id AS chunk_id, c.text AS chunk_text, best.score AS score, {_MOMENT_COLS} "
+            "FROM best JOIN chunks c ON c.id = best.chunk_id JOIN moments m ON m.id = c.moment_id ORDER BY best.score, best.ts DESC"
         )
-        q = pack(qvec)
-        rows = self.db.conn().execute(sql, [q, model, *scope.params, q, max_distance, limit]).fetchall()
+        rows = self.db.conn().execute(sql, [pack(qvec), model, *scope.params, max_distance, limit]).fetchall()
         return [Hit(_row_to_stored(r), r["chunk_id"], r["chunk_text"], r["score"]) for r in rows]
 
     def vector_count(self, model: str) -> int:
         return self.db.conn().execute("SELECT count(*) FROM chunk_vecs WHERE model = ?", (model,)).fetchone()[0]
 
-    def withheld(self, scope: CompiledScope, fts: str) -> Counter:
-        """For the owner's receipt only: how many *matching* moments were outside the scope, by first failed rule.
+    def withheld(self, scope: CompiledScope, fts: str, cap: int = WITHHELD_CAP) -> Withheld:
+        """For the owner's receipt only: how many *matching* moments in the search's time window were outside the
+        scope, by first failed rule. Matches outside the time window are not counted (so `outside_time_window` no
+        longer appears). Counting stops at `cap` moments; then `capped` is set and the count means "at least".
 
         This is an audit count. Agents never see it; they get one fixed note when it is non-zero.
         """
         case_sql, case_params = scope.reason_case()
         sql = (
             "SELECT reason, count(*) FROM ("
-            f"  SELECT DISTINCT m.id, {case_sql} AS reason "
-            "  FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid JOIN moments m ON m.id = c.moment_id "
-            "  WHERE chunks_fts MATCH ?"
-            ") WHERE reason IS NOT NULL GROUP BY reason"
+            "  SELECT reason FROM ("
+            f"    SELECT DISTINCT m.id, {case_sql} AS reason "
+            "    FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid JOIN moments m ON m.id = c.moment_id "
+            "    WHERE chunks_fts MATCH ? AND chunks_fts.rowid >= ? AND m.ts BETWEEN ? AND ?"
+            "  ) WHERE reason IS NOT NULL LIMIT ?"
+            ") GROUP BY reason"
         )
-        return Counter({r[0]: r[1] for r in self.db.conn().execute(sql, [*case_params, fts])})
+        params = [*case_params, fts, self._chunk_floor(scope.start), to_us(scope.start), to_us(scope.end), cap]
+        out = Withheld({r[0]: r[1] for r in self.db.conn().execute(sql, params)})
+        out.capped = sum(out.values()) >= cap
+        return out
+
+    @staticmethod
+    def _window_where(scope: CompiledScope | None, start: datetime | None, end: datetime | None) -> tuple[str, list]:
+        if scope is not None:
+            return scope.where, list(scope.params)
+        return "m.ts BETWEEN ? AND ?", [to_us(start or datetime(1970, 1, 1, tzinfo=timezone.utc)), to_us(end or datetime.now(timezone.utc))]
+
+    def _bounded(self, cols: str, where: str, params: list, limit: int, keep: str) -> tuple[list, bool]:
+        """Rows of a window, oldest first, at most `limit`: the newest or the oldest ones, and whether some were left out."""
+        if keep not in ("newest", "oldest"):
+            raise ValueError("keep must be 'newest' or 'oldest'")
+        order = "DESC" if keep == "newest" else "ASC"
+        rows = self.db.conn().execute(f"SELECT {cols} FROM moments m WHERE {where} ORDER BY m.ts {order}, m.id {order} LIMIT ?",
+                                      [*params, limit + 1]).fetchall()
+        truncated = len(rows) > limit
+        rows = rows[:limit]
+        if keep == "newest":
+            rows.reverse()
+        return rows, truncated
+
+    def read_window(self, scope: CompiledScope | None = None, start: datetime | None = None, end: datetime | None = None,
+                    *, limit: int = WINDOW_LIMIT, keep: str = "newest") -> Window:
+        """Whole moments, oldest first: inside an agent's compiled scope, or (scope None) the owner's own range.
+
+        At most `limit`. When the window holds more, the newest are kept (or the oldest, for a forward page from the
+        window's start) and the Window says it was truncated and where it was cut, so a receipt can say so.
+        """
+        where, params = self._window_where(scope, start, end)
+        rows, truncated = self._bounded(_MOMENT_COLS, where, params, limit, keep)
+        moments = [_row_to_stored(r).moment for r in rows]
+        cutoff = (moments[0].ts if keep == "newest" else moments[-1].ts) if truncated and moments else None
+        return Window(moments, truncated, keep, cutoff)
 
     def moments_in(self, scope: CompiledScope | None = None, start: datetime | None = None, end: datetime | None = None,
-                   limit: int = 20000) -> list[Moment]:
-        """Whole moments, oldest first: inside an agent's compiled scope, or (scope None) the owner's own range."""
-        if scope is not None:
-            where, params = scope.where, list(scope.params)
-        else:
-            where, params = "m.ts BETWEEN ? AND ?", [to_us(start or datetime(1970, 1, 1, tzinfo=timezone.utc)), to_us(end or datetime.now(timezone.utc))]
-        rows = self.db.conn().execute(f"SELECT {_MOMENT_COLS} FROM moments m WHERE {where} ORDER BY m.ts LIMIT ?", [*params, limit]).fetchall()
-        return [_row_to_stored(r).moment for r in rows]
+                   limit: int | None = None) -> list[Moment]:
+        """`read_window(...).moments`, for existing callers. Without `limit`, up to WINDOW_LIMIT of the newest moments.
+        An explicit `limit` is a forward page from the window's start (the gate's read-forward-from-a-start), so the
+        oldest are kept. Use read_window to learn whether the read was truncated."""
+        if limit is None:
+            return self.read_window(scope, start, end).moments
+        return self.read_window(scope, start, end, limit=limit, keep="oldest").moments
 
     def moments_by_refs(self, refs) -> dict[str, Moment]:
         """Whole moments by ref, following merges (a merged grab's ref resolves to the moment it was merged into)."""
@@ -476,14 +726,18 @@ class MemoryIndex:
     def scope_ids(self, scope: CompiledScope) -> set[int]:
         return {r[0] for r in self.db.conn().execute(f"SELECT m.id FROM moments m WHERE {scope.where}", scope.params)}
 
-    def classify(self, scope: CompiledScope, start: datetime, end: datetime, limit: int = 5000) -> list[dict]:
-        """Every stored moment in [start, end] with visible/hidden and the first failed rule (the lens overlay)."""
+    def classify_window(self, scope: CompiledScope, start: datetime, end: datetime, limit: int = CLASSIFY_LIMIT) -> Window:
+        """Stored moments in [start, end] (the newest `limit`, oldest first) with visible/hidden and the first failed
+        rule (the lens overlay), and whether older ones were left out."""
         case_sql, case_params = scope.reason_case()
-        rows = self.db.conn().execute(
-            f"SELECT m.id, {case_sql} AS reason FROM moments m WHERE m.ts BETWEEN ? AND ? ORDER BY m.ts LIMIT ?",
-            [*case_params, to_us(start), to_us(end), limit],
-        )
-        return [{"id": r[0], "visible": r[1] is None, "reason": r[1]} for r in rows]
+        rows, truncated = self._bounded(f"m.id, m.ts, {case_sql} AS reason", "m.ts BETWEEN ? AND ?",
+                                        [*case_params, to_us(start), to_us(end)], limit, "newest")
+        items = [{"id": r[0], "visible": r[2] is None, "reason": r[2]} for r in rows]
+        return Window(items, truncated, "newest", from_us(rows[0][1]) if truncated and rows else None)
+
+    def classify(self, scope: CompiledScope, start: datetime, end: datetime, limit: int = CLASSIFY_LIMIT) -> list[dict]:
+        """`classify_window(...).items`, for existing callers."""
+        return self.classify_window(scope, start, end, limit).items
 
     # ------------------------------------------------------------------ owner reads (console)
     def owner_search(self, q: str | None, *, source: str | None = None, app: str | None = None,
@@ -523,9 +777,12 @@ class MemoryIndex:
         return total, [_row_to_stored(r) for r in rows]
 
     def stats(self) -> dict:
+        """Counts for the console's status (polled every few seconds): trigger-kept counters and two index lookups."""
         c = self.db.conn()
-        by_source = {r[0]: r[1] for r in c.execute("SELECT source, count(*) FROM moments GROUP BY source")}
-        first, last = c.execute("SELECT min(ts), max(ts) FROM moments").fetchone()
+        counters = {r[0]: r[1] for r in c.execute("SELECT key, n FROM counters")}
+        by_source = {k.split(":", 1)[1]: n for k, n in counters.items() if k.startswith("moments:") and n}
+        first = c.execute("SELECT min(ts) FROM moments").fetchone()[0]
+        last = c.execute("SELECT max(ts) FROM moments").fetchone()[0]
         cursors = {r[0]: {"last": iso(from_us(r[1])), "updated": iso(from_us(r[2])), "last_added": r[3]}
                    for r in c.execute("SELECT content_type, last_ts, updated_at, last_added FROM cursors")}
         last_ingest = max((v["updated"] for v in cursors.values()), default=None)
@@ -537,7 +794,7 @@ class MemoryIndex:
             "last_ingest": last_ingest,
             "cursors": cursors,
             "excluded_total": int(self.get_meta("excluded_total") or 0),
-            "merged_total": c.execute("SELECT coalesce(sum(merged), 0) FROM moments").fetchone()[0],
+            "merged_total": counters.get("merged", 0),
         }
 
     def add_excluded(self, n: int) -> None:
