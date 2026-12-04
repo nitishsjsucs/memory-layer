@@ -1,7 +1,7 @@
-import { useMemo, useState } from "react"
+import { memo, useMemo, useState } from "react"
 import { CircleCheck, Loader2, ReceiptText, ShieldCheck, TriangleAlert, X } from "lucide-react"
 import { api, type Decision, type Receipt, type VerifyResult } from "@/lib/api"
-import { useAppData } from "@/lib/app-data"
+import { useAgentName, useAgents, useAppState, useConnection } from "@/lib/app-data"
 import { DECISION_LABEL, fmtWhen, purposeLabel, reasonLabel } from "@/lib/format"
 import { navigate, useAsync, useRoute } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
@@ -10,12 +10,16 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { DecisionBadge, EmptyState, PageHeader } from "@/components/bits"
 import { ReceiptSheet } from "@/components/receipt-detail"
+import { ErrorBlock, LoadingRows, StaleNote } from "@/components/states"
 
 const DECISIONS: Decision[] = ["allow", "deny", "pending", "error"]
 
 export function ReceiptsView() {
   const route = useRoute()
-  const { status, error, agents, agentName } = useAppData()
+  const { online } = useConnection()
+  const agents = useAgents().data
+  const agentName = useAgentName()
+  const inLog = useAppState((s) => s.status?.receipts)
   const agent = route.query.get("agent") ?? "all"
   const decision = (route.query.get("decision") ?? "all") as Decision | "all"
   const setFilter = (k: "agent" | "decision", v: string) => {
@@ -23,19 +27,21 @@ export function ReceiptsView() {
     navigate("/receipts", next)
   }
 
-  const online = !!status && !error
   const list = useAsync(
-    () => api.receipts({ limit: 500, agent: agent === "all" ? undefined : agent, decision: decision === "all" ? undefined : decision }),
-    [agent, decision, status?.receipts],
-    { enabled: online },
+    () =>
+      api
+        .receipts({ limit: 500, agent: agent === "all" ? undefined : agent, decision: decision === "all" ? undefined : decision })
+        .then((d) => d.receipts),
+    [agent, decision],
+    { enabled: online, refreshOn: ["receipt"] },
   )
   const [open, setOpen] = useState<Receipt | null>(null)
   const [verifying, setVerifying] = useState(false)
   const [verify, setVerify] = useState<VerifyResult | { error: string } | null>(null)
 
   const agentIds = useMemo(() => {
-    const ids = new Set(agents.map((a) => a.id))
-    for (const r of list.data?.receipts ?? []) ids.add(r.client_id)
+    const ids = new Set((agents ?? []).map((a) => a.id))
+    for (const r of list.data ?? []) ids.add(r.client_id)
     if (agent !== "all") ids.add(agent)
     return [...ids].sort()
   }, [agents, list.data, agent])
@@ -51,7 +57,8 @@ export function ReceiptsView() {
     }
   }
 
-  const receipts = list.data?.receipts ?? []
+  const receipts = list.data ?? []
+  const filtered = agent !== "all" || decision !== "all"
 
   return (
     <div className="flex h-full flex-col gap-3 overflow-hidden px-6 pt-4 pb-5">
@@ -97,35 +104,35 @@ export function ReceiptsView() {
             ))}
           </SelectContent>
         </Select>
-        {(agent !== "all" || decision !== "all") && (
+        {filtered && (
           <Button variant="ghost" size="sm" onClick={() => navigate("/receipts")}>
             <X /> Clear
           </Button>
         )}
-        <span className="ml-auto text-xs text-muted-foreground tabular">
-          {list.loading && <Loader2 className="mr-1 inline size-3 animate-spin" />}
-          {receipts.length} shown{status ? ` · ${status.receipts} in the log` : ""}
+        <span className="ml-auto flex items-center gap-3 text-xs text-muted-foreground tabular">
+          <StaleNote state={list} />
+          {list.data && (
+            <span>
+              {receipts.length} shown{inLog != null ? ` · ${inLog} in the log` : ""}
+            </span>
+          )}
         </span>
       </div>
 
       <div className="min-h-0 flex-1 overflow-auto rounded-xl border bg-card shadow-xs">
-        {list.error && !error ? (
-          <EmptyState icon={TriangleAlert} title="Couldn't load receipts">
-            {list.error.message}
-          </EmptyState>
+        {list.error && !list.data ? (
+          <ErrorBlock title="Couldn't load receipts" error={list.error} onRetry={list.reload} />
+        ) : !list.data ? (
+          online ? <LoadingRows rows={6} label="Loading receipts" /> : <EmptyState icon={ReceiptText} title="Waiting for memoryd" />
         ) : receipts.length === 0 ? (
-          list.loading || !online ? (
-            <EmptyState icon={ReceiptText} title={online ? "Loading…" : "Waiting for memoryd"} />
-          ) : (
-            <EmptyState icon={ReceiptText} title={agent !== "all" || decision !== "all" ? "No receipts match these filters" : "No receipts yet"}>
-              Every time an agent asks for memory, memoryd writes a receipt here first.
-            </EmptyState>
-          )
+          <EmptyState icon={ReceiptText} title={filtered ? "No receipts match these filters" : "No receipts yet"}>
+            Every time an agent asks for memory, memoryd writes a receipt here first.
+          </EmptyState>
         ) : (
-          <Table>
+          <Table className={cn(list.stale && list.loading && "opacity-60")} aria-busy={list.loading || undefined}>
             <TableHeader className="sticky top-0 z-10 bg-card">
               <TableRow>
-                <TableHead className="w-14">Seq</TableHead>
+                <TableHead className="w-16">Receipt</TableHead>
                 <TableHead>Time</TableHead>
                 <TableHead>Agent</TableHead>
                 <TableHead>Purpose · tool</TableHead>
@@ -139,37 +146,7 @@ export function ReceiptsView() {
             </TableHeader>
             <TableBody>
               {receipts.map((r, i) => (
-                <TableRow key={r.seq} data-tour={i === 0 ? "receipt-latest" : undefined} className="cursor-pointer text-[12.5px]" onClick={() => setOpen(r)}>
-                  <TableCell className="font-mono text-xs text-muted-foreground tabular">{r.seq}</TableCell>
-                  <TableCell className="whitespace-nowrap tabular">{fmtWhen(r.ts)}</TableCell>
-                  <TableCell className="font-medium">{agentName(r.client_id)}</TableCell>
-                  <TableCell>
-                    {r.purpose ? purposeLabel(r.purpose) : ""}
-                    {r.tool !== "search_memory" && (
-                      <span className="font-mono text-xs text-muted-foreground">
-                        {r.purpose ? " · " : ""}
-                        {r.tool}
-                      </span>
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    <span className="inline-flex items-center gap-1.5">
-                      <DecisionBadge decision={r.decision} />
-                      {r.decision !== "allow" && <span className="text-xs text-muted-foreground">{reasonLabel(r.reason)}</span>}
-                    </span>
-                  </TableCell>
-                  <TableCell className="text-right tabular">{r.released.length || "—"}</TableCell>
-                  <TableCell className="text-right tabular">{r.withheld.count || "—"}</TableCell>
-                  <TableCell className="text-xs text-muted-foreground">
-                    {Object.entries(r.masked)
-                      .map(([k, n]) => `${k} ×${n}`)
-                      .join(", ") || "—"}
-                  </TableCell>
-                  <TableCell className="text-xs text-muted-foreground">
-                    {r.grant === "policy" ? "policy" : r.grant?.startsWith("consent:") ? "consent" : "—"}
-                  </TableCell>
-                  <TableCell className="text-right font-mono text-xs tabular">{r.latency_ms} ms</TableCell>
-                </TableRow>
+                <ReceiptRow key={r.seq} r={r} first={i === 0} name={agentName(r.client_id)} onOpen={setOpen} />
               ))}
             </TableBody>
           </Table>
@@ -181,23 +158,83 @@ export function ReceiptsView() {
   )
 }
 
+/** One receipt. The number is a real button (keyboard and screen readers); the whole row is also clickable with a mouse. */
+const ReceiptRow = memo(function ReceiptRow({
+  r,
+  first,
+  name,
+  onOpen,
+}: {
+  r: Receipt
+  first: boolean
+  name: string
+  onOpen: (r: Receipt) => void
+}) {
+  return (
+    <TableRow data-tour={first ? "receipt-latest" : undefined} className="cursor-pointer text-[12.5px]" onClick={() => onOpen(r)}>
+      <TableCell className="font-mono text-xs tabular">
+        <button
+          type="button"
+          className="rounded-sm text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+          onClick={(e) => {
+            e.stopPropagation()
+            onOpen(r)
+          }}
+          aria-label={`Open receipt ${r.seq}: ${name}, ${DECISION_LABEL[r.decision] ?? r.decision}, ${fmtWhen(r.ts)}`}
+        >
+          #{r.seq}
+        </button>
+      </TableCell>
+      <TableCell className="whitespace-nowrap tabular">{fmtWhen(r.ts)}</TableCell>
+      <TableCell className="font-medium">{name}</TableCell>
+      <TableCell>
+        {r.purpose ? purposeLabel(r.purpose) : ""}
+        {r.tool !== "search_memory" && (
+          <span className="font-mono text-xs text-muted-foreground">
+            {r.purpose ? " · " : ""}
+            {r.tool}
+          </span>
+        )}
+      </TableCell>
+      <TableCell>
+        <span className="inline-flex items-center gap-1.5">
+          <DecisionBadge decision={r.decision} />
+          {r.decision !== "allow" && <span className="text-xs text-muted-foreground">{reasonLabel(r.reason)}</span>}
+        </span>
+      </TableCell>
+      <TableCell className="text-right tabular">{r.released.length || "—"}</TableCell>
+      <TableCell className="text-right tabular">{r.withheld.count || "—"}</TableCell>
+      <TableCell className="text-xs text-muted-foreground">
+        {Object.entries(r.masked)
+          .map(([k, n]) => `${k} ×${n}`)
+          .join(", ") || "—"}
+      </TableCell>
+      <TableCell className="text-xs text-muted-foreground">
+        {r.grant === "policy" ? "policy" : r.grant?.startsWith("consent:") ? "consent" : "—"}
+      </TableCell>
+      <TableCell className="text-right font-mono text-xs tabular">{r.latency_ms} ms</TableCell>
+    </TableRow>
+  )
+})
+
 function VerifyBanner({ v, onClose }: { v: VerifyResult | { error: string }; onClose: () => void }) {
   const failed = "error" in v || !v.ok
   return (
     <div
+      role={failed ? "alert" : "status"}
       className={cn(
         "flex shrink-0 items-start gap-2.5 rounded-lg border px-3 py-2.5 text-[13px]",
         failed ? "border-bad-bd bg-bad-bg text-bad-fg" : "border-ok-bd bg-ok-bg text-ok-fg",
       )}
     >
-      {failed ? <TriangleAlert className="mt-0.5 size-4 shrink-0" /> : <CircleCheck className="mt-0.5 size-4 shrink-0" />}
+      {failed ? <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden /> : <CircleCheck className="mt-0.5 size-4 shrink-0" aria-hidden />}
       <div className="min-w-0 flex-1">
         {"error" in v ? (
           <p>Verification failed to run: {v.error}</p>
         ) : v.ok ? (
           <>
             <p className="font-medium">Chain intact · {v.count} receipts verified</p>
-            <p className="truncate font-mono text-[11px] opacity-80" title={v.head ?? ""}>
+            <p className="truncate font-mono text-xs opacity-80" title={v.head ?? ""}>
               head {v.head ?? "—"}
             </p>
           </>

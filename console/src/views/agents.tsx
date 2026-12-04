@@ -1,7 +1,7 @@
-import { useState } from "react"
+import { memo, useMemo, useState } from "react"
 import { Bot, Check, Clock, Eye, KeyRound, Loader2, Plus, ReceiptText, TriangleAlert } from "lucide-react"
-import { api, type Agent, type ConnectResult, type PolicyGrant } from "@/lib/api"
-import { useAction, useAppData } from "@/lib/app-data"
+import { api, isWorkflowAgent, type Agent, type ConnectResult, type PolicyGrant } from "@/lib/api"
+import { refreshAppData, runAction, useAgents, useConnection, usePolicy } from "@/lib/app-data"
 import { fmtAgo, fmtIn, fmtWhen, purposeLabel } from "@/lib/format"
 import { navigate, useNow } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
@@ -29,15 +29,22 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog"
 import { AgentAvatar, CopyButton, DecisionBadge, EmptyState, PageHeader, Pill, SectionLabel } from "@/components/bits"
+import { EndAccessButton } from "@/components/end-access"
+import { ErrorBlock, LoadingRows, StaleNote } from "@/components/states"
 
 export function AgentsView() {
-  const { agents, status, error } = useAppData()
+  const agentsState = useAgents()
+  const { online } = useConnection()
   const [connectOpen, setConnectOpen] = useState(false)
-  const online = !!status && !error
-  const own = agents.filter((a) => a.id.startsWith("workflow_"))
-  const sorted = agents
-    .filter((a) => !a.id.startsWith("workflow_"))
-    .sort((a, b) => (a.status === b.status ? a.name.localeCompare(b.name) : a.status === "active" ? -1 : 1))
+  const agents = useMemo(() => agentsState.data ?? [], [agentsState.data])
+  const own = useMemo(() => agents.filter((a) => isWorkflowAgent(a.id)), [agents])
+  const sorted = useMemo(
+    () =>
+      agents
+        .filter((a) => !isWorkflowAgent(a.id))
+        .sort((a, b) => (a.status === b.status ? a.name.localeCompare(b.name) : a.status === "active" ? -1 : 1)),
+    [agents],
+  )
 
   return (
     <div className="h-full overflow-y-auto px-6 pt-4 pb-6">
@@ -46,15 +53,26 @@ export function AgentsView() {
           title="Agents"
           description="Each agent has its own token and only the purposes you grant. Unknown agents are always denied."
           actions={
-            <Button size="sm" onClick={() => setConnectOpen(true)} disabled={!online}>
-              <Plus /> Connect agent
-            </Button>
+            <>
+              <StaleNote state={agentsState} />
+              <Button size="sm" onClick={() => setConnectOpen(true)} disabled={!online}>
+                <Plus /> Connect agent
+              </Button>
+            </>
           }
         />
 
-        {sorted.length === 0 ? (
+        {!agentsState.data && agentsState.error ? (
+          <div className="rounded-xl border bg-card">
+            <ErrorBlock title="Couldn't load your agents" error={agentsState.error} onRetry={refreshAppData} />
+          </div>
+        ) : !agentsState.data ? (
+          <div className="rounded-xl border bg-card">
+            {online ? <LoadingRows rows={3} label="Loading agents" /> : <EmptyState icon={Bot} title="Waiting for memoryd" />}
+          </div>
+        ) : sorted.length === 0 ? (
           <div className="rounded-xl border border-dashed bg-card">
-            <EmptyState icon={Bot} title={online ? "No agents connected" : "Waiting for memoryd"}>
+            <EmptyState icon={Bot} title="No agents connected">
               Connect Claude Code, Cursor or Claude Desktop. Each gets its own token, shown once.
             </EmptyState>
           </div>
@@ -67,12 +85,13 @@ export function AgentsView() {
         )}
         {own.length > 0 && (
           <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-card px-4 py-3 text-[12.5px] shadow-xs">
-            <Bot className="size-4 text-sky-600" />
+            <Bot className="size-4 text-sky-600" aria-hidden />
             <div className="min-w-0 flex-1">
-              <p className="font-semibold">Memory Layer's workflow agents</p>
+              <h2 className="font-semibold">Memory Layer's workflow agents</h2>
               <p className="text-muted-foreground">
-                {own.map((a) => a.name.replace("Workflow agent: ", "")).join(", ")}: each its own agent here, with access equal to
-                your workflow mapping consent. {own.some((a) => a.status === "active") ? "Active." : "Revoked until you start them again."}
+                {own.map((a) => a.name.replace("Workflow agent: ", "")).join(", ")}: each its own agent here. They read the same
+                apps and sites as your workflow mapping consent, masked the same way, with larger budgets because they read whole
+                work sessions. {own.some((a) => a.status === "active") ? "Active." : "Revoked until you start them again."}
               </p>
             </div>
             <Button size="sm" variant="outline" onClick={() => navigate("/workflows", { tab: "agents" })}>
@@ -86,9 +105,8 @@ export function AgentsView() {
   )
 }
 
-function AgentCard({ agent }: { agent: Agent }) {
-  const { policy } = useAppData()
-  const act = useAction()
+const AgentCard = memo(function AgentCard({ agent }: { agent: Agent }) {
+  const policy = usePolicy()
   const now = useNow(15_000)
   const revoked = agent.status !== "active"
   const grants: (PolicyGrant | { purpose: string; scope: string[] })[] = agent.grants.map(
@@ -102,7 +120,7 @@ function AgentCard({ agent }: { agent: Agent }) {
         <AgentAvatar name={agent.name} className="size-9 text-xs" revoked={revoked} />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <p className="truncate text-[14px] font-semibold">{agent.name}</p>
+            <h2 className="truncate text-[14px] font-semibold">{agent.name}</h2>
             {revoked ? (
               <Pill tone="muted">Revoked</Pill>
             ) : (
@@ -129,8 +147,8 @@ function AgentCard({ agent }: { agent: Agent }) {
                 {g.scope.length > 0 && (
                   <ul className="mt-1 grid gap-x-3 gap-y-0.5 sm:grid-cols-2">
                     {g.scope.map((l) => (
-                      <li key={l} className="flex items-start gap-1.5 text-[11.5px] leading-snug text-muted-foreground">
-                        <Check className="mt-0.5 size-3 shrink-0" />
+                      <li key={l} className="flex items-start gap-1.5 text-xs leading-snug text-muted-foreground">
+                        <Check className="mt-0.5 size-3 shrink-0" aria-hidden />
                         <span>{l}</span>
                       </li>
                     ))}
@@ -148,20 +166,13 @@ function AgentCard({ agent }: { agent: Agent }) {
           ) : (
             agent.temporary.map((t) => (
               <div key={t.consent_id} className="flex items-center gap-2 rounded-md border border-ok-bd bg-ok-bg px-2.5 py-1.5 text-xs">
-                <Clock className="size-3.5 text-ok-fg" />
+                <Clock className="size-3.5 text-ok-fg" aria-hidden />
                 <span className="font-medium">{purposeLabel(t.purpose)}</span>
                 <span className="text-muted-foreground">
                   {t.expires_at ? `ends ${fmtIn(t.expires_at, now)}` : "no expiry"}
                   {t.uses_left !== null ? ` · ${t.uses_left} ${t.uses_left === 1 ? "use" : "uses"} left` : ""}
                 </span>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  className="ml-auto h-5"
-                  onClick={() => act(() => api.revokeConsent(t.consent_id), `${agent.name}: temporary access ended`)}
-                >
-                  End now
-                </Button>
+                <EndAccessButton consentId={t.consent_id} agentName={agent.name} purpose={t.purpose} variant="ghost" className="ml-auto" />
               </div>
             ))
           )}
@@ -211,7 +222,7 @@ function AgentCard({ agent }: { agent: Agent }) {
                 <AlertDialogCancel>Cancel</AlertDialogCancel>
                 <AlertDialogAction
                   className="bg-destructive text-white hover:bg-destructive/90"
-                  onClick={() => act(() => api.revokeAgent(agent.id), `${agent.name} revoked`)}
+                  onClick={() => void runAction(() => api.revokeAgent(agent.id), `${agent.name} revoked`)}
                 >
                   Revoke access
                 </AlertDialogAction>
@@ -222,7 +233,7 @@ function AgentCard({ agent }: { agent: Agent }) {
       </div>
     </div>
   )
-}
+})
 
 const PRESETS = [
   { id: "claude_code", name: "Claude Code" },
@@ -239,7 +250,7 @@ const slug = (s: string) =>
     .slice(0, 40)
 
 function ConnectDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
-  const { agents, refresh } = useAppData()
+  const agents = useAgents().data ?? []
   const [name, setName] = useState("")
   const [id, setId] = useState("")
   const [idTouched, setIdTouched] = useState(false)
@@ -264,7 +275,7 @@ function ConnectDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o
     try {
       const r = await api.connectAgent(effectiveId, name.trim() || effectiveId)
       setResult(r)
-      refresh()
+      refreshAppData()
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e))
     } finally {
@@ -328,15 +339,19 @@ function ConnectDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o
                   placeholder="claude_code"
                   className="font-mono"
                 />
-                <p className="text-[11px] text-muted-foreground">Grants in policy.yaml are keyed by this id.</p>
+                <p className="text-xs text-muted-foreground">Grants in policy.yaml are keyed by this id.</p>
               </div>
               {existing && (
                 <p className="flex items-start gap-2 rounded-md border border-warn-bd bg-warn-bg px-2.5 py-2 text-xs text-warn-fg">
-                  <TriangleAlert className="mt-px size-3.5 shrink-0" />
+                  <TriangleAlert className="mt-px size-3.5 shrink-0" aria-hidden />
                   {existing.name} is already connected. Continuing rotates its token: the old one stops working.
                 </p>
               )}
-              {err && <p className="text-xs text-bad-fg">{err}</p>}
+              {err && (
+                <p role="alert" className="text-xs text-bad-fg">
+                  {err}
+                </p>
+              )}
               <DialogFooter>
                 <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>
                   Cancel
@@ -380,7 +395,7 @@ function ConnectResultView({ r, onDone }: { r: ConnectResult; onDone: () => void
         <Label>Token</Label>
         <div className="flex items-center gap-2 rounded-md border border-warn-bd bg-warn-bg px-2.5 py-2">
           <code className="min-w-0 flex-1 font-mono text-xs break-all">{r.token}</code>
-          <CopyButton text={r.token} />
+          <CopyButton text={r.token} ariaLabel="Copy the token" />
         </div>
       </div>
       <Tabs defaultValue={first} className="min-w-0">
@@ -395,9 +410,9 @@ function ConnectResultView({ r, onDone }: { r: ConnectResult; onDone: () => void
           <TabsContent key={s.key} value={s.key} className="min-w-0 space-y-1.5">
             <div className="flex items-center justify-between text-xs text-muted-foreground">
               <span>{s.hint}</span>
-              <CopyButton text={s.text} />
+              <CopyButton text={s.text} ariaLabel={`Copy the ${s.label} snippet`} />
             </div>
-            <pre className="max-h-56 overflow-auto rounded-md bg-zinc-950 p-3 font-mono text-[11.5px] leading-relaxed break-all whitespace-pre-wrap text-zinc-50">
+            <pre className="max-h-56 overflow-auto rounded-md bg-zinc-950 p-3 font-mono text-xs leading-relaxed break-all whitespace-pre-wrap text-zinc-50">
               {s.text}
             </pre>
           </TabsContent>

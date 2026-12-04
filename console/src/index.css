@@ -223,6 +223,33 @@ mark {
     opacity: 0;
   }
 }
+.ml-ping {
+  animation: ml-ping 1.8s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+/* Keyboard focus is always visible. shadcn components draw their own ring (their outline-none utility wins over this
+   base rule); this covers the console's own buttons, links and focusable regions. */
+@layer base {
+  :where(button, a, summary, [role="button"], [role="tab"], [role="radio"], [tabindex]:not([tabindex="-1"])):focus-visible {
+    outline: 2px solid color-mix(in oklab, var(--foreground) 70%, transparent);
+    outline-offset: 2px;
+  }
+}
+
+/* Reduced motion: no pulsing, spinning or sliding anywhere. State is still shown by colour and text. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .ml-ping {
+    display: none;
+  }
+}
 
 /* Guided demo spotlight: dims everything else, rings and gently pulses the part being shown. */
 .tour-spot {
