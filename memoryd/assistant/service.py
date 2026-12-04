@@ -582,13 +582,13 @@ class Assistant:
 
 
 def _title(c: dict) -> str:
-    """A conversation's name: its first question still kept, else when it started."""
+    """A conversation's name: its first question still kept; a feedback conversation says so (its answers are no name)."""
+    if c.get("mode") == "feedback":
+        return "Feedback on a workflow"
     for t in c.get("turns") or []:
         if t.get("question") and not t.get("opening") and t["question"] != OPENING:
             q = " ".join(t["question"].split())
             return q if len(q) <= 60 else q[:59].rstrip() + "…"
-    if c.get("mode") == "feedback":
-        return "Feedback on a workflow"
     return "New conversation"
 
 

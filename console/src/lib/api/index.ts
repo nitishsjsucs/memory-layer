@@ -44,3 +44,4 @@ export * from "./consent"
 export * from "./workflows"
 export * from "./workflow-agents"
 export * from "./demo"
+export * from "./assistant" // the owner's assistant panel (views/assistant/): assistantApi and its types

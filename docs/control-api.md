@@ -769,3 +769,89 @@ ledger (receipts, consent, pause), and ingests again. It returns the ingest repo
 
 `POST /v1/demo/tamper` copies the ledger, flips one receipt's decision in the copy (the first refusal, else the first
 pending request), and verifies both: `{"edited_seq", "edited": "deny → allow", "copy": {"ok": false, "first_bad_seq", "detail"}, "original": {"ok": true, "count"}}`.
+
+## The owner's assistant
+
+A chat panel on every console screen where the owner asks about their own memory and workflows, and gives feedback on a
+workflow (`memoryd/assistant/`, the console's `views/assistant/`). It is one more routine (`assistant`, client
+`ml_assistant`, purpose `owner_assistant`, schedule `manual`, off by default), so it runs exactly as any routine does
+(see "How a routine runs"): one Claude Code process per turn, a token minted for its tools alone and revoked when the
+turn ends, nothing memory-derived on the command line. Its standing grant is in `policy/policy.yaml`
+(`clients.ml_assistant`): screen, audio and input, the usual window denials, 30 days, 20 items and 12,000 characters per
+read, emails, phones, keys and cards masked. Its tools: `get_context`, `search_memory`, `recent_activity`,
+`find_workflows`, `get_workflow`, `reconstruct_day`, `activity_summary`, and `refine_workflow` (its own: only
+`ml_assistant` may call it; anyone else is refused, receipted). Unlike outside agents it also sees workflows the owner
+has not reviewed yet, each marked `"review": "not reviewed by the owner yet"` (`workflows/release.py`, `SEES_UNREVIEWED`).
+
+All routes need the console token. Errors are `{"error", "code"}`: 409 when it cannot take the request now, 404 for an
+unknown id, 400 for a bad body.
+
+`GET /v1/assistant` → whether it can answer now, and the first-use disclosure:
+
+```json
+{"loaded": true, "on": false, "can_ask": false, "why_not": "Your assistant is off. …", "code": "off",
+ "running": {"chat_id", "turn_id", "stopping"} | null, "busy": "The workflow agents" | null, "paused": false,
+ "model": "sonnet", "default_model": "sonnet", "models": {…},
+ "disclosure": {"version": 1, "model": "Claude Sonnet", "history": 12, "page_chars": 42000, "scope": [<the grant in words>],
+                "store": "<home>/assistant", "sees_unreviewed": true, "timeout_s": 300}}
+```
+
+`code` says why not: `not_loaded` (the routine file was refused), `off`, `no_claude` (Claude Code is not installed),
+`no_grant`, `paused` (memory is paused), `busy` (another routine holds the one model slot).
+
+`POST /v1/assistant/settings` `{"on"?, "model"?, "disclosure"?}` → the status. Switching on needs `disclosure` equal to
+the version the panel showed (400 `disclosure` otherwise). Switching off stops a running turn and revokes the token.
+
+`POST /v1/assistant/ask` `{"question", "page", "chat_id"?}`, or for a new feedback conversation
+`{"feedback_workflow_id", "page"}` (no question) → `{"chat_id", "turn_id"}` at once; the answer arrives through events.
+
+- **One turn is one run.** Its kickoff (standard input) carries the time, the last 12 messages of the conversation
+  (masked), the page the owner has open, and the question (masked). Before anything is sent, memoryd writes the turn
+  as `running` and a receipt `tool: "assistant_turn"`: the moments the page and the earlier messages came from (by
+  reference, with sizes), the masked counts, the page's identity and the sizes of each part, `sent_to_model: true`. No
+  text.
+- **The page.** `page` is the page's identity only: `{"screen", "workflow_id"?, "ref"?, "day"?, "agent_id"?,
+  "receipt_seq"?, "q"?, "tab"?}`. memoryd builds what the model reads from it (`assistant/page.py`) with the
+  assistant's own grant, through one Release, at most 42,000 characters: a workflow as `get_workflow` shapes it, a
+  moment whole or not at all, an agent's name and access, a receipt's references and counts. A moment the owner sees
+  but the assistant may not (a denied window) is left out, and the turn says so (`page_note`). Pixels never.
+- **One at a time.** A second question while one is answered is refused (409 `answering`). While another routine holds
+  the slot the question is refused (409 `busy`, naming it) and neither sent nor stored; the panel keeps the text. It is
+  never queued. Paused memory refuses (409 `paused`). While a turn holds the slot, a scheduled routine that falls due
+  waits, as for any run, and starts at a later minute.
+- **What it read.** When the turn ends its `receipts` are the kickoff's receipt and every receipt `ml_assistant` wrote
+  during the turn; `read` is `{moments, receipts}`. `GET /v1/assistant/turns/{turn_id}/receipts` returns those receipts
+  in full; the panel links each to `#/receipts?seq=N`.
+
+`POST /v1/assistant/stop` → `{"stopping": bool}`. The text so far is kept; the turn ends `stopped`.
+
+`GET /v1/assistant/chats` → `{"chats": [{"id", "title", "mode": "chat|feedback", "workflow_id", "created_at",
+"updated_at", "turns", "running"}]}`, newest first. `GET /v1/assistant/chats/{id}` → the conversation:
+`{"id", "title", "mode", "workflow_id"?, "turns": [{"id", "asked_at", "finished_at", "state", "question", "answer",
+"where", "model", "cost", "error", "receipts", "read", "refs", "proposal"?, "page_note"?}]}`. While a turn runs it also
+has the answer so far, `doing` (the tool call in progress) and `stopping`. `state` is `running`, `finished`, `stopped`,
+`failed`, `timed_out`, `interrupted` (memoryd restarted mid-turn) or `removed`. `DELETE` on either route deletes one
+conversation or all (a running turn is stopped first).
+
+**Streaming.** Every change publishes `assistant` with `{"chat_id"}` only (new text at most four times a second while an
+answer is written); the panel then reads the conversation, which carries the answer so far. There is no second stream: no text
+on the bus, nothing extra to authenticate or reconnect, and a second window catches up with one read. The answer grows
+by whole text blocks as Claude Code emits them, not by token.
+
+**Feedback.** A feedback conversation is always about its workflow, wherever the owner is. Its opening turn asks
+exactly three short numbered questions. After the owner answers, the assistant may call `refine_workflow(workflow_id,
+learning, changes?)` once per turn: one durable learning and, at most, new text for `title`, `description`, `trigger`,
+`outcome`. The tool only records a proposal on the turn (masked; unchanged fields dropped); the catalog does not change.
+
+`POST /v1/assistant/proposals/{id}/apply` → `{"proposal", "workflow_id"}`. Exactly what the panel showed: the text
+changes as the owner's own edit (`/edit` path, `userEdits`), and the learning appended to the workflow's notes as
+`User feedback: …` (the `/correct` path, which marks it for the workflow agents). 409 `stale` if the workflow changed
+since the proposal (when it changes text), 409 `decided` if already applied or dismissed, 404 `no_workflow`.
+`POST /v1/assistant/proposals/{id}/dismiss` → `{"proposal"}`; nothing changes.
+
+**What is kept, and Forget.** Conversations are files under `<home>/assistant/chats/` (private, written whole), a
+store registered as memory-derived. Each turn keeps `refs`: every moment its page and reads released, and those of every
+earlier turn its kickoff repeated. Forget of a range, a new exclusion and retention remove every turn whose `refs` are
+gone (or, for Forget, fall in the range): the question, the answer, the page identity, the references and any proposal
+go; the turn keeps its id, times, cost and receipt numbers, `state: "removed"` and `removed: {reason, why, at}`. A turn
+removed for expiry also scrubs the routines' log.
