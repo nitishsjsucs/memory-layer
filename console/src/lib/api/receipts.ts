@@ -26,6 +26,18 @@ export interface Receipt {
   prev_hash: string
   record_hash: string
   consent_id?: string
+  /** Owner actions: Forget's range, and drafting's workflow and model. */
+  range?: { from: string; to: string }
+  kind?: string
+  workflow_id?: string
+  model?: string | null
+  sent_to_model?: boolean
+  note?: string
+  /** Forget: what it deleted (counts only). */
+  deleted?: {
+    index?: { moments?: number; by_source?: Record<string, number>; workflow_citations?: { workflows?: number; deleted?: number } }
+    capture_error?: string | null
+  }
   /** Workflow tools: what the answer was derived from (the catalog revision, workflows, a day, verified references). */
   derived_from?: {
     moments?: number
@@ -71,11 +83,27 @@ export function normReceipt(r: Partial<Receipt> & Pick<Receipt, "seq" | "ts" | "
   }
 }
 
+/** Whose receipts: outside agents, Memory Layer's own agents, or the owner's own actions (memoryd decides by client id). */
+export type ReceiptWho = "agent" | "memory_layer" | "owner"
+
+export interface ReceiptFilter {
+  limit?: number
+  agent?: string
+  decision?: Decision
+  who?: ReceiptWho
+  /** Receipts about one workflow: reads of it, the agents' publishes of it, the owner's drafts from it. */
+  workflow?: string
+  /** The request that filed a consent and every read made under it. */
+  consent?: string
+  tool?: string
+}
+
 export const receiptsApi = {
-  receipts: (p: { limit?: number; agent?: string; decision?: Decision } = {}) =>
+  receipts: (p: ReceiptFilter = {}) =>
     request<{ receipts: Receipt[] }>(
       "GET",
-      `/v1/receipts${qs({ limit: p.limit ?? 100, agent: p.agent, decision: p.decision })}`,
+      `/v1/receipts${qs({ limit: p.limit ?? 100, agent: p.agent, decision: p.decision, who: p.who, workflow: p.workflow, consent: p.consent, tool: p.tool })}`,
     ).then((d) => ({ receipts: (d.receipts ?? []).map(normReceipt) })),
+  receipt: (seq: number) => request<Receipt>("GET", `/v1/receipts/${seq}`).then(normReceipt),
   verifyReceipts: () => request<VerifyResult>("GET", "/v1/receipts/verify"),
 }

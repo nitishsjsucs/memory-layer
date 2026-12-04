@@ -235,3 +235,57 @@ export function MomentPanel({
   )
 }
 
+
+/**
+ * The selected moment, while seeing as an agent: whether this agent could reach it for this purpose, and if not, why.
+ * A moment a search left out of the lens is said to be unchecked rather than guessed at.
+ */
+export function LensSelected({
+  moment,
+  lens,
+  denied,
+  checked,
+  agentName,
+}: {
+  moment: Moment
+  lens: { visible: boolean; reason: HiddenReason | null } | null
+  denied: string | null
+  checked: boolean
+  agentName: string
+}) {
+  const where = moment.source === "audio" ? (moment.speaker ?? "Audio") : (moment.app ?? SOURCE_LABEL[moment.source])
+  return (
+    <section aria-label="Selected moment" className="shrink-0 space-y-1.5 border-b px-4 py-2.5">
+      <div className="flex items-center gap-2 text-xs">
+        <SourceIcon source={moment.source} />
+        <span className="font-mono tabular">{fmtTime(moment.ts, true)}</span>
+        <span className="min-w-0 flex-1 truncate font-medium">{where}</span>
+        {!checked ? null : denied ? (
+          <Pill tone="bad">Hidden</Pill>
+        ) : lens ? (
+          lens.visible ? (
+            <Pill tone="ok" dot>
+              Visible
+            </Pill>
+          ) : (
+            <Pill tone="muted">Hidden</Pill>
+          )
+        ) : (
+          <Pill tone="muted">Not checked</Pill>
+        )}
+      </div>
+      <p className="line-clamp-2 text-xs leading-snug text-muted-foreground">{moment.text || "No text"}</p>
+      <p className="text-xs">
+        {!checked
+          ? "Checking…"
+          : denied
+            ? `${agentName} would be denied this purpose, so it could reach nothing.`
+            : lens
+              ? lens.visible
+                ? `${agentName} could reach this moment for this purpose: masked, and only as much as its budget allows.`
+                : `Hidden from ${agentName}: ${reasonLabel(lens.reason ?? "hidden").toLowerCase()}.`
+              : "Not part of this view's results (a search narrows it), so it was not checked."}
+      </p>
+    </section>
+  )
+}

@@ -1,11 +1,11 @@
 // Reuse a workflow: a SKILL.md for agents and a step-by-step guide for people, drafted by Claude on request.
 import { useState } from "react"
-import { ChevronDown, ChevronRight, Download, FileText, Loader2, Play, Sparkles } from "lucide-react"
+import { ChevronDown, ChevronRight, Download, FileText, Loader2, Play, ReceiptText, Sparkles } from "lucide-react"
 import { toast } from "sonner"
-import { api, type GuideDraft, type SkillDraft, type WorkflowDetail } from "@/lib/api"
+import { api, type GuideDraft, type Receipt, type SkillDraft, type WorkflowDetail } from "@/lib/api"
 import { runAction, useAppState, useConnection } from "@/lib/app-data"
-import { fmtAgo } from "@/lib/format"
-import { useAsync } from "@/lib/hooks"
+import { fmtAgo, fmtWhen } from "@/lib/format"
+import { href, useAsync } from "@/lib/hooks"
 import { Button } from "@/components/ui/button"
 import { CopyButton, SectionLabel } from "@/components/bits"
 import { ConfirmDialog } from "@/components/confirm"
@@ -30,6 +30,12 @@ export function Reuse({ d, onChanged }: { d: WorkflowDetail; onChanged: () => vo
     onChanged()
   }
   const stale = (rev?: number) => rev != null && rev !== w.revision
+  // Each draft writes a receipt (what was sent to the model, by reference). Read when a receipt is written, not polled.
+  const drafts = useAsync(() => api.receipts({ workflow: w.id, tool: "draft_workflow", limit: 20 }).then((d) => d.receipts), [w.id], {
+    enabled: online,
+    refreshOn: ["receipt"],
+  })
+  const lastDraft = (kind: "skill" | "sop") => drafts.data?.find((r) => r.kind === kind) ?? null
   return (
     <section data-tour="workflow-reuse" aria-labelledby="wf-reuse" className="rounded-xl border bg-card p-4 shadow-xs">
       <SectionLabel>
@@ -54,6 +60,7 @@ export function Reuse({ d, onChanged }: { d: WorkflowDetail; onChanged: () => vo
           ) : (
             <p className="mt-2 text-xs text-muted-foreground">A SKILL.md your agents load when this job comes up, with a link back to the verified map.</p>
           )}
+          <DraftReceipt r={lastDraft("skill")} />
         </div>
         <div className="rounded-lg border p-3">
           <div className="flex items-center gap-2">
@@ -69,9 +76,27 @@ export function Reuse({ d, onChanged }: { d: WorkflowDetail; onChanged: () => vo
           ) : (
             <p className="mt-2 text-xs text-muted-foreground">A procedure a new teammate could follow, with what to expect after each step.</p>
           )}
+          <DraftReceipt r={lastDraft("sop")} />
         </div>
       </div>
     </section>
+  )
+}
+
+/** The receipt the last draft wrote: whether anything was sent to a model, and a link to the full record. */
+function DraftReceipt({ r }: { r: Receipt | null }) {
+  if (!r) return null
+  return (
+    <p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+      <ReceiptText className="size-3.5 shrink-0" aria-hidden />
+      <span>
+        Last drafted {fmtWhen(r.ts)}
+        {r.sent_to_model ? `: this map was sent to ${r.model ?? "the model"}.` : ": nothing was sent to a model."}{" "}
+        <a href={href("/receipts", { seq: String(r.seq) })} className="item-link underline">
+          Receipt #{r.seq}
+        </a>
+      </span>
+    </p>
   )
 }
 
@@ -146,28 +171,21 @@ function InstallDialog({
     <ConfirmDialog open={open} onOpenChange={onOpenChange} title={`Install “${name}” for your agents?`} confirmLabel="Install" onConfirm={onConfirm}>
       {listed ? (
         <>
-          <p>Memory Layer will write this SKILL.md, and a small file linking it back to this workflow, into:</p>
+          <p>
+            Memory Layer will write this SKILL.md, and a small file linking it back to this workflow, into a folder named{" "}
+            <code className="font-mono text-xs text-foreground">{name}</code> inside each of these
+            {demo ? " (the sandbox's own agent folders, not your real ones)" : ""}:
+          </p>
           <ul className="space-y-0.5 rounded-md bg-muted/60 px-2 py-1.5 font-mono text-xs break-all text-foreground">
             {listed.map((t) => (
               <li key={t}>{t}</li>
             ))}
           </ul>
         </>
-      ) : targets.loading ? (
-        <p>Checking where it would go…</p>
-      ) : demo ? (
-        <p>
-          This is the sandbox, so Memory Layer writes this SKILL.md into the sandbox's own agent folder, not into your real Claude Code,
-          Codex or Cursor folders.
-        </p>
+      ) : targets.error ? (
+        <p className="text-bad-fg">memoryd could not say where it would write ({targets.error.message}). Cancel and try again.</p>
       ) : (
-        <p>
-          Memory Layer will write this SKILL.md, and a small file linking it back to this workflow, into a folder named{" "}
-          <code className="font-mono text-xs text-foreground">{name}</code> in the skills folder of each agent installed on this Mac:
-          Claude Code (<code className="font-mono text-xs">~/.claude/skills</code>), and Codex (
-          <code className="font-mono text-xs">~/.codex/skills</code>) or Cursor (<code className="font-mono text-xs">~/.cursor/skills</code>)
-          when they are installed.
-        </p>
+        <p>Checking where it would go…</p>
       )}
       <p>
         An earlier copy of this skill there is replaced. Agents that load skills from those folders read it when this job comes up; it holds

@@ -11,6 +11,7 @@
 import { agentsApi } from "./agents"
 import { consentApi } from "./consent"
 import { demoApi } from "./demo"
+import { homeApi } from "./home"
 import { memoryApi } from "./memory"
 import { policyApi } from "./policy"
 import { receiptsApi } from "./receipts"
@@ -20,6 +21,7 @@ import { workflowsApi } from "./workflows"
 
 export const api = {
   ...statusApi,
+  ...homeApi,
   ...memoryApi,
   ...agentsApi,
   ...policyApi,
@@ -33,6 +35,7 @@ export const api = {
 
 export { ApiError, TRANSPORT, toApiError, type ErrorKind, type TransportKind } from "./transport"
 export * from "./status"
+export * from "./home"
 export * from "./memory"
 export * from "./agents"
 export * from "./policy"

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Check, ChevronDown, Clock, Eye, Info, Loader2, Search, X } from "lucide-react"
 import { api, isLensVisible, type Consent, type ConsentDuration, type LensItem } from "@/lib/api"
 import { runAction } from "@/lib/app-data"
@@ -16,11 +16,16 @@ const DURATIONS: { d: ConsentDuration; label: string }[] = [
   { d: "today", label: "Today" },
 ]
 
-/** A pending consent request. Used in the popover (compact) and on the Consent page. */
-export function ConsentCard({ consent, compact = false }: { consent: Consent; compact?: boolean }) {
+/** A pending consent request. Used in the popover (compact), on an agent's page and in the requests list. */
+export function ConsentCard({ consent, compact = false, highlight = false }: { consent: Consent; compact?: boolean; highlight?: boolean }) {
   const now = useNow(5_000)
   const [busy, setBusy] = useState<string | null>(null)
   const [preview, setPreview] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+  // A link pointed here (Home, a receipt): bring the request into view once.
+  useEffect(() => {
+    if (highlight) ref.current?.scrollIntoView({ block: "center" })
+  }, [highlight])
 
   const decide = async (key: string, fn: () => Promise<unknown>, msg: string) => {
     setBusy(key)
@@ -29,7 +34,11 @@ export function ConsentCard({ consent, compact = false }: { consent: Consent; co
   }
 
   return (
-    <div className="rounded-lg border border-warn-bd bg-card shadow-xs">
+    <div
+      ref={ref}
+      aria-current={highlight ? "true" : undefined}
+      className={cn("rounded-lg border border-warn-bd bg-card shadow-xs", highlight && "ring-2 ring-sky-500/70")}
+    >
       <div className={cn("flex gap-2.5", compact ? "p-3" : "p-4")}>
         <AgentAvatar name={consent.agent_name} />
         <div className="min-w-0 flex-1">

@@ -1,8 +1,8 @@
 // Every screen of the console, in sidebar order. Adding a screen is one entry here: the sidebar, the top bar's title,
 // the route and on-demand loading all come from this list.
 import { lazy, type ComponentType, type LazyExoticComponent } from "react"
-import { Bot, HandHelping, ListFilter, ReceiptText, Repeat, type LucideIcon } from "lucide-react"
-import { isWorkflowAgent } from "@/lib/api"
+import { Bot, House, ListFilter, ReceiptText, Repeat, type LucideIcon } from "lucide-react"
+import { isOwnAgent } from "@/lib/api"
 import { useAppState } from "@/lib/app-data"
 import { fmtNumber } from "@/lib/format"
 import { SidebarMenuBadge } from "@/components/ui/sidebar"
@@ -27,51 +27,68 @@ function screen(s: Omit<Screen, "Component"> & { load: () => Promise<ComponentTy
   return { ...rest, Component: lazy(() => load().then((C) => ({ default: C }))) }
 }
 
-function NavCount({ n, tone }: { n: number | null | undefined; tone?: "warn" }) {
-  if (n == null || (tone && n === 0)) return null
+function NavCount({ n, tone, label }: { n: number | null | undefined; tone?: "warn"; label: string }) {
+  if (n == null || n === 0) return null
   return (
     <SidebarMenuBadge className="tabular">
-      {tone === "warn" ? (
-        <span className="rounded-full border border-warn-bd bg-warn-bg px-1.5 text-xs text-warn-fg">{n}</span>
-      ) : (
-        fmtNumber(n)
-      )}
+      <span aria-hidden>
+        {tone === "warn" ? (
+          <span className="rounded-full border border-warn-bd bg-warn-bg px-1.5 text-xs text-warn-fg">{n}</span>
+        ) : (
+          fmtNumber(n)
+        )}
+      </span>
+      <span className="sr-only">{label}</span>
     </SidebarMenuBadge>
   )
 }
 
+/** Requests waiting for a decision (warn), else how many outside agents are connected. */
 function AgentsBadge() {
-  const n = useAppState((s) => s.agents.data?.filter((a) => a.status === "active" && !isWorkflowAgent(a.id)).length)
-  return <NavCount n={n} />
+  const waiting = useAppState((s) => s.pending.data?.length ?? 0)
+  const n = useAppState((s) => s.agents.data?.filter((a) => a.status === "active" && !isOwnAgent(a)).length)
+  return waiting ? (
+    <NavCount n={waiting} tone="warn" label={`${waiting} ${waiting === 1 ? "request" : "requests"} waiting for you`} />
+  ) : (
+    <NavCount n={n} label={`${n} connected`} />
+  )
 }
 
-function ReceiptsBadge() {
-  return <NavCount n={useAppState((s) => s.status?.receipts)} />
+function WorkflowsBadge() {
+  const n = useAppState((s) => s.status?.workflows?.unreviewed)
+  return <NavCount n={n} label={`${n} not reviewed`} />
 }
 
-function ConsentBadge() {
-  return <NavCount n={useAppState((s) => s.pending.data?.length)} tone="warn" />
-}
-
+// In the order the product is used: what needs you, how you work, your memory, who can read it, the record of reads.
+// Later screens (an assistant panel, Automations, Skills, Team) slot in as entries here.
 export const SCREENS: Screen[] = [
   screen({
-    id: "memory",
+    id: "home",
     path: "/",
-    aliases: ["/memory"],
-    label: "Memory",
-    icon: ListFilter,
-    load: () => import("@/views/memory/memory-view").then((m) => m.MemoryView),
+    aliases: ["/home"],
+    label: "Home",
+    icon: House,
+    load: () => import("@/views/home").then((m) => m.HomeView),
   }),
   screen({
     id: "workflows",
     path: "/workflows",
     label: "Workflows",
     icon: Repeat,
+    Badge: WorkflowsBadge,
     load: () => import("@/views/workflows").then((m) => m.WorkflowsView),
+  }),
+  screen({
+    id: "memory",
+    path: "/memory",
+    label: "Memory",
+    icon: ListFilter,
+    load: () => import("@/views/memory/memory-view").then((m) => m.MemoryView),
   }),
   screen({
     id: "agents",
     path: "/agents",
+    aliases: ["/consent"],
     label: "Agents",
     icon: Bot,
     Badge: AgentsBadge,
@@ -82,16 +99,7 @@ export const SCREENS: Screen[] = [
     path: "/receipts",
     label: "Receipts",
     icon: ReceiptText,
-    Badge: ReceiptsBadge,
     load: () => import("@/views/receipts").then((m) => m.ReceiptsView),
-  }),
-  screen({
-    id: "consent",
-    path: "/consent",
-    label: "Consent",
-    icon: HandHelping,
-    Badge: ConsentBadge,
-    load: () => import("@/views/consent").then((m) => m.ConsentView),
   }),
 ]
 

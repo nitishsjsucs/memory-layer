@@ -6,11 +6,15 @@ Two surfaces from one Vite + React 19 + TypeScript + Tailwind v4 + shadcn/ui (ne
 | Route        | What                                                                          |
 | ------------ | ----------------------------------------------------------------------------- |
 | `#/popover`  | Menu-bar popover (360×520): status, pause, pending consent, last 5 receipts    |
-| `#/`         | Memory: search, day timeline, results, "See as" agent lens                     |
-| `#/workflows`| Workflows: the catalog, Memory Layer's workflow agents, a day's sessions       |
-| `#/agents`   | Agents: grants, temporary access, last request, connect, revoke                |
-| `#/receipts` | Receipts: filters, detail sheet, chain verification                            |
-| `#/consent`  | Consent: pending requests and history                                          |
+| `#/`         | Home: what needs you, what your agents got today, whether it is working        |
+| `#/workflows`| Workflows: the catalog (sharing, evidence, review one by one), the workflow agents, a day |
+| `#/memory`   | Memory: search, day timeline, results, "See as" agent lens, Forget a chosen range |
+| `#/agents`   | Agents: one page per outside agent (grants, temporary access, requests, receipts, See as); `?view=requests` lists every request |
+| `#/receipts` | Receipts: filters (agent, whose, decision, workflow, request), detail sheet, chain verification |
+| `#/consent`  | Opens Agents' list of requests (kept for old links)                            |
+
+Links carry state in the query: `#/memory?day=&m=<ref>&agent=&purpose=` (a moment, optionally through an agent's lens),
+`#/agents?agent=<id>&request=<consent id>`, `#/receipts?seq=<n>` (one receipt open), `#/workflows?wf=<id>&review=1`.
 
 Everything is bundled (fonts included). The only network calls go to memoryd on `127.0.0.1`.
 
@@ -92,7 +96,7 @@ console/
   src/console.tsx             the console window: layout, one lazy screen at a time, the tour when open
   src/screens.tsx             the screens: path, nav label, icon, badge, lazy component (add a screen here)
   src/lib/api/                typed client: transport.ts (Tauri or browser), then one file per domain
-                              (status, memory, agents, policy, receipts, consent, workflows, workflow-agents, demo);
+                              (status, home, memory, agents, policy, receipts, consent, workflows, workflow-agents, demo);
                               `import { api } from "@/lib/api"` gets all of it
   src/lib/use-async.ts        data hook: last good data, out-of-order protection, identical answers keep identity
   src/lib/live.ts             invalidation topics (named after memoryd's event kinds)
@@ -101,10 +105,13 @@ console/
   src/lib/tauri.ts            guarded Tauri calls (no-ops in the browser)
   src/views/popover.tsx       menu-bar popover
   src/views/console-layout.tsx  sidebar (from screens.tsx) + top bar (status, pause, forget)
-  src/views/memory/           Memory screen: timeline, results, see-as lens
+  src/views/home.tsx          Home: one read of GET /v1/home, refetched only on its topics
+  src/views/memory/           Memory screen: timeline (and range choice for Forget), results, see-as lens
   src/views/workflows/        Workflows screen, one file per panel
-  src/views/{agents,receipts,consent}.tsx
-  src/components/             states (loading, error, stale), confirm dialog, consent card, receipt sheet, status, bits
+  src/views/agents/           Agents screen: the list, one agent's page, every request, the connect dialog
+  src/views/receipts.tsx      Receipts screen
+  src/components/             states (loading, error, stale), confirm dialog, consent card, receipt sheet, Forget dialog
+                              (preview, confirm, result), status, bits
   src/components/ui/          shadcn/ui components
   src/tour/                   guided demo (store.ts is the only part loaded before it opens)
   src-tauri/                  Tauri 2 menu-bar shell
@@ -118,8 +125,10 @@ empty and error state, and says when what it shows is not current.
 ## Workflows
 
 `src/views/workflows/` holds the screen. `catalog.tsx` lists the workflows the agents keep (`GET /v1/workflows`);
-`detail.tsx` shows one: `header.tsx` (trigger, outcome, review status, archive, Markdown export), `steps.tsx` (the
-procedure and the exact quote each step was verified against), `insights.tsx` (time per run, bottlenecks, variations),
+`detail.tsx` shows one: `header.tsx` (trigger, outcome, whether it is shared and why, what Forget, an exclusion or
+retention took from it, the evidence grade, review status, archive, Markdown export), `steps.tsx` (the procedure and the
+exact quote each step was verified against, or why there is none), `review-bar.tsx` (review one after another: R, E, N),
+`markers.ts` (those notes in words, shared with Home), `insights.tsx` (time per run, bottlenecks, variations),
 `questions.tsx` (answers and corrections for the agents), `reuse.tsx` (skill and guide drafts; Install says where it
 writes first) and `history.tsx` (earlier versions). `agents-panel.tsx` shows the four workflow agents at work (activity,
 drafts and their handoffs, refused saves), with Update now, Stop, the model, automatic updates and "About your work".

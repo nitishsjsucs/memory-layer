@@ -1,6 +1,6 @@
 import { useState } from "react"
-import { Archive, ArchiveRestore, ArrowRight, Check, Clock, Download, Pencil, Repeat } from "lucide-react"
-import { api, type CatalogWorkflow, type ReviewStatus, type WorkflowEdit } from "@/lib/api"
+import { Archive, ArchiveRestore, ArrowRight, Check, CircleAlert, Clock, Download, Pencil, Repeat } from "lucide-react"
+import { api, type CatalogWorkflow, type ReviewStatus, type Sharing, type WorkflowEdit } from "@/lib/api"
 import { runAction, useConnection } from "@/lib/app-data"
 import { fmtWhen } from "@/lib/format"
 import { Button } from "@/components/ui/button"
@@ -9,10 +9,11 @@ import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { Pill } from "@/components/bits"
 import { GRADE, minutes, REVIEW } from "./labels"
+import { markerLines, sharingText } from "./markers"
 
 type Fields = Pick<CatalogWorkflow, "title" | "description" | "trigger" | "outcome">
 
-export function Header({ w, onChanged }: { w: CatalogWorkflow; onChanged: () => void }) {
+export function Header({ w, sharing, onChanged }: { w: CatalogWorkflow; sharing?: Sharing | null; onChanged: () => void }) {
   const { online } = useConnection()
   const [edit, setEdit] = useState<Fields | null>(null)
   const save = async (body: WorkflowEdit) => {
@@ -77,6 +78,12 @@ export function Header({ w, onChanged }: { w: CatalogWorkflow; onChanged: () => 
                 {w.title}
                 {edited.title && <span className="ml-2 align-middle text-xs font-normal text-muted-foreground">edited by you</span>}
               </h2>
+              {w.textRemoved?.renamed.includes("title") && w.title === "Untitled workflow" && (
+                <p className="text-xs text-muted-foreground">
+                  memoryd removed its earlier title, which repeated a detail found only in{" "}
+                  {w.textRemoved.reason === "excluded" ? "an app or site you excluded" : "a time you forgot"}. Use the pencil to name it.
+                </p>
+              )}
               <p className="mt-1 text-[12.5px] text-muted-foreground">{w.description}</p>
             </div>
             <Button
@@ -111,13 +118,11 @@ export function Header({ w, onChanged }: { w: CatalogWorkflow; onChanged: () => 
             <Clock className="size-3.5" aria-hidden /> {minutes(w.timing.averageMinutes)} per run
           </span>
         )}
-        <Pill tone={GRADE[w.quality.grade].tone} dot title={w.quality.reasons.join("\n")}>
-          {GRADE[w.quality.grade].label}
-        </Pill>
         {w.apps.map((a) => (
           <Pill key={a}>{a}</Pill>
         ))}
       </div>
+      <Standing w={w} sharing={sharing} />
       <div className="mt-3 flex flex-wrap items-center gap-2 border-t pt-3">
         <ToggleGroup
           data-tour="workflow-review"
@@ -148,5 +153,62 @@ export function Header({ w, onChanged }: { w: CatalogWorkflow; onChanged: () => 
         {w.lastChangedBy === "owner" && " · last changed by you"}
       </p>
     </section>
+  )
+}
+
+/** Whether agents can get it and why, what happened to its evidence, and how well the evidence supports it. */
+function Standing({ w, sharing }: { w: CatalogWorkflow; sharing?: Sharing | null }) {
+  const sh = sharingText(sharing)
+  const rr = w.reviewReset
+  const lines = markerLines(w)
+  const q = w.quality
+  return (
+    <div className="mt-3 space-y-2.5 border-t pt-3 text-[12.5px]">
+      {sh && (
+        <div data-tour="workflow-sharing" className="flex flex-wrap items-center gap-2">
+          <Pill tone={sh.shared ? "ok" : "muted"} dot>
+            {sh.label}
+          </Pill>
+          <span className="text-xs text-muted-foreground">{sh.why}</span>
+        </div>
+      )}
+      {rr?.reason === "changed" && (
+        <p className="flex items-start gap-1.5 rounded-md border border-warn-bd bg-warn-bg px-2.5 py-1.5 text-xs text-warn-fg">
+          <CircleAlert className="mt-px size-3.5 shrink-0" aria-hidden />
+          <span>
+            The workflow agents changed it after your review
+            {rr.reviewedRevision != null ? ` (you reviewed revision ${rr.reviewedRevision}; this is revision ${rr.revision})` : ""}. What
+            to do: read it again (earlier versions are under Earlier versions below), then mark it reviewed or needs edits.
+          </span>
+        </p>
+      )}
+      {lines.length > 0 && (
+        <div className="rounded-md border border-warn-bd bg-warn-bg px-2.5 py-1.5 text-xs text-warn-fg">
+          <ul className="space-y-0.5">
+            {lines.map((l) => (
+              <li key={l} className="flex items-start gap-1.5">
+                <CircleAlert className="mt-px size-3.5 shrink-0" aria-hidden />
+                {l}
+              </li>
+            ))}
+          </ul>
+          {rr?.reason === "evidence_deleted" && (
+            <p className="mt-1 pl-5">What to do: check that the steps marked below still describe what you do, then mark it reviewed.</p>
+          )}
+        </div>
+      )}
+      <div className="flex flex-wrap items-start gap-2">
+        <Pill tone={GRADE[q.grade].tone} dot>
+          {GRADE[q.grade].label}
+        </Pill>
+        <div className="min-w-0 flex-1 text-xs text-muted-foreground">
+          <p>{q.reasons.map((r) => r.replace(/\.$/, "")).join(" · ")}.</p>
+          <p>
+            The grade says how much of your memory supports this map, counted from what the record still shows; it drops when
+            evidence is deleted or expires. It does not say the steps are right: that is your review.
+          </p>
+        </div>
+      </div>
+    </div>
   )
 }
