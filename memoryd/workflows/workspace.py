@@ -136,7 +136,8 @@ def start(ws: dict, catalog: dict, now: datetime) -> None:
             note = ((c.get("notes") or {}).get(task) or "").strip()
             if note:
                 summary = note[:NOTE_CHARS]
-                notes[task] = {"cycleId": c.get("id"), "through": c.get("end"), "note": summary, "truncated": len(summary) < len(note)}
+                notes[task] = {"cycleId": c.get("id"), "from": c.get("start"), "through": c.get("end"), "note": summary,
+                               "truncated": len(summary) < len(note)}  # from/through: what retention and Forget check
     checked = _parse(catalog.get("checkedThrough"))
     begin = (checked - timedelta(hours=2)) if checked else now - timedelta(days=7)
     begin = max(begin, now - timedelta(days=90))

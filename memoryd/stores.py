@@ -9,8 +9,9 @@ derived from memory registers here with two callbacks:
                       reasons may be treated differently: an exclusion is the owner saying "this should never have
                       been stored", while expiry only ends how long verbatim memory is kept.
 
-`Runtime.forget` runs every store's `forget`, each one isolated: a failing store is reported on the receipt and the
-others still run. `tests/test_stores.py` plants a marker in memory, lets every feature copy it, forgets it, and then
+`Runtime.forget` runs every store's `forget` in registration order, each one isolated: a failing store is reported on
+the receipt and the others still run. That isolation is what lets a store that must read the range first (workflows)
+be registered before the index: the index still always runs and records the range as forgotten. `tests/test_stores.py` plants a marker in memory, lets every feature copy it, forgets it, and then
 reads every file under the data folder byte by byte. A new store that is not registered here fails that test.
 """
 

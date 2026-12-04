@@ -54,17 +54,22 @@ restarts the recording it stopped itself. Audio devices can take a couple of sec
 - `memoryd forget` in the terminal calls this route on the running memoryd (with `run/console.token`).
 - The range is remembered, so ingest never re-imports it, even when the capture service could not delete its copy (`capture_error`).
 - One receipt (tool `forget`, client `owner`) records the range and the counts.
-- The workflow side goes too, counted under `index.workflow_citations`:
-  - citations in the range are removed from workflows, their saved versions and the backup;
-  - drafts citing the range lose their payload;
+- The workflow side goes too, counted under `index.workflow_citations` (`workflows`, `deleted`, `drafts`, `notes`,
+  `skill_drafts`, `agent_log`). The rules are in [When evidence goes](#when-evidence-goes); in short:
+  - quotes and references in the range are removed from every workflow, its saved versions and the backup;
+  - a workflow left with no evidence is deleted with its versions (`deleted`);
+  - drafts citing the range lose their payload and are closed as rejected (`drafts`);
   - stars inside the range are removed;
-  - the agents' research notes that could cover the range are dropped;
+  - the agents' notes and research notes that could cover the range are replaced or dropped (`notes`);
   - skill drafts and guides built from a changed workflow are deleted (`skill_drafts`); skills already installed into an agent's folder are left alone;
   - search queries, draft titles and closing notes are scrubbed from the agents' last-run log (`agent_log`).
   - A running agent update is stopped first, and can be resumed.
 
 `POST /v1/ingest` → runs one ingest pass now:
 `{"fetched": 17, "added": 16, "duplicates": 0, "excluded": 1, "masked": {"API_KEY": 1, "CARD": 1}, "purged": 0, "errors": [], "seconds": 0.05}`
+
+When a pass purges moments under a new exclusion rule (`purged`) or retention expires them, the workflow catalog is
+reconciled in the same pass (see [When evidence goes](#when-evidence-goes)).
 
 ## Agents
 
@@ -178,7 +183,14 @@ untrusted text: show it as a quote.
 ## Workflows (the catalog the workflow agents keep)
 
 The catalog lives in `~/.memorylayer/workflows/catalog.json` (mode 0600, written atomically with a backup of the
-previous version). Memory Layer's workflow agents publish to it; the owner reviews, edits and corrects it here.
+previous version; if the main file is damaged, reads fall back to the backup). Memory Layer's workflow agents publish to
+it; the owner reviews, edits and corrects it here. Every saved change publishes a `catalog` event (`{"revision"}`, no
+content) on the event stream, so the console does not need to poll.
+
+The catalog holds references, not memory: the agents' own prose, short verified quotes, and for each piece of evidence
+only `{"timestamp", "app", "source", "ref"}`. Excerpts and window titles are not stored; they are rendered from
+memory.sqlite when the record is read, under the reader's access, so anything memory no longer holds is not shown. A
+catalog written by an older version is converted on load (main file, versions and backup) and the old copy is not kept.
 
 `GET /v1/workflows?q=refund&archived=1` (both optional)
 
@@ -188,14 +200,34 @@ previous version). Memory Layer's workflow agents publish to it; the owner revie
    "frequency": "Observed on 3 captured days", "repetitions": 3, "apps": ["Google Chrome", "Slack"], "people": [],
    "quality": {"grade": "strong|good|limited", "reasons": ["…"], …}, "evidenceStatus": "supported-steps|candidate",
    "stageCount": 4, "stagesWithProcedure": 4, "averageMinutes": 5.8, "timedRuns": 4, "openQuestions": 1,
-   "reviewStatus": "unreviewed|needs_edits|reviewed", "archived": false, "userEdited": false, "revision": 1, …}]}
+   "reviewStatus": "unreviewed|needs_edits|reviewed", "archived": false, "userEdited": false, "revision": 1,
+   "reviewReset": null | {"reason": "changed|evidence_deleted", "note": "Changed since your review", "at", "revision",
+                          "reviewedRevision"?},
+   "evidenceDeleted": null | {"count": 3, "at"}, "evidenceExpired": null | {"count": 2, "at"},
+   "textRemoved": null | {"at", "reason", "fields": […], "renamed": […]}, …}]}
 ```
+
+- `reviewReset` explains why a workflow the owner reviewed is no longer `reviewed`: `changed` when an agent published a
+  change to its title, summary, steps, procedure or other prose (an unchanged publish keeps `reviewed`; a `needs_edits`
+  workflow keeps its status but gets the note), `evidence_deleted` when Forget or a new exclusion removed moments it
+  cited. The owner's own edits never reset a review. Setting `review_status` clears it.
+- `evidenceDeleted` and `evidenceExpired` count the references the workflow lost, and when.
+- `textRemoved` says which fields lost text, or were renamed, because they repeated deleted evidence (see
+  [When evidence goes](#when-evidence-goes)).
 
 `GET /v1/workflows/{id}`: `{"workflow": <the full record>, "versions": [{"revision", "savedAt", "by"}], "skill": <draft>|null,
 "guide": <draft>|null}`. A record has `stages[]` (`name`, `description`, `procedure[]` of `{kind: action|input|output|decision|check,
-text, quote, timestamp, app, ref}`, `evidence[]` with the masked `detail` the agents could read, `openQuestions`, `observedDays`),
-`timing` (`averageMinutes`, `minMinutes`, `maxMinutes`, `runs[]` of verified start and end quotes), `variations`, `handoffs`,
-`bottlenecks`, `limitations`, `captureSequence` and the owner's `userEdits` and `userCorrection`.
+text, quote, timestamp, app, ref}`, `evidence[]`, `openQuestions`, `observedDays`), `timing` (`averageMinutes`, `minMinutes`,
+`maxMinutes`, `runs[]` of verified start and end quotes), `variations`, `handoffs`, `bottlenecks`, `limitations`,
+`captureSequence` and the owner's `userEdits` and `userCorrection`.
+
+- `evidence[]` items get `detail` (the moment's text as stored, so already masked at ingest), `window` and `speaker`
+  rendered at read time. A reference memory no longer holds is left out; a quote whose moment is gone is dropped and the
+  item gets `sourceUnavailable: true`; `captureSequence` is empty if any of its moments is gone.
+- An item whose moment expired under retention keeps its `text` without a `quote`, marked `expired: true`.
+- A stage marked `evidenceDeleted: true` lost all its evidence to Forget or an exclusion; `evidenceExpired: true`, to
+  retention. Neither kind of stage is shown to outside agents.
+- The edit, correct and markdown routes, and drafting, use the same rendered record.
 
 - `POST /v1/workflows/{id}/edit` `{"expected_revision", "title"?, "description"?, "trigger"?, "outcome"?, "stages"?,
   "archived"?, "review_status"?, "review_note"?, "restore_revision"?}`. A stale `expected_revision` is a 409. Edited
@@ -204,9 +236,16 @@ text, quote, timestamp, app, ref}`, `evidence[]` with the masked `detail` the ag
   must respect on their next pass.
 - `GET /v1/workflows/{id}/markdown`: `{"markdown"}`.
 - `POST /v1/workflows/{id}/draft` `{"kind": "skill"|"sop"}`: Claude drafts an agent skill or a step-by-step guide from the
-  record alone (its claims and masked quotes). `POST /v1/workflows/{id}/install-skill` writes the skill into
-  `~/.claude/skills` (and `~/.codex/skills`, `~/.cursor/skills` when those agents are installed); in the sandbox, into
-  the sandbox's own folder.
+  record alone (its claims and masked quotes, never excerpts). Each draft leaves a receipt (tool `draft_workflow`, client
+  `owner`) with `kind`, `workflow_id`, `workflow_revision`, `model`, `sent_to_model`, `released` (every reference the
+  workflow cites, with `chars` = the length of its quotes sent) and `derived_from: {"workflow_id", "references",
+  "quotes", "chars", "profile_chars"}`, never the text. It is written before the model call. When a recorded draft
+  stands in for the model (the sandbox), the receipt has `reason: "recorded_draft"`, `sent_to_model: false`, an empty
+  `released` and a `note` saying nothing was sent.
+- `GET /v1/workflows/skill-targets` → `{"targets": ["/Users/…/.claude/skills", …]}`: the folders install-skill writes to on
+  this machine, to show before the owner confirms.
+- `POST /v1/workflows/{id}/install-skill` writes the skill into those folders: `~/.claude/skills` (and `~/.codex/skills`,
+  `~/.cursor/skills` when those agents are installed); in the sandbox, into the sandbox's own folder.
 - `GET /v1/workflows/day?day=2026-12-02`: `{"date", "moments", "sessions": [{"start", "end", "minutes", "apps", "moments",
   "workflow", "workflow_id", "first"}], "stars": [...]}`. An invalid `day` is a 400.
 - `GET|POST /v1/workflows/stars`: starred sessions (`{"start", "end", "note"?}`, or `{"delete": id}`), examples the agents
@@ -228,10 +267,54 @@ text, quote, timestamp, app, ref}`, `evidence[]` with the masked `detail` the ag
 Each agent is its own client (`workflow_discover`, `workflow_deepen`, `workflow_review`, `workflow_maintain`) with a
 standing `workflow_mapping` grant equal to the consent scope, so every read is scoped, masked and receipted like any
 agent's, and writes go through `workflow_workspace` (receipted with the action and, on publish, `derived_from:
-{"verified_references", "workflow_id"}`). Outside agents reach the catalog only through `find_workflows` and
-`get_workflow`: a workflow whose cited moments are all inside the agent's scope is released in full; one with only some
-inside releases just those steps, without its title or summary; one with none is withheld. Receipts add `derived_from:
-{"catalog_revision", "workflows", "released"}` and list each quote released as evidence.
+{"verified_references", "workflow_id"}`). Their `context` reads re-check every reference against memory and their scope,
+so a draft quote whose moment is gone or out of scope comes back without its text (`quoteWithheld`).
+
+Outside agents reach the catalog only through `find_workflows`, `get_workflow` and the workflow labels in
+`reconstruct_day`, and only workflows the owner has marked `reviewed`. Others are never named: the receipt counts them
+under `withheld.by_reason.not_reviewed` (on `reconstruct_day`, whose `withheld` counts moments, under
+`derived_from.workflows_not_reviewed` instead) and `find_workflows` adds a note that some workflows are shared only after review.
+The workflow agents themselves still see every workflow. Of the reviewed ones, a workflow whose cited moments are all
+inside the agent's scope is released in full; one with only some inside releases just those steps, without its title
+or summary; one with none is withheld. Steps whose evidence was deleted or expired are never released, and an expired
+quote is never released. Receipts add `derived_from: {"catalog_revision", "workflows", "released"}` and list each quote
+released as evidence.
+
+### When evidence goes
+
+Forget, a new exclusion rule and retention all remove moments from memory; the catalog follows in the same call or
+ingest pass, in the main file, every saved version, the backup and the agents' workspace.
+
+- **Forget and new exclusions** (the evidence should never have existed): quotes and references to the removed moments
+  are deleted; a procedure item resting on one is deleted; timing runs that started or ended on one are dropped and the
+  timings recomputed. A step left with no evidence stays visible to the owner marked `evidenceDeleted` and is not
+  released. A workflow that lost any cited moment goes back to `unreviewed` (`reviewReset.reason: "evidence_deleted"`),
+  is flagged for the Maintain agent to rewrite, and gets a limitation note. A workflow left with no evidence at all is
+  deleted with its versions. Drafts citing a removed moment lose their payload and are closed; the agents' notes that
+  mention or could cover the removed time are replaced or dropped. An exclusion also stops a running agent update.
+- **What the prose repeats** (Forget and new exclusions only). The agents' text can repeat what a removed moment said
+  without citing it, so:
+  - a record that lost a cited moment loses the agents' uncited observations too: `variations`, `handoffs`,
+    `openQuestions` (the workflow's and each step's) and the agents' `limitations`; memoryd's own notes stay.
+  - every agent-written string left in every record (title, description, trigger, outcome, step names and descriptions,
+    step details, timing summaries, bottlenecks, `people`, `teams`) is checked for distinctive tokens: identifiers
+    (anything with a digit, or a capitalized word of 4 or more letters) taken from the removed quotes and, for Forget,
+    from the text, window titles and URLs of every moment in the range, that no moment memory still holds (outside
+    the range) and no quote that stays contains. Only what the removed moments alone held goes: a word memory still
+    holds elsewhere is not forgotten content. A list item or step detail holding one is removed, an optional text is
+    blanked, and a required name is replaced: the title by `Untitled workflow`, a step name by `Step <n>`. Draft
+    payloads that repeat one are emptied like drafts that cite a removed moment.
+  - the record gets `textRemoved: {"at", "reason": "forget|excluded", "fields": ["description", "variations",
+    "stages[1].procedure", …], "renamed": ["title", "stages[3].name"]}` (field paths only), `needsWorkflowReview`, and a
+    limitation note when text was blanked or renamed. Its review status is unchanged unless it also lost a cited moment.
+  - the owner's own words are never touched: fields the owner edited, `userCorrection`, the review note and the profile.
+
+  For this, the workflows store runs before the index during Forget: it reads the moments in the range before they are
+  deleted. Stores are isolated, so the index still always runs and records the range.
+- **Retention**: quotes and references to expired moments go, but the prose, the step structure and the timing numbers
+  stay. A reviewed workflow stays reviewed and released, marked `evidenceExpired`; its quality grade is recomputed. A
+  step whose evidence has all expired is kept for the owner but not released, so a workflow whose every step expired
+  has nothing left to release.
 
 ## Lens: see as an agent (dry run, no receipt)
 

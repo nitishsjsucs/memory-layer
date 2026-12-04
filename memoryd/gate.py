@@ -387,8 +387,8 @@ class Gate:
 
     def _catalog_view(self, g: Grant, policy: Policy):
         start, end = self.window(g, None)
-        wfs = [w for w in self.catalog.workflows() if not w.get("archived")]
-        return wfs, wfrel.visible_refs(self.index, wfs, g, start, end, policy.ingest.exclude), start, end
+        wfs, held = wfrel.releasable(self.catalog.workflows())  # only what the owner reviewed; held: {id: reason}
+        return wfs, wfrel.visible_refs(self.index, wfs, g, start, end, policy.ingest.exclude), start, end, held
 
     def find_workflows(self, token: str | None, purpose: str, q: str | None = None, limit: int | None = None) -> dict:
         """The user's recurring work, as Memory Layer's workflow agents mapped and verified it, shaped by this agent's scope."""
@@ -398,7 +398,7 @@ class Gate:
         if self.index is None or self.catalog is None:
             return self._unavailable(base)
         g = res.grant
-        wfs, visible, start, end = self._catalog_view(g, policy)
+        wfs, visible, start, end, held = self._catalog_view(g, policy)
         out = Release()
         b = _Budget(g, out)
         cap = min(limit or g.max_items, g.max_items)
@@ -414,10 +414,11 @@ class Gate:
         out.items = items[:cap]
         out.truncated = out.truncated or len(items) > cap
         hidden = Counter({"outside_scope": withheld}) if withheld else Counter()
+        hidden.update(held.values())
         derived = {"catalog_revision": self.catalog.read()["revision"], "workflows": len(wfs), "released": len(out.items)}
         resp = self._allow(base, res, t0, start, end, out, g, derived, hidden, cap)
-        if withheld:
-            resp["note"] = WITHHELD_NOTE
+        if withheld or held:
+            resp["note"] = WITHHELD_NOTE if withheld else wfrel.NOT_REVIEWED_NOTE
         return resp
 
     def get_workflow(self, token: str | None, purpose: str, workflow_id: str) -> dict:
@@ -428,14 +429,14 @@ class Gate:
         if self.index is None or self.catalog is None:
             return self._unavailable(base)
         g = res.grant
-        wfs, visible, start, end = self._catalog_view(g, policy)
+        wfs, visible, start, end, held = self._catalog_view(g, policy)
         w = next((w for w in wfs if w["id"] == workflow_id), None)
         out = Release()
         b = _Budget(g, out)
         item = wfrel.release_workflow(w, g, visible, b.put, b.evidence, detail=True) if w else None
         hidden = Counter()
-        if item is None:
-            hidden["outside_scope" if w else "not_found"] = 1
+        if item is None:  # the answer is the same either way: a held-back workflow is never confirmed to exist
+            hidden["outside_scope" if w else held.get(workflow_id, "not_found")] = 1
         else:
             out.items = [item]
         derived = {"catalog_revision": self.catalog.read()["revision"], "workflow": workflow_id}
@@ -465,19 +466,20 @@ class Gate:
         start, end = self.window(g, None)
         day_start = datetime.combine(d, datetime.min.time(), tzinfo=local_now.tzinfo).astimezone(timezone.utc)
         day_from, day_to = max(start, day_start), min(end, day_start + timedelta(days=1))
-        hidden, sessions, wfs = Counter(), [], []
+        hidden, sessions, wfs, held = Counter(), [], [], {}
         if day_from < day_to:
             scope = compile_scope(g, day_from, day_to, policy.ingest.exclude)
             hidden = Counter(m["reason"] for m in self.index.classify(scope, day_from, day_to) if not m["visible"])
             sessions = _sessions(self.index.moments_in(scope), limit=200)
             if self.catalog is not None:
-                wfs, visible, _, _ = self._catalog_view(g, policy)
+                wfs, visible, _, _, held = self._catalog_view(g, policy)  # held: not used as labels until reviewed
                 for s in sessions:
                     w = wfrel.label_session(wfs, s["start"], s["end"], visible)
                     s["workflow"], s["workflow_id"] = (w["title"], w["id"]) if w else (None, None)
         cap = min(limit or g.max_items, g.max_items)
         rel = release_sessions(sessions, g, cap)
-        derived = {"sessions": len(sessions), "workflows": len(wfs), "day": d.isoformat()}
+        derived = {"sessions": len(sessions), "workflows": len(wfs), "day": d.isoformat(),
+                   "workflows_not_reviewed": len(held)}  # here, not under withheld: withheld counts moments
         return self._allow(base, res, t0, day_from if day_from < day_to else start, day_to if day_from < day_to else end,
                            rel, g, derived, hidden, cap)
 
@@ -538,7 +540,8 @@ class Gate:
         cat = self.catalog
         try:
             if action == "context":
-                result = cat.context(task, draft_id, workflow_id)
+                lo, hi = self.window(res.grant, None)
+                result = cat.context(task, draft_id, workflow_id, Resolver(self.index, res.grant, lo, hi, policy.ingest.exclude))
             elif action == "start":
                 result = cat.start(task)
             elif action == "publish":

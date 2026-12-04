@@ -1,12 +1,15 @@
 """What an outside agent may see of the workflow catalog: shaped by its own scope, minimised, masked and budgeted.
 
 The catalog was written by Memory Layer's workflow agents under their own grant. Another agent sees a workflow only
-through the moments it could have read itself:
-- every moment the workflow cites is inside its scope: the whole workflow (title, trigger, outcome, steps, quotes);
+when the owner has marked it reviewed (the owner decides what is shared wider), and then only through the moments it
+could have read itself:
+- every moment the workflow still cites is inside its scope: the whole workflow (title, trigger, outcome, steps, quotes);
 - only some are: the steps whose evidence is all inside its scope, and no title or summary, because those were
   written from moments it may not see ("part of this workflow is outside your access");
 - none are: nothing, counted as withheld.
-Archived workflows are never released.
+A step whose evidence was deleted or has expired cites nothing that can be checked against a scope, so it is withheld.
+Archived and unreviewed workflows are never released; an unreviewed one is counted as `not_reviewed`, never named.
+Memory Layer's own workflow agents read the catalog through the workspace instead, unaffected by review.
 """
 
 from __future__ import annotations
@@ -17,22 +20,29 @@ from ..db import iso
 from ..index import MemoryIndex
 from ..policy import Exclusions, Grant
 from ..scope import in_scope
-from .evidence import cited_refs
+from .evidence import cited_refs, stage_refs
 
 PARTIAL_NOTE = "Part of this workflow is outside your access, so its name and summary are withheld."
+NOT_REVIEWED_NOTE = "Some workflows are shared only after the user reviews them in Memory Layer."
+
+
+def releasable(workflows: list[dict]) -> tuple[list[dict], dict[str, str]]:
+    """The workflows an outside agent may be shown at all, and the ids held back with their reason (for the receipt's
+    counts only: a held-back workflow is never named to the agent)."""
+    out, held = [], {}
+    for w in workflows:
+        if w.get("archived"):
+            continue
+        if w.get("reviewStatus") != "reviewed":
+            held[w["id"]] = "not_reviewed"
+            continue
+        out.append(w)
+    return out, held
 
 
 def visible_refs(index: MemoryIndex, workflows: list[dict], g: Grant, start: datetime, end: datetime, ex: Exclusions | None) -> dict:
     refs = set().union(*(cited_refs(w) for w in workflows)) if workflows else set()
     return {ref: m for ref, m in index.moments_by_refs(refs).items() if in_scope(m, g, start, end, ex)[0]}
-
-
-def _stage_refs(s: dict) -> set[str]:
-    out = {e.get("ref") for e in s.get("evidence") or []} | {p.get("ref") for p in s.get("procedure") or []}
-    for r in ((s.get("timing") or {}).get("runs")) or []:
-        out |= {r["start"].get("ref"), r["end"].get("ref")}
-    out.discard(None)
-    return out
 
 
 def matches(w: dict, q: str | None) -> bool:
@@ -52,7 +62,7 @@ def release_workflow(w: dict, g: Grant, visible: dict, put, cite, *, detail: boo
     f = set(g.fields)
     steps, withheld = [], 0
     for i, s in enumerate(w.get("stages") or [], start=1):
-        srefs = _stage_refs(s)
+        srefs = stage_refs(s)
         if not srefs or not srefs <= visible.keys():
             withheld += 1
             continue
@@ -69,9 +79,11 @@ def release_workflow(w: dict, g: Grant, visible: dict, put, cite, *, detail: boo
             for p in s.get("procedure") or []:
                 item: dict = {"kind": p["kind"], "detail": put(p.get("text"), 300)}
                 if "text" in f:
-                    item["quote"] = put(p.get("quote"), 300)
-                    if item["quote"] and p.get("ref") in visible:
+                    item["quote"] = put(p.get("quote"), 300) if p.get("ref") in visible else None
+                    if item["quote"]:
                         cite(visible[p["ref"]], item["quote"])
+                if p.get("expired"):
+                    item["quote_expired"] = True
                 if "time" in f:
                     item["time"] = p.get("timestamp")
                 if "app" in f:
@@ -108,6 +120,8 @@ def release_workflow(w: dict, g: Grant, visible: dict, put, cite, *, detail: boo
                                            for r in timing["runs"]]}
             if w.get("userCorrection") and "text" in f:
                 item["owner_notes"] = put(w["userCorrection"], 800)
+        if w.get("evidenceExpired"):  # retention ended some quotes; the steps and timings they supported are kept
+            item["evidence_expired"] = True
         for ref in vis:  # the summary is derived from these moments
             cite(visible[ref], None)
     else:

@@ -113,9 +113,10 @@ class Runtime:
     def forget(self, start: datetime, end: datetime) -> dict:
         """Delete [start, end] from every store in `self.stores` and from the capture service's raw data.
 
-        The index is registered first, so it runs first and records the range as forgotten: even if a later store or
-        the capture service fails, nothing from the range is ingested again. Each store is isolated; a failure is
-        reported under `errors` and on the receipt, and the rest still run. A running agent update is stopped first,
+        Stores run in registration order, each isolated: a failure is reported under `errors` and on the receipt, and
+        the rest still run. So the index always runs and records the range as forgotten, and nothing from the range is
+        ingested again even if another store or the capture service fails. The workflows store runs before it, because
+        it reads the moments in the range to scrub what the agents' prose repeats from them. A running agent update is stopped first,
         because an agent may hold evidence from the range in its context; the update can be resumed.
         Always leaves one receipt (an owner action: range, counts and errors, no content).
         """
@@ -157,15 +158,38 @@ class Runtime:
     def _forget_workflows(self, start: datetime, end: datetime) -> dict | None:
         """The workflow side of Forget: citations and drafts, skill drafts and guides built from changed workflows, and
         the queries and closing notes in the agents' last-run log."""
-        wf = self.catalog.forget(start, end) if self.catalog is not None else None
+        wf = self.catalog.forget(start, end, self._retention_cutoff()) if self.catalog is not None else None
+        return self._after_workflow_removal(wf, scrub_log=True)
+
+    def _reconcile_workflows(self, reason: str) -> dict | None:
+        """The index lost moments to a new exclusion or to retention: the catalog drops or flags what cited them (see
+        workflows/catalog.py). An exclusion is treated like Forget: a running agent update is stopped first, because an
+        agent may hold the excluded text in its context, and the agents' log (search queries, draft titles) is
+        scrubbed. After expiry the log is scrubbed only when the catalog lost something: its searches may name it."""
+        if self.catalog is None:
+            return None
+        if reason == "excluded" and self.agents is not None and self.agents.running():
+            self.agents.stop()
+        wf = self.catalog.reconcile_sources(reason, self._retention_cutoff())
+        touched = any(v for k, v in (wf or {}).items() if k != "ids")
+        return self._after_workflow_removal(wf, scrub_log=reason == "excluded" or touched)
+
+    def _after_workflow_removal(self, wf: dict | None, scrub_log: bool) -> dict | None:
         if not wf:
             return None
         ids = wf.pop("ids", [])
-        if ids and self.drafts is not None:
+        if ids and self.drafts is not None:  # a skill or guide may repeat a removed quote word for word
             wf["skill_drafts"] = self.drafts.drop(ids)
-        if self.agents is not None and self.agents.forget():
+        if scrub_log and self.agents is not None and self.agents.forget():
             wf["agent_log"] = 1
         return wf if any(wf.values()) else None
+
+    def _retention_cutoff(self) -> datetime | None:
+        """Moments older than this have expired from the index (None when the policy keeps everything)."""
+        from datetime import timedelta
+
+        days = self.policy().ingest.retention_days
+        return self.clock() - timedelta(days=days) if days else None
 
     # ---------------------------------------------------------------- guided demo (sandbox only: memoryd dev)
     DEMO_AGENTS = {"cursor", "claude_desktop"}
@@ -438,17 +462,23 @@ def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capt
     rt = Runtime(settings, policy, clients, index, ledger, capture, ingestor, gate, Sampler.for_settings(settings.capture_url), clock)
     from .workflows.agents import WorkflowAgents
     from .workflows.catalog import WorkflowCatalog
-
     from .workflows.drafting import Drafts
+    from .workflows.evidence import Sources
 
-    rt.catalog = gate.catalog = WorkflowCatalog(settings.home / "workflows", clock)
-    rt.drafts = Drafts(settings.home / "workflows", clock, rt.catalog.profile)
+    def catalog_changed(cat: dict) -> None:
+        """A signal only: the console re-reads the catalog through the Control API, where the owner view is rendered."""
+        rt.events.publish("catalog", revision=cat.get("revision", 0))
+
+    rt.catalog = gate.catalog = WorkflowCatalog(settings.home / "workflows", clock, sources=Sources(index), on_change=catalog_changed)
+    rt.drafts = Drafts(settings.home / "workflows", clock, rt.catalog.profile, receipts=ledger.receipts)
     rt.agents = WorkflowAgents(rt, settings.home / "workflows", f"http://{settings.host}:{settings.port}/mcp",
                                notify=macos_banner if want_notify and sys.platform == "darwin" else None)
-    # Registration order is the order Forget runs in. The index goes first: it records the range as forgotten.
+    # Registration order is the order Forget runs in. The workflows store goes before the index: it reads the moments
+    # in the range (their text, window titles and URLs) to find what the agents' prose repeats, so it must see them
+    # before they are deleted. Each store is isolated, so the index still always runs and records the range.
     wf_dir = settings.home / "workflows"
+    rt.stores.register("workflows", holds="memory", forget=rt._forget_workflows, reconcile=rt._reconcile_workflows,
+                       paths=lambda: sorted(p for p in wf_dir.glob("*") if p.is_file()))
     rt.stores.register("index", holds="memory", forget=index.delete_range,
                        paths=lambda: [p for p in (Path(f"{settings.index_path}{sfx}") for sfx in ("", "-wal", "-shm")) if p.exists()])
-    rt.stores.register("workflows", holds="memory", forget=rt._forget_workflows,
-                       paths=lambda: sorted(p for p in wf_dir.glob("*") if p.is_file()))
     return rt
