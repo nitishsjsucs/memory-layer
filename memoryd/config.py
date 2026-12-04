@@ -22,6 +22,7 @@ class Settings:
     ingest_interval: float = 10.0  # seconds between ingest passes while serving; 0 turns the loop off
     backfill_hours: int = 168  # how far back the first ingest pass reaches
     notify: bool = True  # macOS notification when an agent asks for consent
+    demo: bool = False  # sandbox only (memoryd dev): enables /v1/demo/* for the console's guided demo
 
     @property
     def policy_path(self) -> Path:
@@ -75,4 +76,5 @@ def load_settings() -> Settings:
         ingest_interval=float(os.environ.get("MEMORYLAYER_INGEST_INTERVAL", "10")),
         backfill_hours=int(os.environ.get("MEMORYLAYER_BACKFILL_HOURS", "168")),
         notify=os.environ.get("MEMORYLAYER_NOTIFY", "1") == "1" and sys.platform == "darwin",
+        demo=os.environ.get("MEMORYLAYER_DEMO") == "1",
     )

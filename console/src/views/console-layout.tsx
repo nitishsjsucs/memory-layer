@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { Bot, CircleAlert, HandHelping, ListFilter, ReceiptText } from "lucide-react"
+import { Bot, CircleAlert, HandHelping, ListFilter, ReceiptText, Repeat } from "lucide-react"
 import { TRANSPORT } from "@/lib/api"
 import { useAppData } from "@/lib/app-data"
 import { fmtAgo, fmtNumber } from "@/lib/format"
@@ -25,11 +25,13 @@ import {
 import { StatusDot } from "@/components/bits"
 import { Logo } from "@/components/logo"
 import { ConnectionBanner, ForgetControl, PauseControl, statusText, statusTone } from "@/components/status"
+import { StartDemoButton } from "@/tour/tour"
 
-export type Section = "memory" | "agents" | "receipts" | "consent"
+export type Section = "memory" | "workflows" | "agents" | "receipts" | "consent"
 
 const NAV: { id: Section; path: string; label: string; icon: typeof Bot }[] = [
   { id: "memory", path: "/", label: "Memory", icon: ListFilter },
+  { id: "workflows", path: "/workflows", label: "Workflows", icon: Repeat },
   { id: "agents", path: "/agents", label: "Agents", icon: Bot },
   { id: "receipts", path: "/receipts", label: "Receipts", icon: ReceiptText },
   { id: "consent", path: "/consent", label: "Consent", icon: HandHelping },
@@ -75,7 +77,7 @@ export function ConsoleLayout({ section, children }: { section: Section; childre
                       status.agents
                     ) : null
                   return (
-                    <SidebarMenuItem key={n.id}>
+                    <SidebarMenuItem key={n.id} data-tour={`nav-${n.id}`}>
                       <SidebarMenuButton isActive={section === n.id} tooltip={n.label} onClick={() => navigate(n.path)}>
                         <n.icon />
                         <span>{n.label}</span>
@@ -105,8 +107,13 @@ export function ConsoleLayout({ section, children }: { section: Section; childre
           </nav>
           <div className="ml-auto flex items-center gap-3">
             <TopStatus />
-            <ForgetControl />
-            <PauseControl />
+            <StartDemoButton />
+            <span data-tour="forget">
+              <ForgetControl />
+            </span>
+            <span data-tour="pause">
+              <PauseControl />
+            </span>
           </div>
         </header>
         {error && <ConnectionBanner className="mx-4 mt-3 w-auto" />}
@@ -121,7 +128,7 @@ function TopStatus() {
   useNow(10_000)
   const tone = statusTone(status, error)
   return (
-    <div className="hidden items-center gap-3 text-xs md:flex">
+    <div data-tour="status" className="hidden items-center gap-3 text-xs md:flex">
       {status && !status.capture.ok && !error && (
         <span className="inline-flex items-center gap-1 text-warn-fg" title={status.capture.error ?? ""}>
           <CircleAlert className="size-3.5" /> Capture service unreachable
@@ -145,7 +152,7 @@ function DaemonCard() {
   const tone = statusTone(status, error)
   const r = status?.resources
   return (
-    <div className="rounded-lg border bg-card p-2.5 text-[11.5px] shadow-xs group-data-[collapsible=icon]:hidden">
+    <div data-tour="daemon" className="rounded-lg border bg-card p-2.5 text-[11.5px] shadow-xs group-data-[collapsible=icon]:hidden">
       <div className="flex items-center gap-2">
         <StatusDot tone={tone} />
         <span className="font-medium">memoryd</span>

@@ -34,7 +34,10 @@ export function AgentsView() {
   const { agents, status, error } = useAppData()
   const [connectOpen, setConnectOpen] = useState(false)
   const online = !!status && !error
-  const sorted = [...agents].sort((a, b) => (a.status === b.status ? a.name.localeCompare(b.name) : a.status === "active" ? -1 : 1))
+  const own = agents.filter((a) => a.id.startsWith("workflow_"))
+  const sorted = agents
+    .filter((a) => !a.id.startsWith("workflow_"))
+    .sort((a, b) => (a.status === b.status ? a.name.localeCompare(b.name) : a.status === "active" ? -1 : 1))
 
   return (
     <div className="h-full overflow-y-auto px-6 pt-4 pb-6">
@@ -56,10 +59,25 @@ export function AgentsView() {
             </EmptyState>
           </div>
         ) : (
-          <div className="grid gap-3 lg:grid-cols-2">
+          <div data-tour="agent-cards" className="grid gap-3 lg:grid-cols-2">
             {sorted.map((a) => (
               <AgentCard key={a.id} agent={a} />
             ))}
+          </div>
+        )}
+        {own.length > 0 && (
+          <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-card px-4 py-3 text-[12.5px] shadow-xs">
+            <Bot className="size-4 text-sky-600" />
+            <div className="min-w-0 flex-1">
+              <p className="font-semibold">Memory Layer's workflow agents</p>
+              <p className="text-muted-foreground">
+                {own.map((a) => a.name.replace("Workflow agent: ", "")).join(", ")}: each its own agent here, with access equal to
+                your workflow mapping consent. {own.some((a) => a.status === "active") ? "Active." : "Revoked until you start them again."}
+              </p>
+            </div>
+            <Button size="sm" variant="outline" onClick={() => navigate("/workflows", { tab: "agents" })}>
+              Manage
+            </Button>
           </div>
         )}
       </div>

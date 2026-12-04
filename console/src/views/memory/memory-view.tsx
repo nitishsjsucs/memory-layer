@@ -48,7 +48,14 @@ export function MemoryView() {
     navigate("/", { day: isSameDay(d, today) ? null : dayKey(d), agent: l?.agent, purpose: l?.purpose })
   }
 
-  const [q, setQ] = useState("")
+  const routeQ = route.query.get("q") ?? ""
+  const [q, setQ] = useState(routeQ)
+  const [lastRouteQ, setLastRouteQ] = useState(routeQ)
+  if (routeQ !== lastRouteQ) {
+    // the URL's q changed (the guided demo, or a shared link): adopt it
+    setLastRouteQ(routeQ)
+    setQ(routeQ)
+  }
   const dq = useDebounced(q.trim(), 250)
   const [source, setSource] = useState<Source | "all">("all")
   const [selectedId, setSelectedId] = useState<number | null>(null)
@@ -189,7 +196,9 @@ export function MemoryView() {
           </SelectContent>
         </Select>
 
-        <SeeAsPicker agents={agents} policy={policy} value={lensChoice} onChange={(l) => setRoute({ lens: l })} />
+        <span data-tour="see-as">
+          <SeeAsPicker agents={agents} policy={policy} value={lensChoice} onChange={(l) => setRoute({ lens: l })} />
+        </span>
       </div>
 
       {lensChoice && (
@@ -203,7 +212,7 @@ export function MemoryView() {
       )}
 
       {/* timeline */}
-      <div className="shrink-0 rounded-xl border bg-card px-4 pt-2.5 pb-3 shadow-xs">
+      <div data-tour="timeline" className="shrink-0 rounded-xl border bg-card px-4 pt-2.5 pb-3 shadow-xs">
         <div className="mb-1.5 flex items-center gap-3">
           <p className="text-[13px] font-semibold">{isToday ? "Your day" : fmtDay(day)}</p>
           <span className="text-xs text-muted-foreground tabular">
@@ -271,7 +280,7 @@ export function MemoryView() {
 
       {/* results + side panel */}
       <div className="flex min-h-0 flex-1 gap-3">
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card shadow-xs">
+        <div data-tour="results" className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card shadow-xs">
           <div className="flex h-9 shrink-0 items-center gap-2 border-b px-3 text-xs">
             <span className="font-medium">{dq ? `Results for “${dq}”` : "All moments"}</span>
             <span className="text-muted-foreground tabular">
@@ -310,7 +319,7 @@ export function MemoryView() {
           </div>
         </div>
 
-        <aside className={cn("hidden w-[340px] shrink-0 overflow-hidden rounded-xl border bg-card shadow-xs lg:block")}>
+        <aside data-tour="side-panel" className={cn("hidden w-[340px] shrink-0 overflow-hidden rounded-xl border bg-card shadow-xs lg:block")}>
           {lensChoice ? (
             <LensPanel
               result={lensResult ?? null}

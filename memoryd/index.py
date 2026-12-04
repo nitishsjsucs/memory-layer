@@ -448,6 +448,31 @@ class MemoryIndex:
         )
         return Counter({r[0]: r[1] for r in self.db.conn().execute(sql, [*case_params, fts])})
 
+    def moments_in(self, scope: CompiledScope | None = None, start: datetime | None = None, end: datetime | None = None,
+                   limit: int = 20000) -> list[Moment]:
+        """Whole moments, oldest first: inside an agent's compiled scope, or (scope None) the owner's own range."""
+        if scope is not None:
+            where, params = scope.where, list(scope.params)
+        else:
+            where, params = "m.ts BETWEEN ? AND ?", [to_us(start or datetime(1970, 1, 1, tzinfo=timezone.utc)), to_us(end or datetime.now(timezone.utc))]
+        rows = self.db.conn().execute(f"SELECT {_MOMENT_COLS} FROM moments m WHERE {where} ORDER BY m.ts LIMIT ?", [*params, limit]).fetchall()
+        return [_row_to_stored(r).moment for r in rows]
+
+    def moments_by_refs(self, refs) -> dict[str, Moment]:
+        """Whole moments by ref, following merges (a merged grab's ref resolves to the moment it was merged into)."""
+        refs = [r for r in set(refs) if r]
+        out: dict[str, Moment] = {}
+        conn = self.db.conn()
+        for i in range(0, len(refs), 500):
+            part = refs[i:i + 500]
+            qs = ",".join("?" * len(part))
+            for r in conn.execute(f"SELECT {_MOMENT_COLS} FROM moments m WHERE m.ref IN ({qs})", part):
+                out[r["ref"]] = _row_to_stored(r).moment
+            for r in conn.execute(f"SELECT mr.ref AS alias, {_MOMENT_COLS} FROM merged_refs mr JOIN moments m ON m.id = mr.moment_id "
+                                  f"WHERE mr.ref IN ({qs})", part):
+                out.setdefault(r["alias"], _row_to_stored(r).moment)
+        return out
+
     def scope_ids(self, scope: CompiledScope) -> set[int]:
         return {r[0] for r in self.db.conn().execute(f"SELECT m.id FROM moments m WHERE {scope.where}", scope.params)}
 

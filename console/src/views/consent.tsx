@@ -45,7 +45,7 @@ export function ConsentView() {
               </EmptyState>
             </div>
           ) : (
-            <div className="grid gap-3 md:grid-cols-2">
+            <div data-tour="consent-cards" className="grid gap-3 md:grid-cols-2">
               {pending.map((c) => (
                 <ConsentCard key={c.id} consent={c} />
               ))}

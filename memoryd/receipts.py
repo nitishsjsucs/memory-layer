@@ -92,6 +92,10 @@ class ReceiptStore:
         rows = [self._row(r) for r in self.db.conn().execute(sql, params)]
         return rows if newest_first else rows[::-1]
 
+    def get(self, seq: int) -> dict | None:
+        r = self.db.conn().execute("SELECT body, prev_hash, record_hash FROM receipts WHERE seq = ?", (seq,)).fetchone()
+        return self._row(r) if r else None
+
     def count(self) -> int:
         return self.db.conn().execute("SELECT count(*) FROM receipts").fetchone()[0]
 

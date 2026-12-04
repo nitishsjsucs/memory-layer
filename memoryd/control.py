@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import json
+from datetime import date, timedelta
 from functools import wraps
 
 import anyio
@@ -15,6 +16,10 @@ from .consent import DURATIONS, ConsentError
 from .connect import connect_snippets
 from .db import iso
 from .policy import describe_access, scope_lines
+from .workflows import release as wfrel
+from .workflows.activity import sessions as day_sessions
+from .workflows.catalog import CatalogError
+from .workflows.drafting import markdown
 
 
 def bearer(headers) -> str | None:
@@ -49,6 +54,8 @@ def register_control(mcp, rt, console_token: str) -> None:
                     result = await anyio.to_thread.run_sync(lambda: fn(request, body))
                 except KeyError as e:
                     return JSONResponse({"error": f"not found: {e.args[0]}"}, status_code=404)
+                except CatalogError as e:
+                    return JSONResponse({"error": str(e)}, status_code=e.status)
                 except (ValueError, ConsentError) as e:
                     return JSONResponse({"error": str(e)}, status_code=400)
                 return JSONResponse(result)
@@ -76,6 +83,7 @@ def register_control(mcp, rt, console_token: str) -> None:
         return {
             **rt.ledger.pause.status(now),
             "retrieval": s.retrieval,
+            "demo": bool(getattr(s, "demo", False)),
             "search": gate.retriever.mode if hasattr(gate.retriever, "mode") else s.retrieval,
             "policy": {"version": pol.version, "sha256": pol.sha256[:12]},
             "index": {k: v for k, v in rt.index.stats().items() if k != "cursors"},
@@ -115,6 +123,36 @@ def register_control(mcp, rt, console_token: str) -> None:
         else:
             raise ValueError("give last_minutes, or from and to")
         return rt.forget(start, end)
+
+    if getattr(s, "demo", False):  # sandbox only: memoryd dev sets MEMORYLAYER_DEMO=1 and never uses the real data folder
+        @route("/v1/demo/agent", ["POST"])
+        def demo_agent(request, body):
+            if not body.get("agent") or not body.get("tool"):
+                raise ValueError("agent and tool are required")
+            return rt.demo_agent(body["agent"], body["tool"], body.get("args") or {})
+
+        @route("/v1/demo/reset", ["POST"])
+        def demo_reset(request, body):
+            return rt.demo_reset()
+
+        @route("/v1/demo/tamper", ["POST"])
+        def demo_tamper(request, body):
+            return rt.demo_tamper()
+
+        @route("/v1/demo/workflows/verify-tampered", ["POST"])
+        def demo_workflows_verify_tampered(request, body):
+            """Change one quote in a copy of a saved workflow and run the publish check on it. Nothing is saved."""
+            return rt.demo_verify_tampered()
+
+        @route("/v1/demo/workflows/record", ["POST"])
+        def demo_workflows_record(request, body):
+            """Run the real agents on the sample week from an empty catalog and record the run for replay."""
+            return rt.demo_record_workflows(body.get("model") or "opus")
+
+        @route("/v1/demo/workflows/replay", ["POST"])
+        def demo_workflows_replay(request, body):
+            """Run the workflow agents on the sample week from the recorded run: same gate, checks and catalog, live."""
+            return rt.demo_replay_workflows(float(body.get("pace", 0.35)))
 
     @route("/v1/ingest", ["POST"])
     def ingest(request, body):
@@ -216,6 +254,127 @@ def register_control(mcp, rt, console_token: str) -> None:
             "id": r.id, "ref": r.moment.ref, "ts": iso(r.moment.ts), "source": r.moment.source, "app": r.moment.app,
             "window": r.moment.window, "url": r.moment.url, "domain": r.domain, "speaker": r.moment.speaker,
             "text_source": r.moment.text_source, "text": r.moment.text} for r in rows]}
+
+    # ---------------------------------------------------------------- workflows: the catalog, the agents, drafts
+    cat = rt.catalog
+
+    def summary(w: dict) -> dict:
+        stages = w.get("stages") or []
+        t = w.get("timing") or {}
+        return {"id": w["id"], "title": w.get("title"), "description": w.get("description"), "trigger": w.get("trigger"),
+                "outcome": w.get("outcome"), "frequency": w.get("frequency"), "repetitions": w.get("repetitions"), "apps": w.get("apps"),
+                "people": w.get("people"), "quality": w.get("quality"), "evidenceStatus": w.get("evidenceStatus"),
+                "stageCount": len(stages), "stagesWithProcedure": sum(1 for st in stages if st.get("procedure")),
+                "averageMinutes": t.get("averageMinutes"), "timedRuns": t.get("sampleCount") or 0,
+                "openQuestions": len(w.get("openQuestions") or []) + sum(len(st.get("openQuestions") or []) for st in stages),
+                "reviewStatus": w.get("reviewStatus") or "unreviewed", "archived": bool(w.get("archived")),
+                "needsWorkflowReview": bool(w.get("needsWorkflowReview")), "userEdited": bool(w.get("userEdits")),
+                "lastReviewedAt": w.get("lastReviewedAt"), "createdAt": w.get("createdAt"), "revision": w.get("revision"),
+                "lastChangedBy": w.get("lastChangedBy")}
+
+    def found(wid: str) -> dict:
+        w = cat.get(wid)
+        if w is None:
+            raise KeyError(wid)
+        return w
+
+    @route("/v1/workflows", ["GET"])
+    def workflows(request, body):
+        """The owner's catalog: every workflow the agents published, with the owner's review state."""
+        qp = request.query_params
+        data = cat.read()
+        wfs = [w for w in data["workflows"] if (qp.get("archived") == "1") == bool(w.get("archived"))]
+        if qp.get("q"):
+            wfs = [w for w in wfs if wfrel.matches(w, qp["q"])]
+        return {"revision": data["revision"], "checkedThrough": data.get("checkedThrough"), "analyzedAt": data.get("analyzedAt"),
+                "archivedCount": sum(1 for w in data["workflows"] if w.get("archived")), "workflows": [summary(w) for w in wfs]}
+
+    @route("/v1/workflows/agents", ["GET"])
+    def workflow_agents(request, body):
+        return rt.agents.status()
+
+    @route("/v1/workflows/agents/run", ["POST"])
+    def workflow_agents_run(request, body):
+        return rt.agents.run_now(body.get("trigger") or "manual")
+
+    @route("/v1/workflows/agents/stop", ["POST"])
+    def workflow_agents_stop(request, body):
+        return rt.agents.stop()
+
+    @route("/v1/workflows/agents/settings", ["POST"])
+    def workflow_agents_settings(request, body):
+        return rt.agents.set_settings(**{k: body[k] for k in ("enabled", "model", "schedule_hours") if k in body})
+
+    @route("/v1/workflows/profile", ["GET", "POST"])
+    def workflow_profile(request, body):
+        return cat.set_profile(body.get("about", "")) if request.method == "POST" else cat.profile()
+
+    @route("/v1/workflows/stars", ["GET", "POST"])
+    def workflow_stars(request, body):
+        if request.method == "POST":
+            if body.get("delete"):
+                if not cat.unstar(body["delete"]):
+                    raise KeyError(body["delete"])
+                return {"deleted": body["delete"]}
+            start, end = _ts(body.get("start")), _ts(body.get("end"))
+            if not start or not end:
+                raise ValueError("start and end are required")
+            return cat.star(start, end, body.get("note"))
+        return {"stars": cat.stars()}
+
+    @route("/v1/workflows/day", ["GET"])
+    def workflow_day(request, body):
+        """One day as work sessions, each labelled with the catalog workflow it belongs to (the owner sees everything)."""
+        d = date.fromisoformat(request.query_params.get("day") or gate.clock().astimezone().date().isoformat())
+        tz = gate.clock().astimezone().tzinfo
+        from datetime import datetime as _dt, timezone as _tz
+        start = _dt.combine(d, _dt.min.time(), tzinfo=tz).astimezone(_tz.utc)
+        moments = rt.index.moments_in(None, start, start + timedelta(days=1))
+        wfs = [w for w in cat.workflows() if not w.get("archived")]
+        refs = set().union(*(wfrel.cited_refs(w) for w in wfs)) if wfs else set()
+        visible = rt.index.moments_by_refs(refs)
+        out = []
+        for sess in day_sessions(moments, limit=500):
+            w = wfrel.label_session(wfs, sess["start"], sess["end"], visible)
+            m = sess.pop("first")
+            out.append({**sess, "workflow": w["title"] if w else None, "workflow_id": w["id"] if w else None,
+                        "first": {"ref": m.ref, "ts": iso(m.ts), "app": m.app, "window": m.window, "text": m.text[:300]}})
+        local = lambda ts: _ts(ts).astimezone(tz).date()  # noqa: E731
+        stars = [st for st in cat.stars() if local(st["start"]) <= d <= local(st["end"])]
+        return {"date": d.isoformat(), "moments": len(moments), "sessions": out, "stars": stars}
+
+    @route("/v1/workflows/{wid}", ["GET"])
+    def workflow_get(request, body):
+        wid = request.path_params["wid"]
+        w = found(wid)
+        return {"workflow": w, "versions": [{k: v.get(k) for k in ("revision", "savedAt", "by")} for v in cat.versions(wid)],
+                "skill": rt.drafts.skill(wid), "guide": rt.drafts.guide(wid)}
+
+    @route("/v1/workflows/{wid}/edit", ["POST"])
+    def workflow_edit(request, body):
+        return {"workflow": cat.edit(request.path_params["wid"], body)}
+
+    @route("/v1/workflows/{wid}/correct", ["POST"])
+    def workflow_correct(request, body):
+        return {"workflow": cat.correct(request.path_params["wid"], body.get("correction"), body.get("answers"))}
+
+    @route("/v1/workflows/{wid}/markdown", ["GET"])
+    def workflow_markdown(request, body):
+        return {"markdown": markdown(found(request.path_params["wid"]))}
+
+    @route("/v1/workflows/{wid}/draft", ["POST"])
+    def workflow_draft(request, body):
+        kind = body.get("kind")
+        if kind not in ("skill", "sop"):
+            raise ValueError("kind must be skill or sop")
+        return rt.drafts.generate(kind, found(request.path_params["wid"]), rt.agents.settings()["model"])
+
+    @route("/v1/workflows/{wid}/install-skill", ["POST"])
+    def workflow_install_skill(request, body):
+        from pathlib import Path as _Path
+
+        home = rt.settings.home / "agent-home" if rt.settings.demo else _Path.home()
+        return rt.drafts.install_skill(request.path_params["wid"], home)
 
     @route("/v1/lens", ["POST"])
     def lens(request, body):

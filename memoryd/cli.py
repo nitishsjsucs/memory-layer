@@ -3,7 +3,7 @@
 Daemon:   serve, dev, demo, try, fixture-capture
 Agents:   connect, revoke
 Memory:   ingest, search, lens, compact
-User:     consent, pause, resume, forget
+User:     consent, pause, resume, forget, workflows
 Audit:    receipts, doctor, stats, eval
 Install:  service (start at login), bridge (stdio MCP for Claude Desktop), capture-args
 """
@@ -166,13 +166,14 @@ def cmd_doctor(args) -> int:
 def cmd_fixture_capture(args) -> int:
     import uvicorn
 
-    from .fixture_capture import build_fixture_app
+    from .fixture_capture import WEEK_FIXTURE, build_fixture_app
 
     key = args.key or os.environ.get("MEMORYLAYER_CAPTURE_KEY")
     if not key:
         print("Set --key or MEMORYLAYER_CAPTURE_KEY (the fixture requires a bearer key, like the real API).", file=sys.stderr)
         return 2
-    uvicorn.run(build_fixture_app(key), host="127.0.0.1", port=args.port, log_level="warning")
+    app = build_fixture_app(key, extra=(WEEK_FIXTURE,) if args.week else ())
+    uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
     return 0
 
 
@@ -185,7 +186,7 @@ def cmd_demo(args) -> int:
 def cmd_dev(args) -> int:
     from .demo import run_dev
 
-    return run_dev(home=args.home, port=args.port, keep=args.keep)
+    return run_dev(home=args.home, port=args.port, keep=args.keep, console=args.console or args.open, open_browser=args.open)
 
 
 def cmd_try(args) -> int:
@@ -385,6 +386,98 @@ def cmd_stats(args) -> int:
     return 0
 
 
+def _console(args):
+    """(base URL, headers) for a running memoryd's console API, from its data folder's console token."""
+    from pathlib import Path
+
+    s = load_settings()
+    home = Path(args.home).expanduser() if args.home else s.home
+    port = args.port or s.port
+    tok = home / "run" / "console.token"
+    if not tok.exists():
+        raise SystemExit(f"No console token in {tok}. Is memoryd running (memoryd serve, or memoryd dev for the sandbox)?")
+    return f"http://127.0.0.1:{port}", {"Authorization": f"Bearer {tok.read_text().strip()}"}
+
+
+def _follow(base, headers, http) -> dict:
+    """Print the agents' activity until the run ends; returns the final run state."""
+    import time
+
+    seen = 0
+    while True:
+        st = http.get(f"{base}/v1/workflows/agents", headers=headers, timeout=10).json()
+        run = st.get("run") or {}
+        for ev in (run.get("activity") or [])[seen:]:
+            mark = {"complete": "✓", "error": "!", "running": "·"}.get(ev.get("status"), "·")
+            print(f"  {mark} {ev['task']:<8} {ev['label']}" + (f" — {ev['detail'][:160]}" if ev.get("detail") else ""), flush=True)
+        seen = len(run.get("activity") or [])
+        if not st.get("running") and run.get("state") not in ("queued", "processing"):
+            return run
+        time.sleep(1.0)
+
+
+def cmd_workflows(args) -> int:
+    import httpx
+
+    base, headers = _console(args)
+    http = httpx.Client()
+    try:
+        if args.action == "status":
+            st = http.get(f"{base}/v1/workflows/agents", headers=headers, timeout=10).json()
+            run = st.get("run") or {}
+            print(f"automatic updates: {'on' if st['settings']['enabled'] else 'off'} · model {st['settings']['model']} · "
+                  f"catalog revision {st['catalogRevision']} · checked through {st.get('checkedThrough') or 'never'}")
+            print(f"last run: {run.get('state', 'none')} {run.get('error') or ''}".rstrip())
+            for d in st["drafts"]:
+                print(f"  draft {d['id'][:8]} {d['status']:<10} {d.get('assignee') or '':<9} {d.get('title') or ''}")
+            wf = http.get(f"{base}/v1/workflows", headers=headers, timeout=10).json()
+            for w in wf["workflows"]:
+                print(f"  workflow {w['id'][3:11]} {(w.get('quality') or {}).get('grade', ''):<8} {w['title']}")
+            return 0
+        if args.action == "stop":
+            print(http.post(f"{base}/v1/workflows/agents/stop", headers=headers, json={}, timeout=30).json().get("state"))
+            return 0
+        if args.model:
+            http.post(f"{base}/v1/workflows/agents/settings", headers=headers, json={"model": args.model}, timeout=10).raise_for_status()
+        if args.action == "run":
+            r = http.post(f"{base}/v1/workflows/agents/run", headers=headers, json={"trigger": "manual"}, timeout=10)
+        elif args.action == "replay":
+            r = http.post(f"{base}/v1/demo/workflows/replay", headers=headers, json={"pace": args.pace}, timeout=10)
+        else:  # record
+            r = http.post(f"{base}/v1/demo/workflows/record", headers=headers, json={"model": args.model or "opus"}, timeout=10)
+        if r.status_code == 404:
+            print("That needs the sandbox: start it with `memoryd dev --week`.", file=sys.stderr)
+            return 2
+        r.raise_for_status()
+        run = _follow(base, headers, http)
+        print(f"{run.get('state')}: {run.get('error') or 'done'}  changes {json.dumps(run.get('changes') or {})}")
+        if args.action == "record" and run.get("state") == "complete" and not args.no_drafts:
+            _record_drafts(base, headers, http)
+        return 0 if run.get("state") == "complete" else 1
+    finally:
+        http.close()
+
+
+def _record_drafts(base, headers, http) -> None:
+    """Draft a skill and a guide for each workflow with the same model, and save them for the sandbox's replay."""
+    from .runtime import Runtime
+
+    out: dict = {}
+    for w in http.get(f"{base}/v1/workflows", headers=headers, timeout=10).json()["workflows"]:
+        for kind in ("skill", "sop"):
+            print(f"  drafting {kind} for {w['title']}…", flush=True)
+            r = http.post(f"{base}/v1/workflows/{w['id']}/draft", headers=headers, json={"kind": kind}, timeout=400)
+            if r.status_code != 200:
+                print(f"    skipped: {r.text[:200]}")
+                continue
+            d = {k: v for k, v in r.json().items() if k not in ("workflowId", "workflowRevision", "createdAt", "by", "installed")}
+            if kind == "skill":  # the source note is added again on replay
+                d["instructions"] = d["instructions"].split("\n\n## Memory Layer source")[0]
+            out.setdefault(w["title"], {})[kind] = d
+    Runtime.WORKFLOW_DRAFTS.write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
+    print(f"saved {len(out)} workflows' drafts to {Runtime.WORKFLOW_DRAFTS}")
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="memoryd", description="Memory Layer daemon: the purpose-aware privacy gate.")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -396,6 +489,8 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--home", default="~/.memorylayer-dev", help="data folder (default ~/.memorylayer-dev; never your real one)")
     sp.add_argument("--port", type=int, default=7341)
     sp.add_argument("--keep", action="store_true", help="keep the sandbox's previous index, receipts and agents")
+    sp.add_argument("--console", action="store_true", help="also start the console (pnpm dev on :5173) with the guided demo")
+    sp.add_argument("--open", action="store_true", help="--console, and open the guided demo in your browser")
     sp.set_defaults(fn=cmd_dev)
     sp = sub.add_parser("try", help="make a sandbox agent (from `memoryd dev`) ask memoryd over MCP, live")
     sp.add_argument("agent", help="cursor, claude_desktop, or anything else for an unregistered agent")
@@ -414,6 +509,7 @@ def main(argv: list[str] | None = None) -> int:
     sp = sub.add_parser("fixture-capture", help="serve the sample capture day on the capture API contract")
     sp.add_argument("--port", type=int, default=3030)
     sp.add_argument("--key")
+    sp.add_argument("--week", action="store_true", help="also serve four earlier days of sample work (for workflow discovery)")
     sp.set_defaults(fn=cmd_fixture_capture)
 
     sp = sub.add_parser("connect", help="register an agent and print its MCP config")
@@ -476,6 +572,15 @@ def main(argv: list[str] | None = None) -> int:
     sp = sub.add_parser("resume", help="end a pause")
     sp.set_defaults(fn=cmd_resume)
 
+    sp = sub.add_parser("workflows", help="run, follow, stop or record Memory Layer's workflow agents (on a running memoryd)")
+    sp.add_argument("action", choices=["status", "run", "stop", "record", "replay"],
+                    help="record and replay need the sandbox (memoryd dev --week)")
+    sp.add_argument("--model", choices=["sonnet", "opus", "haiku"], help="Claude model for the agents (record defaults to opus)")
+    sp.add_argument("--pace", type=float, default=0.0, help="replay: seconds between tool calls")
+    sp.add_argument("--no-drafts", action="store_true", help="record: skip drafting skills and guides")
+    sp.add_argument("--home", help="memoryd's data folder (default: your real one; the sandbox is ~/.memorylayer-dev)")
+    sp.add_argument("--port", type=int)
+    sp.set_defaults(fn=cmd_workflows)
     sp = sub.add_parser("receipts", help="show, verify or export the receipt chain")
     sp.add_argument("--verify", action="store_true")
     sp.add_argument("--export", metavar="FILE.jsonl")

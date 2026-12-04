@@ -21,3 +21,4 @@ capture/upstream/
 capture/bin/
 capture/upstream.env
 capture/logs/
+*.tsbuildinfo

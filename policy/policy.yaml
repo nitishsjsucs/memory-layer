@@ -71,6 +71,32 @@ purposes:
       redact: [EMAIL, PHONE, API_KEY, CARD]
   writing_help:
     description: "Help drafting documents and messages"
+  # The two purposes below exist to give an agent as much useful context as a task needs, with consent, not by default.
+  # Their site lists include orbitpay.dev, the invented company in fixtures/work_week.json: add your own work sites.
+  workflow_mapping:
+    description: "Map the work you repeat across apps into steps, exceptions and how-tos"
+    consent_grant:
+      sources: [screen, input]
+      allow_apps: [Google Chrome, Safari, Arc, Slack, Terminal, iTerm2, Code, Cursor, Linear, Notion]
+      allow_url_domains: [orbitpay.dev, stripe.com, github.com, gitlab.com, atlassian.net, linear.app, notion.so, figma.com]
+      deny_window_globs: ["*bank*", "*1password*", "*private*", "*incognito*", "*.env*", "*secret*"]
+      max_lookback_hours: 168
+      fields: [time, app, window, url, text]
+      max_items: 10
+      max_chars: 6000
+      redact: [EMAIL, PHONE, API_KEY, CARD]
+  call_prep:
+    description: "Prepare for an upcoming call: the invite, related notes and chats, and what was said before"
+    consent_grant:
+      sources: [screen, audio]
+      allow_apps: [Calendar, Notion, Slack, Google Chrome, Zoom]
+      allow_url_domains: [orbitpay.dev, notion.so, docs.google.com]
+      deny_window_globs: ["*bank*", "*1password*", "*private*", "*incognito*", "*.env*", "*secret*"]
+      max_lookback_hours: 168
+      fields: [time, app, window, speaker, text]
+      max_items: 8
+      max_chars: 2500
+      redact: [EMAIL, PHONE, API_KEY, CARD]
 
 clients:
   cursor:
@@ -108,3 +134,30 @@ clients:
         max_items: 8
         max_chars: 2000
         redact: [EMAIL, PHONE]
+
+  # Memory Layer's own workflow agents (`memoryd workflows`, or Workflows in the console). One client per role, so every
+  # receipt names the agent that read or wrote. They have no token, so no access, until you turn workflow discovery on;
+  # then they send what this scope releases to the model you chose (Claude, through your own Claude Code login).
+  # Same apps and sites as the workflow_mapping consent above, so an agent you approve for it can read every workflow
+  # in full; larger budgets, because they read whole work sessions.
+  workflow_discover:
+    grants:
+      workflow_mapping: &workflow_agents
+        sources: [screen, input]
+        allow_apps: [Google Chrome, Safari, Arc, Slack, Terminal, iTerm2, Code, Cursor, Linear, Notion]
+        allow_url_domains: [orbitpay.dev, stripe.com, github.com, gitlab.com, atlassian.net, linear.app, notion.so, figma.com]
+        deny_window_globs: ["*bank*", "*1password*", "*private*", "*incognito*", "*.env*", "*secret*"]
+        max_lookback_hours: 720
+        fields: [time, source, app, window, url, text]
+        max_items: 40
+        max_chars: 24000
+        redact: [EMAIL, PHONE, API_KEY, CARD]
+  workflow_deepen:
+    grants:
+      workflow_mapping: *workflow_agents
+  workflow_review:
+    grants:
+      workflow_mapping: *workflow_agents
+  workflow_maintain:
+    grants:
+      workflow_mapping: *workflow_agents

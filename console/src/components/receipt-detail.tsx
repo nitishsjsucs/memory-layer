@@ -98,6 +98,11 @@ export function ReceiptSheet({ receipt, onOpenChange }: { receipt: Receipt | nul
                 <Field label="Retrieval" mono>
                   {r.retrieval ?? "—"}
                 </Field>
+                {r.derived_from && (
+                  <Field label="Derived from">
+                    {derivedText(r.derived_from)}
+                  </Field>
+                )}
                 <Field label="Latency" mono>
                   {r.latency_ms} ms
                 </Field>
@@ -211,3 +216,15 @@ export function CompactReceipt({ r, onClick, className }: { r: Receipt; onClick?
   )
 }
 
+/** What a workflow tool's answer was computed from, in words. */
+function derivedText(d: NonNullable<Receipt["derived_from"]>): string {
+  const parts: string[] = []
+  if (d.verified_references != null) parts.push(`${d.verified_references} source references verified on save`)
+  if (d.workflows != null) parts.push(`${d.released ?? 0} of ${d.workflows} workflows released`)
+  if (d.workflow) parts.push(`workflow ${d.workflow.slice(0, 11)}`)
+  if (d.workflow_id) parts.push(`saved as ${d.workflow_id.slice(0, 11)}`)
+  if (d.moments != null) parts.push(`${d.moments} moments in scope`)
+  if (d.day) parts.push(`day ${d.day}`)
+  if (d.catalog_revision != null) parts.push(`catalog revision ${d.catalog_revision}`)
+  return parts.join(" · ") || "—"
+}

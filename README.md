@@ -11,6 +11,16 @@ checks the agent's token, its standing grant or an approved consent, and the pau
 minimises and masks the result and writes a hash-chained receipt before answering. An agent that asks for a
 purpose it does not hold, but may request, gets `consent_pending`; you decide in the console, and it retries.
 
+**The goal: turn how you work into context agents can use, safely.** Memory Layer's own workflow agents
+(`memoryd/workflows/`) map the jobs you repeat: what starts each one, its steps (every action, input, decision and
+check quoting the moment it was seen in), the variations, the handoffs, where it waits, and how long it takes. Four
+agents share drafts: Discover proposes, Deepen reads every occurrence, Review rereads the sources and publishes,
+Maintain keeps the catalog current. Each is Claude Code (headless) connected only to memoryd as its own agent, so
+every read goes through the gate under your `workflow_mapping` consent. The model plans and memoryd checks: a workflow
+is saved only if every quote appears word for word in a moment that agent could read, at that second, in that app;
+timing is computed from verified start and end moments. Outside agents get the catalog through `find_workflows` and
+`get_workflow`, shaped by their own access: in full, only the steps they could have read themselves, or not at all.
+
 ## Quick start
 
 ```bash
@@ -18,6 +28,12 @@ uv sync
 uv run memoryd demo                       # the advisor demo: ingest, two agents, consent, pause, lens, receipts
 uv run memoryd demo --retrieval capture   # the same demo on the Phase 0 post-filter baseline
 uv run pytest -q                          # scope oracle, crowding, consent, pause, lens, ingest, receipts, Control API
+```
+
+Guided demo of every use case, live on a sample day (see `docs/demo-runbook.md`):
+
+```bash
+uv run memoryd dev --open     # sample capture + sandbox memoryd + console, opens the click-through tour
 ```
 
 Console development (see `console/README.md`):
@@ -102,8 +118,16 @@ Forget deletes every moment whose span overlaps the range. App and window names 
 634 moments became 332, and 11,133 chunks became 5,627.
 
 MCP tools:
-- `search_memory(query, purpose, time_range?, limit?)`: answer a question.
-- `recent_activity(purpose, time_range?, limit?)`: "what was I just doing", oldest first.
+- `search_memory(query, purpose, time_range?, limit?, start?, end?, app?)`: answer a question.
+- `recent_activity(purpose, time_range?, limit?, start?, end?, app?)`: "what was I just doing", oldest first; with
+  `start`, read forward from that time (a session in full).
+- `find_workflows(purpose, q?, limit?)`: the catalog of work the user repeats, shaped by the agent's access.
+- `get_workflow(purpose, workflow_id)`: one workflow in full: procedure with verified quotes, timing, variations,
+  bottlenecks, open questions and the owner's notes.
+- `activity_summary(purpose, start?, end?, app?, q?)`: where an interval's time went (apps, windows, sessions, key
+  texts, starred sessions).
+- `reconstruct_day(purpose, day?)`: one day as work sessions, each named by its workflow.
+- `workflow_workspace(action, …)`: only for Memory Layer's own workflow agents (drafts, handoffs, publish, finish).
 - `request_access(purpose, reason?)`: ask the user up front; the reason appears on the consent card as the agent's words.
 - `my_access()`: what the agent holds and can request. The console's Control API is
 specified in [docs/control-api.md](docs/control-api.md); it uses a per-start token in `run/console.token`.
@@ -117,7 +141,16 @@ memoryd/
   index.py        memory.sqlite: moments, chunks, FTS5; scoped and owner search; lens overlay
   scope.py        grant → SQL WHERE (and the Python oracle)
   retrieval.py    IndexRetriever (Phase 1) and CapturePostFilter (Phase 0 baseline)
-  gate.py         decisions, minimisation, receipts, my_access, lens
+  gate.py         decisions, minimisation, receipts, my_access, lens, the workflow tools
+  workflows/      the workflow agents and their catalog:
+    workspace.py    shared drafts, handoffs, checkpoints and the discovery cycle (who may change what, and when)
+    evidence.py     the server-side checks: citations resolved exactly, quotes matched, timing computed, quality graded
+    catalog.py      catalog.json: atomic publish, stable ids, owner edits and corrections kept, history, forget
+    agents.py       runs the four agents (Claude Code headless, one MCP server: memoryd); record and replay
+    prompts/        the agents' instructions
+    release.py      what an outside agent may see of a workflow, by its own scope
+    activity.py     work sessions and the activity overview the agents start from
+    drafting.py     Markdown export, skill and guide drafts, skill install
   consent.py      consent queue: pending → approved/denied, expiry, once, revoke
   receipts.py     hash-chained receipts table
   ledger.py       ledger.sqlite (receipts, consent, pause)
@@ -129,7 +162,7 @@ memoryd/
 policy/           policy.yaml (ingest rules, purposes with consent scopes, standing grants)
 console/          console v0: React + shadcn, Tauri 2 menu-bar shell
 docs/             control-api.md
-fixtures/         sample capture day for development, tests and the demo
+fixtures/         sample capture day and sample work week (make_work_week.py) for development, tests and the demo
 tests/            pytest suite
 ```
 

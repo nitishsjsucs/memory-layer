@@ -1,4 +1,4 @@
-"""A stand-in for the capture service's /search API, serving fixtures/capture_day.json.
+"""A stand-in for the capture service's /search API, serving fixtures/capture_day.json (and, with --week, fixtures/work_week.json).
 
 Use it to develop and demo the gate without capture running, and as the contract-test fixture:
 it speaks the same request parameters, bearer-key auth and response shape as the real API.
@@ -20,23 +20,27 @@ from .capture import parse_ts
 from .config import REPO_ROOT
 
 DEFAULT_FIXTURE = REPO_ROOT / "fixtures" / "capture_day.json"
+WEEK_FIXTURE = REPO_ROOT / "fixtures" / "work_week.json"
 
 
 def _place(moments: list[dict], now: datetime) -> list[dict]:
-    """Put the HH:MM:SS local times on today.
+    """Put the HH:MM:SS local times on today, or on an earlier day when a moment has "day": -N.
 
-    If the sample day's last moment is still in the future, shift the whole day earlier (keeping the gaps) so it
-    ends 20 minutes ago. The sample day is then always "today" and inside every grant's look-back, whatever time it is
-    when you demo.
+    If today's last moment is still in the future, shift today's moments earlier (keeping the gaps) so they end
+    20 minutes ago. The sample day is then always "today" and inside every grant's look-back, whatever time it is
+    when you demo. Earlier days stay where they are.
     """
     local_now = now.astimezone()
     placed = []
     for m in moments:
         hh, mm, ss = (int(x) for x in m["time"].split(":"))
-        placed.append(local_now.replace(hour=hh, minute=mm, second=ss, microsecond=0))
-    latest = max(placed)
+        day = local_now + timedelta(days=int(m.get("day", 0)))
+        placed.append(day.replace(hour=hh, minute=mm, second=ss, microsecond=0))
+    today = [ts for m, ts in zip(moments, placed) if int(m.get("day", 0)) == 0]
+    latest = max(today, default=local_now)
     shift = timedelta(0) if latest < local_now else (local_now - timedelta(minutes=20)) - latest
-    return [{**m, "id": i, "ts": (ts + shift).astimezone(timezone.utc)} for i, (m, ts) in enumerate(zip(moments, placed), start=1)]
+    return [{**m, "id": i, "ts": (ts + (shift if int(m.get("day", 0)) == 0 else timedelta(0))).astimezone(timezone.utc)}
+            for i, (m, ts) in enumerate(zip(moments, placed), start=1)]
 
 
 def _hit(m: dict) -> dict:
@@ -61,9 +65,17 @@ def _hit(m: dict) -> dict:
 _TYPES = {"all": {"OCR", "Audio", "Input"}, "ocr": {"OCR"}, "accessibility": {"OCR"}, "audio": {"Audio"}, "input": {"Input"}}
 
 
-def build_fixture_app(api_key: str, fixture: Path = DEFAULT_FIXTURE, now: datetime | None = None, placed: list[dict] | None = None) -> Starlette:
-    """`placed`: moments that already carry an absolute "ts" (and "id"), e.g. the evaluation corpus; else the sample day."""
-    moments = list(placed) if placed is not None else _place(json.loads(fixture.read_text(encoding="utf-8"))["moments"], now or datetime.now(timezone.utc))
+def build_fixture_app(api_key: str, fixture: Path = DEFAULT_FIXTURE, now: datetime | None = None, placed: list[dict] | None = None,
+                      extra: tuple[Path, ...] = ()) -> Starlette:
+    """`placed`: moments that already carry an absolute "ts" (and "id"), e.g. the evaluation corpus; else the sample day,
+    plus the moments of any `extra` fixtures (e.g. WEEK_FIXTURE)."""
+    if placed is not None:
+        moments = list(placed)
+    else:
+        raw = [m for f in (fixture, *extra) for m in json.loads(f.read_text(encoding="utf-8"))["moments"]]
+        moments = _place(raw, now or datetime.now(timezone.utc))
+
+    original = [dict(m) for m in moments]
 
     def authorized(request: Request) -> bool:
         value = request.headers.get("authorization", "")
@@ -136,7 +148,16 @@ def build_fixture_app(api_key: str, fixture: Path = DEFAULT_FIXTURE, now: dateti
                              "ui_events_deleted": sum(m["type"] == "Input" for m in gone), "audio_chunks_deleted": 0, "video_chunks_deleted": 0,
                              "accessibility_deleted": 0, "video_files_deleted": 0, "audio_files_deleted": 0})
 
+    async def fixture_reset(request: Request):
+        """Sample capture only: put back every moment (after a demo's forget) and resume recording."""
+        if not authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=403)
+        moments[:] = [dict(m) for m in original]
+        state.update(screen_paused=False, audio_running=True)
+        return JSONResponse({"moments": len(moments)})
+
     app = Starlette(routes=[
+        Route("/fixture/reset", fixture_reset, methods=["POST"]),
         Route("/data/delete-range", delete_range, methods=["POST"]),
         Route("/health", health), Route("/search", search),
         Route("/vision/device/status", vision_status), Route("/vision/device/stop", vision_control, methods=["POST"]),

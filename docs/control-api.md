@@ -49,6 +49,14 @@ restarts the recording it stopped itself. Audio devices can take a couple of sec
 - It permanently deletes the range from memory.sqlite (moments, chunks, vectors) and from the capture service.
 - The range is remembered, so ingest never re-imports it, even when the capture service could not delete its copy (`capture_error`).
 - One receipt (tool `forget`, client `owner`) records the range and the counts.
+- The workflow side goes too, counted under `index.workflow_citations`:
+  - citations in the range are removed from workflows, their saved versions and the backup;
+  - drafts citing the range lose their payload;
+  - stars inside the range are removed;
+  - the agents' research notes that could cover the range are dropped;
+  - skill drafts and guides built from a changed workflow are deleted (`skill_drafts`); skills already installed into an agent's folder are left alone;
+  - search queries, draft titles and closing notes are scrubbed from the agents' last-run log (`agent_log`).
+  - A running agent update is stopped first, and can be resumed.
 
 `POST /v1/ingest` → runs one ingest pass now:
 `{"fetched": 17, "added": 16, "duplicates": 0, "excluded": 1, "masked": {"API_KEY": 1, "CARD": 1}, "purged": 0, "errors": [], "seconds": 0.05}`
@@ -162,6 +170,64 @@ untrusted text: show it as a quote.
 - Without `q`, results are moments in the time range, newest first. Use this for the timeline.
 - The text is shown as stored: secrets and card numbers are already masked at ingest, and excluded apps are never stored.
 
+## Workflows (the catalog the workflow agents keep)
+
+The catalog lives in `~/.memorylayer/workflows/catalog.json` (mode 0600, written atomically with a backup of the
+previous version). Memory Layer's workflow agents publish to it; the owner reviews, edits and corrects it here.
+
+`GET /v1/workflows?q=refund&archived=1` (both optional)
+
+```json
+{"revision": 4, "checkedThrough": "…Z", "analyzedAt": "…Z", "archivedCount": 0,
+ "workflows": [{"id": "wf-…", "title": "Handle a refund request", "description": "…", "trigger": "…", "outcome": "…",
+   "frequency": "Observed on 3 captured days", "repetitions": 3, "apps": ["Google Chrome", "Slack"], "people": [],
+   "quality": {"grade": "strong|good|limited", "reasons": ["…"], …}, "evidenceStatus": "supported-steps|candidate",
+   "stageCount": 4, "stagesWithProcedure": 4, "averageMinutes": 5.8, "timedRuns": 4, "openQuestions": 1,
+   "reviewStatus": "unreviewed|needs_edits|reviewed", "archived": false, "userEdited": false, "revision": 1, …}]}
+```
+
+`GET /v1/workflows/{id}`: `{"workflow": <the full record>, "versions": [{"revision", "savedAt", "by"}], "skill": <draft>|null,
+"guide": <draft>|null}`. A record has `stages[]` (`name`, `description`, `procedure[]` of `{kind: action|input|output|decision|check,
+text, quote, timestamp, app, ref}`, `evidence[]` with the masked `detail` the agents could read, `openQuestions`, `observedDays`),
+`timing` (`averageMinutes`, `minMinutes`, `maxMinutes`, `runs[]` of verified start and end quotes), `variations`, `handoffs`,
+`bottlenecks`, `limitations`, `captureSequence` and the owner's `userEdits` and `userCorrection`.
+
+- `POST /v1/workflows/{id}/edit` `{"expected_revision", "title"?, "description"?, "trigger"?, "outcome"?, "stages"?,
+  "archived"?, "review_status"?, "review_note"?, "restore_revision"?}`. A stale `expected_revision` is a 409. Edited
+  fields are the owner's: the agents never overwrite them. Each edit keeps the previous version (10 per workflow).
+- `POST /v1/workflows/{id}/correct` `{"correction"?, "answers"?: [{"question", "answer"}]}`: notes and answers the agents
+  must respect on their next pass.
+- `GET /v1/workflows/{id}/markdown`: `{"markdown"}`.
+- `POST /v1/workflows/{id}/draft` `{"kind": "skill"|"sop"}`: Claude drafts an agent skill or a step-by-step guide from the
+  record alone (its claims and masked quotes). `POST /v1/workflows/{id}/install-skill` writes the skill into
+  `~/.claude/skills` (and `~/.codex/skills`, `~/.cursor/skills` when those agents are installed); in the sandbox, into
+  the sandbox's own folder.
+- `GET /v1/workflows/day?day=2026-12-02`: `{"date", "moments", "sessions": [{"start", "end", "minutes", "apps", "moments",
+  "workflow", "workflow_id", "first"}], "stars": [...]}`. An invalid `day` is a 400.
+- `GET|POST /v1/workflows/stars`: starred sessions (`{"start", "end", "note"?}`, or `{"delete": id}`), examples the agents
+  start from.
+- `GET|POST /v1/workflows/profile`: `{"about"}`, the owner's words about their work; context for the agents, never evidence.
+
+### The workflow agents
+
+- `GET /v1/workflows/agents`: `{"settings": {"enabled", "model", "schedule_hours"}, "models", "running", "run": {"state":
+  "queued|processing|complete|incomplete|failed", "current": {"task", "label"}, "activity": [{"at", "task", "label",
+  "status"}], "runs": [{"task", "status", "calls"}], "changes", "error", "error_code", "driver", "model"}, "cycle",
+  "ready", "drafts": [{"id", "status", "assignee", "title", "history", "rejections", "workflowId"}]}`. Activity labels
+  never contain memory content.
+- `POST /v1/workflows/agents/run`, `/stop`, `/settings` `{"enabled"?, "model"?: sonnet|opus|haiku, "schedule_hours"?}`.
+  Turning updates off revokes the four agents' tokens.
+- Sandbox only: `POST /v1/demo/workflows/replay` `{"pace"}` replays the recorded run; `POST /v1/demo/workflows/record`
+  `{"model"}` runs the real agents from an empty catalog and records it (`memoryd workflows record`).
+
+Each agent is its own client (`workflow_discover`, `workflow_deepen`, `workflow_review`, `workflow_maintain`) with a
+standing `workflow_mapping` grant equal to the consent scope, so every read is scoped, masked and receipted like any
+agent's, and writes go through `workflow_workspace` (receipted with the action and, on publish, `derived_from:
+{"verified_references", "workflow_id"}`). Outside agents reach the catalog only through `find_workflows` and
+`get_workflow`: a workflow whose cited moments are all inside the agent's scope is released in full; one with only some
+inside releases just those steps, without its title or summary; one with none is withheld. Receipts add `derived_from:
+{"catalog_revision", "workflows", "released"}` and list each quote released as evidence.
+
 ## Lens: see as an agent (dry run, no receipt)
 
 `POST /v1/lens` body
@@ -202,3 +268,21 @@ Hidden reasons (`excluded` only shows for a moment stored before a new exclusion
 - `app_not_allowed`
 - `site_not_allowed`
 - `window_denied`
+
+## Guided demo (sandbox only)
+
+These routes exist only when memoryd runs as the sample-day sandbox (`memoryd dev`, which sets `MEMORYLAYER_DEMO=1` and
+never uses the real data folder). `GET /v1/status` reports `"demo": true` there, and the console then shows its
+"Guided demo" button.
+
+`POST /v1/demo/agent` body `{"agent": "cursor" | "claude_desktop" | any other id for an unregistered agent,
+"tool": "search_memory" | "recent_activity" | "find_workflows" | "get_workflow" | "reconstruct_day" | "activity_summary" | "workflow_workspace" | "request_access" | "my_access",
+"args": {…the tool's arguments…}}` →
+`{"agent", "tool", "args", "result": <exactly what the MCP tool returns>, "receipt": <the receipt it left>}`. It runs the
+same gate code as the MCP tools, with the sandbox agent's own token.
+
+`POST /v1/demo/reset` restores the full sample day and week in the sample capture service, empties memory.sqlite and the
+ledger (receipts, consent, pause), and ingests again. It returns the ingest report.
+
+`POST /v1/demo/tamper` copies the ledger, flips one receipt's decision in the copy (the first refusal, else the first
+pending request), and verifies both: `{"edited_seq", "edited": "deny → allow", "copy": {"ok": false, "first_bad_seq", "detail"}, "original": {"ok": true, "count"}}`.

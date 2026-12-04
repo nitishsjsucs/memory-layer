@@ -89,7 +89,8 @@ def test_my_access_shows_temporary_access(ienv):
     ienv["ledger"].consent.approve(cid, "today", NOW)
     acc = ienv["gate"].my_access(ienv["tokens"]["claude_desktop"])
     via = {a["purpose"]: a["via"] for a in acc["access"]}
-    assert via == {"meeting_recap": "policy", "coding_help": "consent"} and acc["can_request"] == []
+    assert via == {"meeting_recap": "policy", "coding_help": "consent"}
+    assert [p["purpose"] for p in acc["can_request"]] == ["call_prep", "workflow_mapping"]  # coding_help is held now
 
 
 def test_pause_denies_everything_without_searching_and_can_expire(ienv):

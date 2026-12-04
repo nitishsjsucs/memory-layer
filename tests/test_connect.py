@@ -34,20 +34,24 @@ def test_bridge_forwards_every_tool_with_the_agents_token():
                 calls = {}
                 for tool, args in [("my_access", {}), ("search_memory", {"query": "refunds runbook", "purpose": "meeting_recap"}),
                                    ("recent_activity", {"purpose": "meeting_recap", "time_range": "today"}),
-                                   ("request_access", {"purpose": "coding_help", "reason": "to debug the deploy"})]:
+                                   ("request_access", {"purpose": "coding_help", "reason": "to debug the deploy"}),
+                                   ("find_workflows", {"purpose": "workflow_mapping"})]:
                     r = await c.call_tool(tool, args)
                     data = getattr(r, "structured_content", None) or json.loads(r.content[0].text)
                     calls[tool] = data.get("result", data)
                 return names, calls
 
         names, calls = asyncio.run(run())
-        assert names == ["my_access", "recent_activity", "request_access", "search_memory"]
+        assert names == ["activity_summary", "find_workflows", "get_workflow", "my_access", "recent_activity", "reconstruct_day", "request_access",
+                                 "search_memory"]
         assert calls["my_access"]["agent"] == "claude_desktop"
         assert calls["search_memory"]["decision"] == "allow" and "[EMAIL]" in json.dumps(calls["search_memory"])
         assert calls["recent_activity"]["items"]
         assert calls["request_access"]["decision"] == "consent_pending"
+        assert calls["find_workflows"]["decision"] == "consent_pending"
         receipts = stack.control("GET", "/v1/receipts")["receipts"]
-        assert {r["tool"] for r in receipts if r["client_id"] == "claude_desktop"} == {"my_access", "search_memory", "recent_activity", "request_access"}
+        assert {r["tool"] for r in receipts if r["client_id"] == "claude_desktop"} == {"my_access", "search_memory", "recent_activity", "request_access",
+                                                                                          "find_workflows"}
     finally:
         stack.stop()
         shutil.rmtree(home, ignore_errors=True)

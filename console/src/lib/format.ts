@@ -51,6 +51,13 @@ export function fmtWhen(s: string | null | undefined): string {
   return isSameDay(d, new Date()) ? timeFmt.format(d) : dateTimeFmt.format(d)
 }
 
+/** Like fmtWhen, but says "today" so a bare time is never ambiguous in a range. */
+export function fmtWhenDay(s: string | null | undefined): string {
+  if (!s) return "—"
+  const d = toDate(s)
+  return isSameDay(d, new Date()) ? `today ${timeFmt.format(d)}` : dateTimeFmt.format(d)
+}
+
 export function fmtAgo(s: string | null | undefined, now = Date.now()): string {
   if (!s) return "never"
   const sec = Math.round((now - toDate(s).getTime()) / 1000)

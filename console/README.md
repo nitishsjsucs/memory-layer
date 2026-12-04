@@ -109,3 +109,21 @@ console/
   src/components/ui/        shadcn/ui components
   src-tauri/                Tauri 2 menu-bar shell
 ```
+
+## Workflows
+
+`src/views/workflows.tsx` is the catalog the workflow agents keep (`GET /v1/workflows`): each workflow's trigger and
+outcome, steps with their procedure and the exact quote each was verified against, time per run, variations,
+bottlenecks, open questions you can answer, corrections for the agents, review status, archive, earlier versions,
+Markdown export, and skill and guide drafts. `workflow-agents.tsx` shows the four agents at work (live activity, the
+drafts and their handoffs, refused saves), with Update now, Stop, the model, automatic updates and "About your work".
+`workflow-day.tsx` shows one day as work sessions named by workflow, with stars. In mock mode the screen says workflows
+are not available.
+
+## Guided demo
+
+`src/tour/` holds a click-through tour of every use case. It runs on the live sandbox (`uv run memoryd dev --open`), which starts everything and opens it.
+- **The script:** `steps.tsx`, one entry per step. Each step has a title, explanation, screen (`route`), spotlight target (`spot`, a `data-tour` attribute) and an optional live action (`run`).
+- **The overlay:** `tour.tsx` draws the spotlight and the step panel, renders agent answers with masked values highlighted
+  (workflow and day answers in their own layout), and has a chapter menu.
+- **Availability:** the "Guided demo" button appears only when `/v1/status` reports `demo: true`. `?tour` in the URL starts the tour on load.

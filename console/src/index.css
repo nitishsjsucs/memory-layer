@@ -223,3 +223,18 @@ mark {
     opacity: 0;
   }
 }
+
+/* Guided demo spotlight: dims everything else, rings and gently pulses the part being shown. */
+.tour-spot {
+  box-shadow: 0 0 0 2px #38bdf8, 0 0 22px 6px rgb(56 189 248 / 0.45), 0 0 0 9999px rgb(0 0 0 / 0.42);
+  animation: tour-pulse 1.8s ease-in-out infinite;
+}
+.dark .tour-spot {
+  box-shadow: 0 0 0 2px #38bdf8, 0 0 22px 6px rgb(56 189 248 / 0.5), 0 0 0 9999px rgb(0 0 0 / 0.62);
+}
+@keyframes tour-pulse {
+  50% { outline: 2px solid rgb(56 189 248 / 0.35); outline-offset: 5px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tour-spot { animation: none; }
+}

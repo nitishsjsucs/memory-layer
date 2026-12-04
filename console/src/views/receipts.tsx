@@ -59,10 +59,12 @@ export function ReceiptsView() {
         title="Receipts"
         description="One hash-chained record per agent request, written before the answer leaves. Never the query or the text."
         actions={
-          <Button variant="outline" size="sm" onClick={runVerify} disabled={verifying || !online}>
-            {verifying ? <Loader2 className="animate-spin" /> : <ShieldCheck />}
-            Verify chain
-          </Button>
+          <span data-tour="verify">
+            <Button variant="outline" size="sm" onClick={runVerify} disabled={verifying || !online}>
+              {verifying ? <Loader2 className="animate-spin" /> : <ShieldCheck />}
+              Verify chain
+            </Button>
+          </span>
         }
       />
 
@@ -136,8 +138,8 @@ export function ReceiptsView() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {receipts.map((r) => (
-                <TableRow key={r.seq} className="cursor-pointer text-[12.5px]" onClick={() => setOpen(r)}>
+              {receipts.map((r, i) => (
+                <TableRow key={r.seq} data-tour={i === 0 ? "receipt-latest" : undefined} className="cursor-pointer text-[12.5px]" onClick={() => setOpen(r)}>
                   <TableCell className="font-mono text-xs text-muted-foreground tabular">{r.seq}</TableCell>
                   <TableCell className="whitespace-nowrap tabular">{fmtWhen(r.ts)}</TableCell>
                   <TableCell className="font-medium">{agentName(r.client_id)}</TableCell>

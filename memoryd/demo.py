@@ -87,22 +87,25 @@ def _show(title: str, who: str, purpose: str, query: str, out: dict) -> None:
 class _Stack:
     """The sample capture API and memoryd, as subprocesses, plus helpers to drive them."""
 
-    def __init__(self, home: Path, ml_port: int, retrieval: str = "index", ingest_interval: str = "10", log=subprocess.DEVNULL):
-        self.home, self.ml_port = home, ml_port
+    def __init__(self, home: Path, ml_port: int, retrieval: str = "index", ingest_interval: str = "10", log=subprocess.DEVNULL, demo: bool = False,
+                 week: bool = False):
+        self.home, self.ml_port, self.week = home, ml_port, week
         self.cap_port = _free_port()
         self.key = "cap_" + secrets.token_urlsafe(16)
         self.env = {**os.environ, "MEMORYLAYER_HOME": str(home), "MEMORYLAYER_PORT": str(ml_port),
                     "MEMORYLAYER_CAPTURE_URL": f"http://127.0.0.1:{self.cap_port}", "MEMORYLAYER_CAPTURE_KEY": self.key,
                     "MEMORYLAYER_RETRIEVAL": retrieval, "MEMORYLAYER_INGEST_INTERVAL": ingest_interval,
                     "MEMORYLAYER_NOTIFY": os.environ.get("MEMORYLAYER_NOTIFY", "0")}
+        if demo:
+            self.env["MEMORYLAYER_DEMO"] = "1"
         self.env.pop("MEMORYLAYER_POLICY", None)
         self.procs: list[subprocess.Popen] = []
         self.log = log
 
     def start(self) -> None:
         self.procs = [
-            subprocess.Popen([sys.executable, "-m", "memoryd", "fixture-capture", "--port", str(self.cap_port), "--key", self.key],
-                             env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
+            subprocess.Popen([sys.executable, "-m", "memoryd", "fixture-capture", "--port", str(self.cap_port), "--key", self.key]
+                             + (["--week"] if self.week else []), env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
             subprocess.Popen([sys.executable, "-m", "memoryd", "serve", "--log-level", "warning"], env=self.env, stdout=self.log, stderr=subprocess.PIPE),
         ]
         _wait(f"http://127.0.0.1:{self.cap_port}/health")
@@ -121,6 +124,12 @@ class _Stack:
 
     def stop(self) -> str:
         for p in self.procs:
+            try:
+                if os.getpgid(p.pid) == p.pid:  # started in its own session (the console: pnpm and vite)
+                    os.killpg(p.pid, signal.SIGTERM)
+                    continue
+            except (ProcessLookupError, PermissionError):
+                pass
             p.terminate()
         for p in self.procs:
             try:
@@ -240,7 +249,7 @@ def run_demo(keep: bool = False, retrieval: str = "index") -> int:
             shutil.rmtree(home, ignore_errors=True)
 
 
-def run_dev(home: str = "~/.memorylayer-dev", port: int = 7341, keep: bool = False) -> int:
+def run_dev(home: str = "~/.memorylayer-dev", port: int = 7341, keep: bool = False, console: bool = False, open_browser: bool = False) -> int:
     """Seeded backend for console development. Never touches the real data folder.
 
     Starts from a clean index and receipt log each time (unless --keep), so the sample day is always today's.
@@ -265,7 +274,7 @@ def run_dev(home: str = "~/.memorylayer-dev", port: int = 7341, keep: bool = Fal
     tok_file.parent.mkdir(parents=True, exist_ok=True)
     tok_file.write_text(json.dumps(tokens, indent=2))
     tok_file.chmod(0o600)
-    stack = _Stack(home_p, port)
+    stack = _Stack(home_p, port, demo=True, week=True)
     stop = {"now": False}
     signal.signal(signal.SIGTERM, lambda *_: stop.update(now=True))
     try:
@@ -281,7 +290,25 @@ def run_dev(home: str = "~/.memorylayer-dev", port: int = 7341, keep: bool = Fal
         print(f"memoryd dev: http://127.0.0.1:{port} (MCP /mcp, console API /v1) · sample capture on :{stack.cap_port} · data {home_p}")
         print(f"  {moments} moments indexed; seeded 5 agent requests and 1 pending consent request (ingest runs every 10 s)")
         print(f"  agent tokens for manual MCP tests: {tok_file}")
-        print(f"  console: cd console && MEMORYLAYER_HOME={home_p} pnpm dev")
+        console_proc = None
+        if console:
+            pnpm = shutil.which("pnpm")
+            if not pnpm:
+                print("  (pnpm not found: start the console yourself with `cd console && pnpm dev`)", file=sys.stderr)
+            else:
+                from .config import REPO_ROOT
+
+                cenv = {**os.environ, "MEMORYLAYER_HOME": str(home_p), "MEMORYLAYER_PORT": str(port)}
+                console_proc = subprocess.Popen([pnpm, "--dir", str(REPO_ROOT / "console"), "dev", "--port", "5173", "--strictPort"],
+                                                env=cenv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                stack.procs.append(console_proc)
+                _wait("http://127.0.0.1:5173/", 60)
+                url = "http://127.0.0.1:5173/?tour#/"
+                print(f"  console: http://127.0.0.1:5173/#/   guided demo: {url}")
+                if open_browser:
+                    subprocess.Popen(["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            print(f"  console: cd console && MEMORYLAYER_HOME={home_p} pnpm dev   (or: memoryd dev --console)")
         print("  Ctrl-C to stop.", flush=True)
         while not stop["now"]:
             time.sleep(0.5)

@@ -32,9 +32,9 @@ class SpyCapture(CaptureClient):
         return super().search(*a, **kw)
 
 
-def fixture_capture(fixture=None, now=NOW) -> SpyCapture:
+def fixture_capture(fixture=None, now=NOW, extra=()) -> SpyCapture:
     kw = {"fixture": fixture} if fixture else {}
-    app = build_fixture_app(KEY, now=now, **kw)
+    app = build_fixture_app(KEY, now=now, extra=extra, **kw)
     return SpyCapture("http://capture", KEY, http=TestClient(app, base_url="http://capture"))
 
 

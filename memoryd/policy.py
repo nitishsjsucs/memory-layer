@@ -235,8 +235,8 @@ def _grant(where: str, purpose: str, raw: dict) -> Grant:
         raise PolicyError(f"{where}.max_lookback_hours must be 1..720")
     max_items = int(raw.get("max_items", 5))
     max_chars = int(raw.get("max_chars", 1200))
-    if not 1 <= max_items <= 20 or not 100 <= max_chars <= 8000:
-        raise PolicyError(f"{where}: max_items must be 1..20 and max_chars 100..8000")
+    if not 1 <= max_items <= 100 or not 100 <= max_chars <= 60000:
+        raise PolicyError(f"{where}: max_items must be 1..100 and max_chars 100..60000")
     redact_types = tuple(t.upper() for t in raw.get("redact", ["EMAIL", "PHONE", "CARD", "API_KEY"]))
     if not set(redact_types) <= set(REDACT_TYPES):
         raise PolicyError(f"{where}.redact may only use {sorted(REDACT_TYPES)}")

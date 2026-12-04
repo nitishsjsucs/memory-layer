@@ -50,6 +50,11 @@ def macos_notifier(clients: ClientRegistry, policy: Callable[[], Policy]) -> Cal
     return notify
 
 
+def macos_banner(message: str) -> None:
+    subprocess.Popen(["osascript", "-e", "on run argv", "-e", 'display notification (item 1 of argv) with title "Memory Layer"', "-e", "end run", message],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 @dataclass
 class Runtime:
     settings: object
@@ -69,6 +74,9 @@ class Runtime:
     capture_control_error: str | None = None
     recording: dict | None = None
     _control_lock: threading.Lock = field(default_factory=threading.Lock)
+    catalog: object = None  # workflows.catalog.WorkflowCatalog
+    agents: object = None  # workflows.agents.WorkflowAgents
+    drafts: object = None  # workflows.drafting.Drafts
 
     def reconcile_capture(self) -> dict:
         """Make the capture service's recording match the pause switch.
@@ -97,7 +105,9 @@ class Runtime:
             return {"recording": self.recording, "error": self.capture_control_error}
 
     def forget(self, start: datetime, end: datetime) -> dict:
-        """Delete [start, end] everywhere: memory.sqlite (moments, chunks, vectors) and the capture service's raw data.
+        """Delete [start, end] everywhere: memory.sqlite (moments, chunks, vectors), the capture service's raw data, and the
+        workflow side: citations, drafts, the agents' notes, skill drafts and guides built from changed workflows, and the
+        queries and closing notes in the agents' last-run log. A running agent update is stopped first.
 
         The index side runs first and records the range as forgotten, so even if the capture service is down or refuses,
         nothing from the range is ingested again. Leaves one receipt (an owner action: range and counts, no content).
@@ -106,8 +116,19 @@ class Runtime:
 
         if start >= end:
             raise ValueError("from must be before to")
+        if self.agents is not None and self.agents.running():
+            self.agents.stop()  # an agent may hold evidence from the range in its context; the update can be resumed
         with self._ingest_lock:
             idx = self.index.delete_range(start, end)
+            wf = self.catalog.forget(start, end) if self.catalog is not None else None
+            if wf:
+                ids = wf.pop("ids", [])
+                if ids and self.drafts is not None:
+                    wf["skill_drafts"] = self.drafts.drop(ids)
+                if self.agents is not None and self.agents.forget():
+                    wf["agent_log"] = 1
+            if wf and any(wf.values()):
+                idx = {**idx, "workflow_citations": wf}
             try:
                 cap = CaptureControl(self.capture).delete_range(start, end)
                 cap_summary = {k: v for k, v in cap.items() if isinstance(v, int) and v}
@@ -120,6 +141,183 @@ class Runtime:
             "deleted": {"index": idx, "capture": cap_summary, "capture_error": cap_error},
         })
         return {"from": iso(start), "to": iso(end), "index": idx, "capture": cap_summary, "capture_error": cap_error, "receipt_id": rec["seq"]}
+
+    # ---------------------------------------------------------------- guided demo (sandbox only: memoryd dev)
+    DEMO_AGENTS = {"cursor", "claude_desktop"}
+
+    def _demo_tokens(self) -> dict:
+        import json as _json
+
+        path = self.settings.home / "run" / "dev-agent-tokens.json"
+        return _json.loads(path.read_text()) if path.exists() else {}
+
+    def demo_agent(self, agent: str, tool: str, args: dict) -> dict:
+        """Make a sandbox agent call memoryd, through exactly the code the MCP tools run (decision, scope, receipt)."""
+        token = self._demo_tokens().get(agent, "ml_not-a-real-token")
+        g = self.gate
+        a = {k: v for k, v in (args or {}).items() if v is not None}
+        if tool == "search_memory":
+            out = g.search_memory(token, a["purpose"], a["query"], a.get("time_range"), a.get("limit"))
+        elif tool == "recent_activity":
+            out = g.recent_activity(token, a["purpose"], a.get("time_range", "last_hour"), a.get("limit"))
+        elif tool == "request_access":
+            out = g.request_access(token, a["purpose"], a.get("reason"))
+        elif tool == "my_access":
+            out = g.my_access(token)
+        elif tool == "find_workflows":
+            out = g.find_workflows(token, a["purpose"], a.get("q"), a.get("limit"))
+        elif tool == "get_workflow":
+            out = g.get_workflow(token, a["purpose"], a.get("workflow_id", ""))
+        elif tool == "reconstruct_day":
+            out = g.reconstruct_day(token, a["purpose"], a.get("day", "today"), a.get("limit"))
+        else:
+            raise ValueError("tool must be search_memory, recent_activity, find_workflows, get_workflow, reconstruct_day, request_access or my_access")
+        rid = out.get("receipt_id") if isinstance(out, dict) else None
+        receipt = self.ledger.receipts.get(rid) if rid else self.ledger.receipts.read(1)[-1] if self.ledger.receipts.count() else None
+        return {"agent": agent, "tool": tool, "args": a, "result": out, "receipt": receipt}
+
+    WORKFLOW_RECORDING = Path(__file__).resolve().parent.parent / "fixtures" / "workflow_run" / "sample_week.json"
+    WORKFLOW_DRAFTS = Path(__file__).resolve().parent.parent / "fixtures" / "workflow_run" / "drafts.json"
+
+    def demo_replay_workflows(self, pace: float = 0.35) -> dict:
+        """Sandbox only: replay the recorded agent run on the sample week. Recorded skill and SOP drafts stand in too."""
+        from .workflows.agents import ReplayDriver, load_recording
+
+        if not self.WORKFLOW_RECORDING.exists():
+            raise ValueError("no recorded workflow run: record one with `memoryd workflows record`")
+        if self.WORKFLOW_DRAFTS.exists():
+            import json as _json
+
+            self.drafts.recorded = _json.loads(self.WORKFLOW_DRAFTS.read_text(encoding="utf-8"))
+        if self.agents.running():
+            raise ValueError("the workflow agents are already running")
+        self.catalog.reset()  # the recording starts from an empty catalog; its revisions assume it
+        for f in ("skill-drafts.json", "guides.json"):
+            (self.catalog.dir / f).unlink(missing_ok=True)
+        driver = ReplayDriver(load_recording(self.WORKFLOW_RECORDING), self.gate, self.index, pace_s=pace)
+        return self.agents.run_now("demo", driver=driver)
+
+    def demo_record_workflows(self, model: str = "opus") -> dict:
+        """Sandbox only: run the real agents (Claude Code) on the sample week from an empty catalog and record every
+        tool call, so the guided demo can replay it without a model or network."""
+        if self.agents.running():
+            raise ValueError("the workflow agents are already running")
+        self.catalog.reset()
+        self.agents.set_settings(model=model)
+        return self.agents.run_now("record", record=self.WORKFLOW_RECORDING)
+
+    def demo_reset(self) -> dict:
+        """Put the sandbox back to the start of the demo: the full sample day, an empty receipt log, nothing paused."""
+        import httpx as _httpx
+
+        try:
+            health = self.capture._http.get("/health").json()
+            if not health.get("fixture"):
+                raise ValueError("reset only works against the sample capture service")
+            self.capture._http.post("/fixture/reset").raise_for_status()
+        except _httpx.HTTPError as e:
+            raise ValueError(f"sample capture service unreachable: {e}") from e
+        with self._ingest_lock:
+            with self.index.db.tx(immediate=True) as c:
+                for t in ("chunk_vecs", "chunks", "merged_refs", "moments", "cursors", "meta"):
+                    c.execute(f"DELETE FROM {t}")
+            with self.ledger.db.tx(immediate=True) as c:
+                for t in ("receipts", "consents", "state"):
+                    c.execute(f"DELETE FROM {t}")
+        if self.agents is not None:
+            self.agents.stop()
+            self.agents.state = None
+            self.agents.state_path.unlink(missing_ok=True)
+        if self.catalog is not None:
+            self.catalog.reset()
+            for f in ("skill-drafts.json", "guides.json", "profile.json"):
+                (self.catalog.dir / f).unlink(missing_ok=True)
+        self.reconcile_capture()
+        return self.ingest_now()
+
+    def demo_verify_tampered(self) -> dict:
+        """Sandbox only: change one quote in a copy of a saved workflow and run memoryd's publish check on the copy, with
+        the review agent's own access. Nothing is saved; the catalog is untouched."""
+        import copy as _copy
+        import re as _re
+
+        from .workflows import workspace as _wsm
+        from .workflows.evidence import EvidenceError, Resolver, normalize_workflow
+
+        wfs = [w for w in self.catalog.workflows() if not w.get("archived")]
+        w = next((x for x in wfs if "refund" in (x.get("title") or "").lower()), wfs[0] if wfs else None)
+        if w is None:
+            raise ValueError("no saved workflow yet: run the workflow agents first")
+        payload = {k: w.get(k) for k in ("title", "description", "trigger", "outcome", "confidence", "variations", "openQuestions")}
+        payload["stages"] = [{"name": st["name"], "description": st["description"],
+                              "evidence": [{"timestamp": e["timestamp"], "app": e["app"]} for e in st.get("evidence") or []],
+                              "procedure": [{k: p[k] for k in ("kind", "text", "quote", "timestamp", "app")} for p in st.get("procedure") or []]}
+                             for st in w["stages"]]
+        policy = self.gate.policy()
+        res = self.gate.resolve("workflow_review", "workflow_mapping", policy)
+        if res.grant is None:
+            raise ValueError("the review agent has no access")
+        lo, hi = self.gate.window(res.grant, None)
+
+        def check(p: dict) -> str | None:
+            try:
+                _wsm.validate_publication(p, normalize_workflow(p, Resolver(self.index, res.grant, lo, hi, policy.ingest.exclude)))
+                return None
+            except (EvidenceError, _wsm.WorkspaceError) as e:
+                return str(e)
+
+        tampered = _copy.deepcopy(payload)
+        changed = None
+        for i, st in enumerate(tampered["stages"]):
+            for p in st["procedure"]:
+                m = _re.search(r"\$(\d+)\.(\d\d)", p["quote"])
+                if m:  # an amount the agent "remembered" wrong
+                    new = f"${int(m.group(1)) + 10}.{m.group(2)}"
+                    changed = {"stage": i + 1, "from": p["quote"], "to": p["quote"].replace(m.group(0), new, 1)}
+                    p["quote"] = changed["to"]
+                    break
+            if changed:
+                break
+        if changed is None:
+            p = tampered["stages"][0]["procedure"][0]
+            changed = {"stage": 1, "from": p["quote"], "to": p["quote"] + " (approved)"}
+            p["quote"] = changed["to"]
+        return {"workflow": w["title"], "original": check(payload), "changed": changed, "tampered": check(tampered)}
+
+    def demo_tamper(self) -> dict:
+        """Edit one receipt in a copy of the ledger (flip a refusal to an allow) and verify the copy."""
+        import json as _json
+        import shutil as _shutil
+        import sqlite3 as _sqlite3
+        import tempfile as _tempfile
+
+        from .ledger import Ledger
+
+        tmp = Path(_tempfile.mkdtemp(prefix="ml-tamper-"))
+        try:
+            src = _sqlite3.connect(self.settings.ledger_path)
+            dst = _sqlite3.connect(tmp / "ledger.sqlite")
+            src.backup(dst)
+            src.close()
+            row = dst.execute("SELECT seq, body, decision FROM receipts WHERE decision = 'deny' ORDER BY seq LIMIT 1").fetchone() \
+                or dst.execute("SELECT seq, body, decision FROM receipts WHERE decision = 'pending' ORDER BY seq LIMIT 1").fetchone() \
+                or dst.execute("SELECT seq, body, decision FROM receipts ORDER BY seq LIMIT 1").fetchone()
+            if row is None:
+                raise ValueError("no receipts yet")
+            body = _json.loads(row[1])
+            new_decision = "allow" if row[2] != "allow" else "deny"
+            body["decision"] = new_decision
+            dst.execute("UPDATE receipts SET body = ?, decision = ? WHERE seq = ?", (_json.dumps(body, sort_keys=True, separators=(",", ":")), new_decision, row[0]))
+            dst.commit()
+            dst.close()
+            led = Ledger(tmp / "ledger.sqlite")
+            v = led.receipts.verify()
+            led.db.close()
+        finally:
+            _shutil.rmtree(tmp, ignore_errors=True)
+        original = self.ledger.receipts.verify()
+        return {"edited_seq": row[0], "edited": f"{row[2]} → {new_decision}", "copy": {"ok": v.ok, "first_bad_seq": v.first_bad_seq, "detail": v.detail},
+                "original": {"ok": original.ok, "count": original.count}}
 
     def _control_loop(self, interval: float) -> None:
         while True:
@@ -154,6 +352,8 @@ class Runtime:
         self.sampler.sample()
         threading.Thread(target=self.sampler.run, args=(5.0, self._stop), name="sampler", daemon=True).start()
         threading.Thread(target=self._control_loop, args=(5.0,), name="capture-control", daemon=True).start()
+        if self.agents is not None:
+            threading.Thread(target=self.agents.schedule_loop, args=(self._stop,), name="workflow-schedule", daemon=True).start()
 
     def stop(self) -> None:
         self._stop.set()
@@ -175,4 +375,14 @@ def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capt
                 index=index if settings.retrieval == "index" else None,
                 on_consent_request=macos_notifier(clients, policy) if want_notify and sys.platform == "darwin" else None)
     ingestor = Ingestor(capture, index, policy, clock=clock, backfill_hours=settings.backfill_hours, embedder=embedder)
-    return Runtime(settings, policy, clients, index, ledger, capture, ingestor, gate, Sampler.for_settings(settings.capture_url), clock)
+    rt = Runtime(settings, policy, clients, index, ledger, capture, ingestor, gate, Sampler.for_settings(settings.capture_url), clock)
+    from .workflows.agents import WorkflowAgents
+    from .workflows.catalog import WorkflowCatalog
+
+    from .workflows.drafting import Drafts
+
+    rt.catalog = gate.catalog = WorkflowCatalog(settings.home / "workflows", clock)
+    rt.drafts = Drafts(settings.home / "workflows", clock, rt.catalog.profile)
+    rt.agents = WorkflowAgents(rt, settings.home / "workflows", f"http://{settings.host}:{settings.port}/mcp",
+                               notify=macos_banner if want_notify and sys.platform == "darwin" else None)
+    return rt

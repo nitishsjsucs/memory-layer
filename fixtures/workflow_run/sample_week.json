@@ -1,0 +1,1735 @@
+{
+ "recorded_at": "2026-12-04T00:50:31Z",
+ "model": "opus",
+ "runs": [
+  {
+   "task": "discover",
+   "calls": [
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "start"
+     },
+     "ok": true
+    },
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "context"
+     },
+     "ok": true
+    },
+    {
+     "tool": "activity_summary",
+     "args": {
+      "purpose": "workflow_mapping",
+      "start": "2026-11-27T00:50:32Z",
+      "end": "2026-12-04T00:50:32Z"
+     },
+     "ok": true
+    },
+    {
+     "tool": "recent_activity",
+     "args": {
+      "purpose": "workflow_mapping",
+      "start": "2026-11-29T23:10:00Z",
+      "end": "2026-11-29T23:19:00Z"
+     },
+     "ok": true
+    },
+    {
+     "tool": "recent_activity",
+     "args": {
+      "purpose": "workflow_mapping",
+      "start": "2026-12-01T21:30:00Z",
+      "end": "2026-12-01T22:16:00Z"
+     },
+     "ok": true
+    },
+    {
+     "tool": "recent_activity",
+     "args": {
+      "purpose": "workflow_mapping",
+      "start": "2026-11-30T22:00:00Z",
+      "end": "2026-11-30T22:17:00Z"
+     },
+     "ok": true
+    },
+    {
+     "tool": "recent_activity",
+     "args": {
+      "purpose": "workflow_mapping",
+      "start": "2026-11-29T17:00:00Z",
+      "time_range": "last_7d",
+      "limit": 50
+     },
+     "ok": true
+    },
+    {
+     "tool": "recent_activity",
+     "args": {
+      "purpose": "workflow_mapping",
+      "start": "2026-12-01T22:10:00Z",
+      "time_range": "last_7d",
+      "limit": 50
+     },
+     "ok": true
+    },
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "propose",
+      "assignee": "deepen",
+      "expected_revision": 1,
+      "note": "Discover: 4 complete occurrences of the customer refund job seen 2026-11-29 to 2026-12-02, each running from the ticket to a Slack #support confirmation; one has a finance-approval exception.",
+      "payload": {
+       "title": "Handle a customer refund request",
+       "trigger": "A support ticket in Orbit Support asks for a refund of an order (damaged, wrong size, duplicate).",
+       "outcome": "Refund issued in Stripe, customer replied to on the ticket, and confirmation posted in Slack #support.",
+       "steps_observed": [
+        "Open refund ticket in Orbit Support",
+        "Look up the order in Orbit Admin (status, total, payment method)",
+        "Check the charge in Stripe Payments and compare it with the order total",
+        "If the charge and order total differ (e.g. shipping), ask #finance whether to refund in full or in part and follow the answer (Priya: partial, keep shipping)",
+        "Issue the refund in Stripe",
+        "Reply on the ticket with amount and 5–10 day statement timing",
+        "Post 'refunded <order> (<amount>) for ticket <id>' in Slack #support"
+       ],
+       "occurrences": [
+        {
+         "start": "2026-11-29T17:40:00Z",
+         "end": "2026-11-29T17:45:00Z",
+         "summary": "#4801 ORD-20911 $64 damaged, straight path"
+        },
+        {
+         "start": "2026-11-29T23:10:00Z",
+         "end": "2026-11-29T23:18:00Z",
+         "summary": "#4806 ORD-20937, charge $139 vs total $129, finance approval, partial refund"
+        },
+        {
+         "start": "2026-12-01T18:20:00Z",
+         "end": "2026-12-01T18:25:00Z",
+         "summary": "#4812 ORD-20958 $48.50 damaged"
+        },
+        {
+         "start": "2026-12-02T19:45:00Z",
+         "end": "2026-12-02T19:50:00Z",
+         "summary": "#4820 ORD-20977 $212 duplicate order"
+        }
+       ],
+       "sources": [
+        {
+         "timestamp": "2026-11-29T17:40:00Z",
+         "app": "Google Chrome",
+         "quote": "Ticket #4801 · Dana Kim <[EMAIL]> asks for a refund of order ORD-20911 (arrived damaged). Amount $64.00."
+        },
+        {
+         "timestamp": "2026-11-29T17:41:00Z",
+         "app": "Google Chrome",
+         "quote": "Order ORD-20911 · Dana Kim · delivered · order total $64.00 · paid by card"
+        },
+        {
+         "timestamp": "2026-11-29T17:42:00Z",
+         "app": "Google Chrome",
+         "quote": "Charge for ORD-20911 · $64.00 · succeeded"
+        },
+        {
+         "timestamp": "2026-11-29T17:43:00Z",
+         "app": "Google Chrome",
+         "quote": "Refund issued for ORD-20911 · $64.00 · pending to card"
+        },
+        {
+         "timestamp": "2026-11-29T17:44:00Z",
+         "app": "Google Chrome",
+         "quote": "Reply sent on #4801: Hi Dana, we refunded $64.00 for order ORD-20911."
+        },
+        {
+         "timestamp": "2026-11-29T17:45:00Z",
+         "app": "Slack",
+         "quote": "You: refunded ORD-20911 ($64.00) for ticket #4801"
+        },
+        {
+         "timestamp": "2026-11-29T23:12:00Z",
+         "app": "Google Chrome",
+         "quote": "charge includes $10.00 shipping, order total $129.00: amounts differ"
+        },
+        {
+         "timestamp": "2026-11-29T23:13:00Z",
+         "app": "Slack",
+         "quote": "You: refund for ORD-20937 needs approval: charge $139.00 vs order total $129.00 (shipping). Full or partial? · Priya: partial, keep shipping"
+        },
+        {
+         "timestamp": "2026-11-29T23:18:00Z",
+         "app": "Slack",
+         "quote": "You: refunded ORD-20937 ($129.00) for ticket #4806"
+        },
+        {
+         "timestamp": "2026-12-02T19:50:00Z",
+         "app": "Slack",
+         "quote": "You: refunded ORD-20977 ($212.00) for ticket #4820"
+        }
+       ],
+       "related_context": [
+        {
+         "timestamp": "2026-12-01T00:45:00Z",
+         "app": "Notion",
+         "quote": "partial refunds keep shipping unless the item arrived damaged"
+        }
+       ],
+       "questions": [
+        "Is the Notion 'Refunds policy draft' rule (keep shipping unless damaged) the decision rule the user now applies, or only a draft?",
+        "Are refunds ever denied, or are non-card payments handled differently? None were seen.",
+        "Confirm that the four occurrences are continuous enough to use as timing runs (minute-level captures only)."
+       ]
+      }
+     },
+     "ok": true,
+     "returned": {
+      "draft_id": "657c2281-58b1-4f7c-8458-500a06c28813"
+     }
+    },
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "propose",
+      "assignee": "deepen",
+      "expected_revision": 2,
+      "note": "Discover: 3 complete merchant onboarding approvals from 2026-11-30 to 2026-12-02. MER-1209 includes an expired-document exception with a 37-minute wait for the merchant.",
+      "payload": {
+       "title": "Approve a new merchant for payouts",
+       "trigger": "A new merchant appears in Orbit Admin with documents uploaded and payouts on hold.",
+       "outcome": "Merchant approved in Orbit Admin with payouts enabled, and an announcement posted in Slack #onboarding.",
+       "steps_observed": [
+        "Open the new merchant record in Orbit Admin (documents 3/3, payouts on hold)",
+        "Check the verification case in Orbit Verify (identity check and business registration)",
+        "If the business registration has expired, request a current document from the owner and wait until the new one is verified",
+        "Approve the merchant in Orbit Admin, which enables payouts",
+        "Post 'approved <merchant> (<id>), payouts are live' in Slack #onboarding"
+       ],
+       "occurrences": [
+        {
+         "start": "2026-11-30T18:15:00Z",
+         "end": "2026-11-30T18:20:00Z",
+         "summary": "MER-1203 Lumen Coffee, straight path"
+        },
+        {
+         "start": "2026-12-01T21:30:00Z",
+         "end": "2026-12-01T22:15:00Z",
+         "summary": "MER-1209 Harbor Tea Co, expired registration requested 21:33, received 22:10. Wait for the merchant, so not continuous active work"
+        },
+        {
+         "start": "2026-12-02T18:05:00Z",
+         "end": "2026-12-02T18:10:00Z",
+         "summary": "MER-1214 Kite Bikes, straight path"
+        }
+       ],
+       "sources": [
+        {
+         "timestamp": "2026-11-30T18:15:00Z",
+         "app": "Google Chrome",
+         "quote": "New merchant: Lumen Coffee (MER-1203) · owner Ana Lopez · documents uploaded 3/3 · payouts on hold"
+        },
+        {
+         "timestamp": "2026-11-30T18:17:00Z",
+         "app": "Google Chrome",
+         "quote": "Identity check passed for Ana Lopez · business registration verified"
+        },
+        {
+         "timestamp": "2026-11-30T18:19:00Z",
+         "app": "Google Chrome",
+         "quote": "Lumen Coffee (MER-1203) approved · payouts enabled"
+        },
+        {
+         "timestamp": "2026-11-30T18:20:00Z",
+         "app": "Slack",
+         "quote": "You: approved Lumen Coffee (MER-1203), payouts are live"
+        },
+        {
+         "timestamp": "2026-12-01T21:32:00Z",
+         "app": "Google Chrome",
+         "quote": "business registration expired on 2026-10-31: request a current document"
+        },
+        {
+         "timestamp": "2026-12-01T21:33:00Z",
+         "app": "Google Chrome",
+         "quote": "Requested a current business registration from Joon Park for Harbor Tea Co (MER-1209)"
+        },
+        {
+         "timestamp": "2026-12-01T22:10:00Z",
+         "app": "Google Chrome",
+         "quote": "New business registration received for Harbor Tea Co: verified"
+        },
+        {
+         "timestamp": "2026-12-01T22:15:00Z",
+         "app": "Slack",
+         "quote": "You: approved Harbor Tea Co (MER-1209), payouts are live"
+        },
+        {
+         "timestamp": "2026-12-02T18:10:00Z",
+         "app": "Slack",
+         "quote": "You: approved Kite Bikes (MER-1214), payouts are live"
+        }
+       ],
+       "questions": [
+        "For timing, should MER-1209 be split into separate runs or left out, since 21:33 to 22:10 is waiting for the merchant?",
+        "What happens if the identity check fails? Not observed.",
+        "Are there older occurrences before 2026-11-27 (history starts 2026-09-05)?"
+       ]
+      }
+     },
+     "ok": true,
+     "returned": {
+      "draft_id": "c4d0ed90-a1b3-448b-aa30-d89e30ccf5e0"
+     }
+    },
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "propose",
+      "assignee": "deepen",
+      "expected_revision": 3,
+      "note": "Discover: 3 complete orbit-api production releases (v1.4.7, v1.4.8, v1.4.9), each running from a merged PR to an announcement in #releases. In v1.4.8 a test failed, the failed jobs were re-run, and the release then succeeded.",
+      "payload": {
+       "title": "Ship an orbit-api release to production",
+       "trigger": "A pull request is merged into main on orbit/orbit-api.",
+       "outcome": "The tagged release is built, tested and published, the rollout to the prod Kubernetes deployment succeeds, and the release is announced in Slack #releases.",
+       "steps_observed": [
+        "Merge the PR into main on GitHub",
+        "Tag the version and push it: git tag vX && git push origin vX",
+        "Watch the GitHub Actions release run (build, tests, image publish)",
+        "If the tests fail (e.g. test_checkout_integration timed out), re-run the failed jobs and wait for them to pass",
+        "Check the rollout: kubectl rollout status deploy/orbit-api -n prod",
+        "Post 'shipped vX to prod: <PR title>' in Slack #releases"
+       ],
+       "occurrences": [
+        {
+         "start": "2026-11-29T19:30:00Z",
+         "end": "2026-11-29T19:37:00Z",
+         "summary": "v1.4.7 from #324, clean"
+        },
+        {
+         "start": "2026-11-30T22:00:00Z",
+         "end": "2026-11-30T22:16:00Z",
+         "summary": "v1.4.8 from #327, test timeout, then re-run failed jobs"
+        },
+        {
+         "start": "2026-12-03T00:10:00Z",
+         "end": "2026-12-03T00:17:00Z",
+         "summary": "v1.4.9 from #331, clean"
+        }
+       ],
+       "sources": [
+        {
+         "timestamp": "2026-11-29T19:30:00Z",
+         "app": "Google Chrome",
+         "quote": "Merged #324 into main: Retry webhook deliveries with backoff"
+        },
+        {
+         "timestamp": "2026-11-29T19:32:00Z",
+         "app": "Terminal",
+         "quote": "git tag v1.4.7 && git push origin v1.4.7"
+        },
+        {
+         "timestamp": "2026-11-29T19:34:00Z",
+         "app": "Google Chrome",
+         "quote": "Release v1.4.7: build ✓ · tests ✓ · image published (6m 12s)"
+        },
+        {
+         "timestamp": "2026-11-29T19:36:00Z",
+         "app": "Terminal",
+         "quote": "kubectl rollout status deploy/orbit-api -n prod → deployment successfully rolled out (v1.4.7)"
+        },
+        {
+         "timestamp": "2026-11-29T19:37:00Z",
+         "app": "Slack",
+         "quote": "You: shipped v1.4.7 to prod: Retry webhook deliveries with backoff"
+        },
+        {
+         "timestamp": "2026-11-30T22:04:00Z",
+         "app": "Google Chrome",
+         "quote": "tests failed: test_checkout_integration timed out · publish skipped"
+        },
+        {
+         "timestamp": "2026-11-30T22:05:00Z",
+         "app": "Google Chrome",
+         "quote": "Re-run failed jobs for release v1.4.8"
+        },
+        {
+         "timestamp": "2026-11-30T22:16:00Z",
+         "app": "Slack",
+         "quote": "You: shipped v1.4.8 to prod: Raise checkout timeout to 30 seconds"
+        },
+        {
+         "timestamp": "2026-12-03T00:17:00Z",
+         "app": "Slack",
+         "quote": "You: shipped v1.4.9 to prod: Verify webhook signatures against the raw body"
+        }
+       ],
+       "questions": [
+        "Does the user merge the PR, or only see it merged? The capture shows 'Merged #N into main' with no named author.",
+        "Is any version bump or changelog step done before tagging? None was seen.",
+        "What happens if a re-run fails again, or if a rollback is needed? Not observed."
+       ]
+      }
+     },
+     "ok": true,
+     "returned": {
+      "draft_id": "e8958a00-aa02-4053-b4fa-00d02fdf5069"
+     }
+    },
+    {
+     "tool": "search_memory",
+     "args": {
+      "purpose": "workflow_mapping",
+      "query": "webhooks failing staging signature verification",
+      "start": "2026-09-05T00:00:00Z",
+      "end": "2026-11-27T00:50:32Z",
+      "limit": 10
+     },
+     "ok": true
+    },
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "finish",
+      "expected_revision": 4,
+      "note": "Inspected: activity_summary for the whole cycle (2026-11-27T00:50Z to 2026-12-04T00:50Z, 66 moments, 87 active minutes). I read every moment from 2026-11-29T17:40Z to 2026-12-03T23:01Z with recent_activity (2 reads, the last one not truncated). No starred sessions and no audio. Three drafts went to deepen, separated by trigger and outcome: (1) refund request: from a support ticket to a Stripe refund, a customer reply and a #support post; 4 runs, including a #finance approval when the charge differs from the order total. (2) New merchant approval: from a merchant on payout hold to a Verify check, approval and a #onboarding post; 3 runs, including a request for an expired document. (3) orbit-api release: from a merged PR to a tag, the CI run, a kubectl rollout check and a #releases post; 3 runs, including a re-run of failed tests. Not drafted: the 2026-12-03 staging webhook signature incident. It is one debugging thread (Slack report, Stripe dashboard, stripe.py edit, PR #318, pytest, curl) and has no completed outcome or repeat within the cycle. A search of history before the cycle for similar incidents returned nothing accessible: the tool said more matches exist outside this purpose's access, so recurrence is unknown, not disproved. Also not drafted: the Notion refunds policy and Q1 roadmap edits, single captures I kept only as context for the refund draft. Limitations: captures are at minute level; I did not search older history for runs of the three drafted jobs."
+     },
+     "ok": true
+    }
+   ],
+   "final": "I saved three draft workflows and handed them to the deepen agent, then recorded my discovery as finished; the catalog is still empty.\n\n| Draft | Runs seen | Unusual case |\n|---|---|---|\n| Handle a customer refund request | 4 | One charge didn't match the order total, so the user asked #finance and refunded in part |\n| Approve a new merchant for payouts | 3 | One merchant's business registration had expired, so a new one was requested first |\n| Ship an orbit-api release to production | 3 | One release had a failed test, so the failed jobs were re-run before it shipped |\n\n- **What I read:** every capture in the cycle, from Nov 29 to Dec 3 (local time). There were no starred sessions and no audio.\n- **Not drafted:** the Dec 3 webhook signature failure in staging. It was one investigation with no completed outcome and no repeat this week. A search of older history found matches I don't have access to for this purpose, so whether it recurs is unknown.\n- **Open questions for the deepen agent:**\n  - The 37-minute wait for a merchant's new document (Dec 1, 1:33–2:10 PM local) probably shouldn't count as working time.\n  - The captures don't show who merged the pull requests.\n  - I haven't checked history before the cycle for older runs of any of the three jobs."
+  },
+  {
+   "task": "maintain",
+   "calls": [
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "context"
+     },
+     "ok": true
+    },
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "finish",
+      "expected_revision": 5,
+      "note": "Maintain pass: read workspace context (revision 5, catalogRevision 0). The saved catalog is empty (no workflows, no userCorrections, no researchNotes), so there were no existing records to check for staleness, duplication, inaccuracy or missing timing. The three open drafts (refund requests, merchant payout approval, orbit-api release) belong to discover/deepen and were left alone as the role requires. No drafts proposed or owned."
+     },
+     "ok": true
+    }
+   ],
+   "final": "I had nothing to maintain this pass because there are no saved workflows in the catalog yet, so there were no records to check, correct or time. There were also no user corrections or research notes from earlier passes.\n\nThree open drafts are waiting on the deepen agent: handling a customer refund request, approving a new merchant for payouts, and shipping an orbit-api release to production. I left them alone because that work belongs to the other agents.\n\nThe only thing I saved was my finish record (workspace now at revision 6), and I proposed no drafts or workflow changes."
+  },
+  {
+   "task": "deepen",
+   "calls": [
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "context"
+     },
+     "ok": true
+    },
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "context",
+      "draft_id": "657c2281-58b1-4f7c-8458-500a06c28813"
+     },
+     "ok": true
+    },
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "context",
+      "draft_id": "c4d0ed90-a1b3-448b-aa30-d89e30ccf5e0"
+     },
+     "ok": true
+    },
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "context",
+      "draft_id": "e8958a00-aa02-4053-b4fa-00d02fdf5069"
+     },
+     "ok": true
+    },
+    {
+     "tool": "recent_activity",
+     "args": {
+      "purpose": "workflow_mapping",
+      "start": "2026-11-29T17:35:00Z",
+      "end": "2026-11-30T23:00:00Z",
+      "limit": 50
+     },
+     "ok": true
+    },
+    {
+     "tool": "recent_activity",
+     "args": {
+      "purpose": "workflow_mapping",
+      "start": "2026-11-29T17:35:00Z",
+      "limit": 50,
+      "time_range": "last_7d"
+     },
+     "ok": true
+    },
+    {
+     "tool": "recent_activity",
+     "args": {
+      "purpose": "workflow_mapping",
+      "start": "2026-12-01T22:10:00Z",
+      "limit": 50,
+      "time_range": "last_7d"
+     },
+     "ok": true
+    },
+    {
+     "tool": "search_memory",
+     "args": {
+      "purpose": "workflow_mapping",
+      "query": "refunded for ticket",
+      "start": "2026-09-05T00:00:00Z",
+      "end": "2026-11-29T00:00:00Z",
+      "limit": 10
+     },
+     "ok": true
+    },
+    {
+     "tool": "search_memory",
+     "args": {
+      "purpose": "workflow_mapping",
+      "query": "payouts are live approved merchant",
+      "start": "2026-09-05T00:00:00Z",
+      "end": "2026-11-30T00:00:00Z",
+      "limit": 10
+     },
+     "ok": true
+    },
+    {
+     "tool": "search_memory",
+     "args": {
+      "purpose": "workflow_mapping",
+      "query": "shipped to prod release orbit-api",
+      "start": "2026-09-05T00:00:00Z",
+      "end": "2026-11-29T00:00:00Z",
+      "limit": 10
+     },
+     "ok": true
+    },
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "handoff",
+      "draft_id": "657c2281-58b1-4f7c-8458-500a06c28813",
+      "expected_revision": 6,
+      "assignee": "review",
+      "note": "Deepen: I reread every source moment from 2026-11-29T17:40Z to 2026-12-02T19:50Z with recent_activity (receipts 97 and 98). All 4 refunds are continuous one-minute sequences from ticket to #support post, with no unrelated work in between. #4806 has a 3-minute gap (23:13 to 23:16) after the #finance answer. A search of older history (from 2026-09-05) found no accessible earlier runs; the tool said more matches exist outside this purpose's access. Corrected the draft: the customer reply text includes the '5 to 10 days' phrasing; the Notion policy is kept as an open question, not a rule. The user authored the #finance question; Priya authored the answer, which appears on the same captured line.",
+      "payload": {
+       "id": null,
+       "title": "Handle a customer refund request",
+       "description": "When a customer asks for a refund on a support ticket, the user looks up the order in Orbit Admin and checks the Stripe charge against the order total. If the amounts differ (e.g. the charge includes shipping), they ask #finance whether to refund in full or in part. They then issue the refund in Stripe, reply to the customer on the ticket with the amount and statement timing, and log it in Slack #support. Observed 4 times between 2026-11-29 and 2026-12-02 (local time), each taking about 5 to 8 minutes.",
+       "trigger": "A support ticket in Orbit Support asks for a refund of an order (e.g. arrived damaged, wrong size, duplicate order).",
+       "outcome": "The refund is issued in Stripe (pending to card), a reply is sent to the customer on the ticket, and 'refunded <order> (<amount>) for ticket <id>' is posted in Slack #support.",
+       "confidence": 85,
+       "apps": [
+        "Google Chrome",
+        "Slack"
+       ],
+       "people": [
+        "Priya (#finance, approves full vs partial refunds)"
+       ],
+       "teams": [
+        "Support (#support)",
+        "Finance (#finance)"
+       ],
+       "handoffs": [
+        "When the Stripe charge differs from the order total, the user asks #finance whether to refund in full or in part and follows the answer (Priya: 'partial, keep shipping')."
+       ],
+       "variations": [
+        "Straight path (#4801, #4812, #4820): the charge equals the order total, so the full amount is refunded with no approval.",
+        "Amount mismatch (#4806): the charge of $139.00 included $10.00 shipping against a $129.00 order total. The user asked #finance, got 'partial, keep shipping' and refunded $129.00.",
+        "Refund reasons seen: arrived damaged, wrong size, duplicate order. All payments were by card."
+       ],
+       "openQuestions": [
+        "Is the Notion 'Refunds policy draft' rule ('partial refunds keep shipping unless the item arrived damaged') now applied without asking #finance, or is it still only a draft?",
+        "Are refunds ever denied, or are non-card payments handled differently? Neither was observed.",
+        "Is a ticket closed or tagged after the reply? Not captured."
+       ],
+       "limitations": [
+        "Captures are one per minute, so each step's exact duration within a minute is unknown.",
+        "Only 4 occurrences within 2026-11-29 to 2026-12-02 were accessible. Searches of older history said more matches exist outside this purpose's access, so earlier frequency is unknown.",
+        "The #finance answer appears on the same captured line as the question, so the wait for approval cannot be measured precisely."
+       ],
+       "timingRuns": [
+        {
+         "start": {
+          "timestamp": "2026-11-29T17:40:00Z",
+          "app": "Google Chrome",
+          "quote": "Ticket #4801 · Dana Kim <[EMAIL]> asks for a refund of order ORD-20911"
+         },
+         "end": {
+          "timestamp": "2026-11-29T17:45:00Z",
+          "app": "Slack",
+          "quote": "You: refunded ORD-20911 ($64.00) for ticket #4801"
+         },
+         "summary": "Ticket #4801: continuous one-minute captures from ticket to order, charge, refund, reply and #support post. Straight path."
+        },
+        {
+         "start": {
+          "timestamp": "2026-11-29T23:10:00Z",
+          "app": "Google Chrome",
+          "quote": "Ticket #4806 · Sam Ortiz <[EMAIL]> asks for a refund of order ORD-20937 (wrong size)"
+         },
+         "end": {
+          "timestamp": "2026-11-29T23:18:00Z",
+          "app": "Slack",
+          "quote": "You: refunded ORD-20937 ($129.00) for ticket #4806"
+         },
+         "summary": "Ticket #4806: includes the #finance approval for the charge/total mismatch, then a 3-minute gap (23:13 to 23:16) before the partial refund. No other work was captured in between."
+        },
+        {
+         "start": {
+          "timestamp": "2026-12-01T18:20:00Z",
+          "app": "Google Chrome",
+          "quote": "Ticket #4812 · Lee Park <[EMAIL]> asks for a refund of order ORD-20958"
+         },
+         "end": {
+          "timestamp": "2026-12-01T18:25:00Z",
+          "app": "Slack",
+          "quote": "You: refunded ORD-20958 ($48.50) for ticket #4812"
+         },
+         "summary": "Ticket #4812: continuous straight path from ticket to #support post."
+        },
+        {
+         "start": {
+          "timestamp": "2026-12-02T19:45:00Z",
+          "app": "Google Chrome",
+          "quote": "Ticket #4820 · Ravi Shah <[EMAIL]> asks for a refund of order ORD-20977 (duplicate order)"
+         },
+         "end": {
+          "timestamp": "2026-12-02T19:50:00Z",
+          "app": "Slack",
+          "quote": "You: refunded ORD-20977 ($212.00) for ticket #4820"
+         },
+         "summary": "Ticket #4820: continuous straight path from ticket to #support post."
+        }
+       ],
+       "captureSequence": [
+        {
+         "timestamp": "2026-11-29T23:10:00Z",
+         "app": "Google Chrome"
+        },
+        {
+         "timestamp": "2026-11-29T23:12:00Z",
+         "app": "Google Chrome"
+        },
+        {
+         "timestamp": "2026-11-29T23:13:00Z",
+         "app": "Slack"
+        },
+        {
+         "timestamp": "2026-11-29T23:16:00Z",
+         "app": "Google Chrome"
+        },
+        {
+         "timestamp": "2026-11-29T23:18:00Z",
+         "app": "Slack"
+        }
+       ],
+       "stages": [
+        {
+         "name": "Read the refund ticket and look up the order",
+         "description": "Open the refund ticket in Orbit Support for the customer, order id, reason and amount, then open the order in Orbit Admin to confirm its status, total and payment method.",
+         "confidence": 90,
+         "apps": [
+          "Google Chrome"
+         ],
+         "procedure": [
+          {
+           "kind": "input",
+           "text": "Open the refund request ticket: customer, order id, reason and requested amount.",
+           "timestamp": "2026-11-29T23:10:00Z",
+           "app": "Google Chrome",
+           "quote": "Ticket #4806 · Sam Ortiz <[EMAIL]> asks for a refund of order ORD-20937 (wrong size). Amount $129.00."
+          },
+          {
+           "kind": "check",
+           "text": "Look up the order in Orbit Admin: delivery status, order total and payment method.",
+           "timestamp": "2026-11-29T23:11:00Z",
+           "app": "Google Chrome",
+           "quote": "Order ORD-20937 · Sam Ortiz · delivered · order total $129.00 · paid by card"
+          }
+         ],
+         "timingRuns": [],
+         "openQuestions": [],
+         "evidence": [
+          {
+           "timestamp": "2026-11-29T23:10:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-11-29T23:11:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-11-29T17:40:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-11-29T17:41:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-12-01T18:20:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-12-01T18:21:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-12-02T19:45:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-12-02T19:46:00Z",
+           "app": "Google Chrome"
+          }
+         ]
+        },
+        {
+         "name": "Check the Stripe charge against the order total",
+         "description": "Open the order's charge in Stripe Payments and compare it with the order total. If they differ, ask #finance whether to refund in full or in part.",
+         "confidence": 80,
+         "apps": [
+          "Google Chrome",
+          "Slack"
+         ],
+         "procedure": [
+          {
+           "kind": "check",
+           "text": "Open the charge in Stripe and confirm it succeeded and matches the order total.",
+           "timestamp": "2026-11-29T17:42:00Z",
+           "app": "Google Chrome",
+           "quote": "Charge for ORD-20911 · $64.00 · succeeded"
+          },
+          {
+           "kind": "decision",
+           "text": "If the charge differs from the order total (e.g. it includes shipping), the refund needs approval.",
+           "timestamp": "2026-11-29T23:12:00Z",
+           "app": "Google Chrome",
+           "quote": "charge includes $10.00 shipping, order total $129.00: amounts differ"
+          },
+          {
+           "kind": "action",
+           "text": "Ask #finance whether to refund in full or in part, and follow the answer.",
+           "timestamp": "2026-11-29T23:13:00Z",
+           "app": "Slack",
+           "quote": "You: refund for ORD-20937 needs approval: charge $139.00 vs order total $129.00 (shipping). Full or partial? · Priya: partial, keep shipping"
+          }
+         ],
+         "timingRuns": [],
+         "openQuestions": [
+          "Does the Notion draft rule ('partial refunds keep shipping unless the item arrived damaged') replace asking #finance?"
+         ],
+         "evidence": [
+          {
+           "timestamp": "2026-11-29T17:42:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-11-29T23:12:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-11-29T23:13:00Z",
+           "app": "Slack"
+          },
+          {
+           "timestamp": "2026-12-01T18:22:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-12-02T19:47:00Z",
+           "app": "Google Chrome"
+          }
+         ]
+        },
+        {
+         "name": "Issue the refund in Stripe",
+         "description": "Refund the approved amount to the customer's card in Stripe: the full charge on the straight path, or the order total without shipping when finance says partial.",
+         "confidence": 90,
+         "apps": [
+          "Google Chrome"
+         ],
+         "procedure": [
+          {
+           "kind": "action",
+           "text": "Issue the refund for the approved amount in Stripe; it shows as pending to card.",
+           "timestamp": "2026-11-29T23:16:00Z",
+           "app": "Google Chrome",
+           "quote": "Refund issued for ORD-20937 · $129.00 · pending to card"
+          }
+         ],
+         "timingRuns": [],
+         "openQuestions": [],
+         "evidence": [
+          {
+           "timestamp": "2026-11-29T23:16:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-11-29T17:43:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-12-01T18:23:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-12-02T19:48:00Z",
+           "app": "Google Chrome"
+          }
+         ]
+        },
+        {
+         "name": "Reply to the customer and log it in #support",
+         "description": "Reply on the ticket with the refunded amount and the 5 to 10 day statement timing, then post a one-line confirmation in Slack #support.",
+         "confidence": 90,
+         "apps": [
+          "Google Chrome",
+          "Slack"
+         ],
+         "procedure": [
+          {
+           "kind": "output",
+           "text": "Reply on the ticket with the refunded amount, the order id and the 5 to 10 day statement timing.",
+           "timestamp": "2026-11-29T23:17:00Z",
+           "app": "Google Chrome",
+           "quote": "Hi Sam, we refunded $129.00 for order ORD-20937. It shows on your statement in 5 to 10 days."
+          },
+          {
+           "kind": "output",
+           "text": "Post 'refunded <order> (<amount>) for ticket <id>' in Slack #support.",
+           "timestamp": "2026-11-29T23:18:00Z",
+           "app": "Slack",
+           "quote": "You: refunded ORD-20937 ($129.00) for ticket #4806"
+          }
+         ],
+         "timingRuns": [],
+         "openQuestions": [],
+         "evidence": [
+          {
+           "timestamp": "2026-11-29T23:17:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-11-29T23:18:00Z",
+           "app": "Slack"
+          },
+          {
+           "timestamp": "2026-11-29T17:44:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-11-29T17:45:00Z",
+           "app": "Slack"
+          },
+          {
+           "timestamp": "2026-12-01T18:24:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-12-01T18:25:00Z",
+           "app": "Slack"
+          },
+          {
+           "timestamp": "2026-12-02T19:49:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-12-02T19:50:00Z",
+           "app": "Slack"
+          }
+         ]
+        }
+       ],
+       "bottlenecks": [
+        {
+         "label": "Finance approval when the charge differs from the order total",
+         "stage": "Check the Stripe charge against the order total",
+         "type": "handoff",
+         "control": "influence",
+         "controlReason": "Finance decides whether to refund in full or in part. The user could reduce these requests by adopting the Notion draft policy, but only if that policy is approved.",
+         "detail": "In #4806 the run took 8 minutes instead of about 5, including a 3-minute gap after the #finance exchange before the refund.",
+         "confidence": 60
+        }
+       ],
+       "evidence": [
+        {
+         "timestamp": "2026-11-29T17:40:00Z",
+         "app": "Google Chrome"
+        },
+        {
+         "timestamp": "2026-11-29T23:10:00Z",
+         "app": "Google Chrome"
+        },
+        {
+         "timestamp": "2026-12-01T18:20:00Z",
+         "app": "Google Chrome"
+        },
+        {
+         "timestamp": "2026-12-02T19:45:00Z",
+         "app": "Google Chrome"
+        },
+        {
+         "timestamp": "2026-12-01T00:45:00Z",
+         "app": "Notion"
+        }
+       ]
+      }
+     },
+     "ok": true,
+     "returned": {
+      "draft_id": "657c2281-58b1-4f7c-8458-500a06c28813"
+     }
+    },
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "handoff",
+      "draft_id": "c4d0ed90-a1b3-448b-aa30-d89e30ccf5e0",
+      "expected_revision": 7,
+      "assignee": "review",
+      "note": "Deepen: I reread all three merchant approvals in the original captures (receipts 97 and 98). MER-1203 (18:15 to 18:20) and MER-1214 (18:05 to 18:10) are continuous runs from the new merchant to the #onboarding post. MER-1209 had a 37-minute wait between the document request (21:33) and the verified new registration (22:10), with no captures in between. I left it out of timingRuns rather than bridge that wait; its request segment has no completed outcome. A search of older history (from 2026-09-05) found no accessible earlier runs; more matches exist outside this purpose's access. The approve action is evidenced by '/approve' URLs and the 'approved · payouts enabled' screens.",
+      "payload": {
+       "id": null,
+       "title": "Approve a new merchant for payouts",
+       "description": "When a new merchant has uploaded their documents and payouts are on hold, the user opens the merchant in Orbit Admin and checks the verification case in Orbit Verify (identity check and business registration). If the registration has expired, they request a current document from the owner and wait until it is verified. They then approve the merchant in Orbit Admin, which enables payouts, and post the approval in Slack #onboarding. Observed 3 times on 2026-11-30 to 2026-12-02 (local time). The straight path takes about 5 minutes.",
+       "trigger": "A new merchant appears in Orbit Admin with documents uploaded (3/3) and payouts on hold.",
+       "outcome": "The merchant is approved in Orbit Admin with payouts enabled, and 'approved <merchant> (<id>), payouts are live' is posted in Slack #onboarding.",
+       "confidence": 85,
+       "apps": [
+        "Google Chrome",
+        "Slack"
+       ],
+       "people": [
+        "Merchant owner (asked for a current document when one has expired)"
+       ],
+       "teams": [
+        "Onboarding (#onboarding)"
+       ],
+       "handoffs": [
+        "When the business registration has expired, the user asks the merchant owner for a current one. Approval waits until the new document arrives and is verified."
+       ],
+       "variations": [
+        "Straight path (MER-1203, MER-1214): identity check passed and business registration verified, then approved and announced within about 5 minutes.",
+        "Expired registration (MER-1209): Orbit Verify flagged 'business registration expired on 2026-10-31'. The user requested a current document at 21:33 UTC, the new registration was verified at 22:10 UTC, and the user approved at 22:14 UTC."
+       ],
+       "openQuestions": [
+        "What happens if the identity check fails? Not observed.",
+        "Does the user do anything else while waiting for a requested document? No captures exist between 21:33 and 22:10 UTC on 2026-12-01.",
+        "Are there other document types (beyond identity and business registration) that can block approval? Not observed."
+       ],
+       "limitations": [
+        "Captures are one per minute; only 3 occurrences were accessible within 2026-11-30 to 2026-12-02. Older matches exist outside this purpose's access, so frequency before the cycle is unknown.",
+        "MER-1209 is left out of timingRuns because it includes a 37-minute external wait for the merchant, and the request segment alone has no completed outcome."
+       ],
+       "timingRuns": [
+        {
+         "start": {
+          "timestamp": "2026-11-30T18:15:00Z",
+          "app": "Google Chrome",
+          "quote": "New merchant: Lumen Coffee (MER-1203) · owner Ana Lopez · documents uploaded 3/3 · payouts on hold"
+         },
+         "end": {
+          "timestamp": "2026-11-30T18:20:00Z",
+          "app": "Slack",
+          "quote": "You: approved Lumen Coffee (MER-1203), payouts are live"
+         },
+         "summary": "MER-1203: continuous captures from the new merchant record to the Verify check, approval and #onboarding post. Straight path."
+        },
+        {
+         "start": {
+          "timestamp": "2026-12-02T18:05:00Z",
+          "app": "Google Chrome",
+          "quote": "New merchant: Kite Bikes (MER-1214) · owner Mia Chen · documents uploaded 3/3 · payouts on hold"
+         },
+         "end": {
+          "timestamp": "2026-12-02T18:10:00Z",
+          "app": "Slack",
+          "quote": "You: approved Kite Bikes (MER-1214), payouts are live"
+         },
+         "summary": "MER-1214: continuous captures from the new merchant record to the Verify check, approval and #onboarding post. Straight path."
+        }
+       ],
+       "captureSequence": [
+        {
+         "timestamp": "2026-12-01T21:30:00Z",
+         "app": "Google Chrome"
+        },
+        {
+         "timestamp": "2026-12-01T21:32:00Z",
+         "app": "Google Chrome"
+        },
+        {
+         "timestamp": "2026-12-01T21:33:00Z",
+         "app": "Google Chrome"
+        },
+        {
+         "timestamp": "2026-12-01T22:14:00Z",
+         "app": "Google Chrome"
+        },
+        {
+         "timestamp": "2026-12-01T22:15:00Z",
+         "app": "Slack"
+        }
+       ],
+       "stages": [
+        {
+         "name": "Open the new merchant on payout hold",
+         "description": "Open the new merchant record in Orbit Admin to see the owner, how many documents are uploaded and the payout status.",
+         "confidence": 90,
+         "apps": [
+          "Google Chrome"
+         ],
+         "procedure": [
+          {
+           "kind": "input",
+           "text": "Open the new merchant in Orbit Admin: merchant name and id, owner, documents uploaded, payouts on hold.",
+           "timestamp": "2026-12-01T21:30:00Z",
+           "app": "Google Chrome",
+           "quote": "New merchant: Harbor Tea Co (MER-1209) · owner Joon Park · documents uploaded 3/3 · payouts on hold"
+          }
+         ],
+         "timingRuns": [],
+         "openQuestions": [],
+         "evidence": [
+          {
+           "timestamp": "2026-12-01T21:30:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-11-30T18:15:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-12-02T18:05:00Z",
+           "app": "Google Chrome"
+          }
+         ]
+        },
+        {
+         "name": "Check the verification case",
+         "description": "In Orbit Verify, confirm the owner's identity check passed and the business registration is verified and current.",
+         "confidence": 90,
+         "apps": [
+          "Google Chrome"
+         ],
+         "procedure": [
+          {
+           "kind": "check",
+           "text": "Confirm the identity check passed and the business registration is verified.",
+           "timestamp": "2026-11-30T18:17:00Z",
+           "app": "Google Chrome",
+           "quote": "Identity check passed for Ana Lopez · business registration verified"
+          },
+          {
+           "kind": "decision",
+           "text": "If the business registration has expired, Verify asks for a current document before approval.",
+           "timestamp": "2026-12-01T21:32:00Z",
+           "app": "Google Chrome",
+           "quote": "business registration expired on 2026-10-31: request a current document"
+          }
+         ],
+         "timingRuns": [],
+         "openQuestions": [
+          "What happens when the identity check fails?"
+         ],
+         "evidence": [
+          {
+           "timestamp": "2026-11-30T18:17:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-12-01T21:32:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-12-02T18:07:00Z",
+           "app": "Google Chrome"
+          }
+         ]
+        },
+        {
+         "name": "Request a current document when one has expired",
+         "description": "Exception path: request a current business registration from the merchant owner in Orbit Admin, then wait until the new document shows as verified in Orbit Verify.",
+         "confidence": 75,
+         "apps": [
+          "Google Chrome"
+         ],
+         "procedure": [
+          {
+           "kind": "action",
+           "text": "Request a current business registration from the merchant owner.",
+           "timestamp": "2026-12-01T21:33:00Z",
+           "app": "Google Chrome",
+           "quote": "Requested a current business registration from Joon Park for Harbor Tea Co (MER-1209)"
+          },
+          {
+           "kind": "check",
+           "text": "Wait until the new registration is received and verified in Orbit Verify.",
+           "timestamp": "2026-12-01T22:10:00Z",
+           "app": "Google Chrome",
+           "quote": "New business registration received for Harbor Tea Co: verified"
+          }
+         ],
+         "timingRuns": [],
+         "openQuestions": [
+          "Seen only once (MER-1209)."
+         ],
+         "evidence": [
+          {
+           "timestamp": "2026-12-01T21:33:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-12-01T22:10:00Z",
+           "app": "Google Chrome"
+          }
+         ]
+        },
+        {
+         "name": "Approve the merchant and announce it",
+         "description": "Approve the merchant in Orbit Admin, which enables payouts, then post the approval in Slack #onboarding.",
+         "confidence": 90,
+         "apps": [
+          "Google Chrome",
+          "Slack"
+         ],
+         "procedure": [
+          {
+           "kind": "action",
+           "text": "Approve the merchant in Orbit Admin; payouts become enabled.",
+           "timestamp": "2026-12-01T22:14:00Z",
+           "app": "Google Chrome",
+           "quote": "Harbor Tea Co (MER-1209) approved · payouts enabled"
+          },
+          {
+           "kind": "output",
+           "text": "Post 'approved <merchant> (<id>), payouts are live' in Slack #onboarding.",
+           "timestamp": "2026-12-01T22:15:00Z",
+           "app": "Slack",
+           "quote": "You: approved Harbor Tea Co (MER-1209), payouts are live"
+          }
+         ],
+         "timingRuns": [],
+         "openQuestions": [],
+         "evidence": [
+          {
+           "timestamp": "2026-12-01T22:14:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-12-01T22:15:00Z",
+           "app": "Slack"
+          },
+          {
+           "timestamp": "2026-11-30T18:19:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-11-30T18:20:00Z",
+           "app": "Slack"
+          },
+          {
+           "timestamp": "2026-12-02T18:09:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-12-02T18:10:00Z",
+           "app": "Slack"
+          }
+         ]
+        }
+       ],
+       "bottlenecks": [
+        {
+         "label": "Waiting for the merchant to send a current document",
+         "stage": "Request a current document when one has expired",
+         "type": "waiting",
+         "control": "external",
+         "controlReason": "The merchant owner has to supply the new document; the user can only request it.",
+         "detail": "For MER-1209 the gap from request (21:33 UTC) to the verified new registration (22:10 UTC) was 37 minutes, against about 5 minutes for a straight-path approval.",
+         "confidence": 75
+        }
+       ],
+       "evidence": [
+        {
+         "timestamp": "2026-11-30T18:15:00Z",
+         "app": "Google Chrome"
+        },
+        {
+         "timestamp": "2026-12-01T21:30:00Z",
+         "app": "Google Chrome"
+        },
+        {
+         "timestamp": "2026-12-02T18:05:00Z",
+         "app": "Google Chrome"
+        }
+       ]
+      }
+     },
+     "ok": true,
+     "returned": {
+      "draft_id": "c4d0ed90-a1b3-448b-aa30-d89e30ccf5e0"
+     }
+    },
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "handoff",
+      "draft_id": "e8958a00-aa02-4053-b4fa-00d02fdf5069",
+      "expected_revision": 8,
+      "assignee": "review",
+      "note": "Deepen: I reread all three releases in the original captures (receipts 97 and 98). Each one runs continuously from the merged-PR page to the #releases post, with no unrelated work in between. The v1.4.8 run includes waiting for the re-run CI (22:05 to 22:13), which is part of the job, not idle time. Authorship correction: the 'Merged #N into main' captures don't show who merged, so the first stage now says 'confirm the PR is merged' and the trigger is 'a PR has been merged'. The tag commands, the rollout check and the #releases posts ('You:') are the user's own actions. A search of older history (from 2026-09-05) found no accessible earlier releases; more matches exist outside this purpose's access.",
+      "payload": {
+       "id": null,
+       "title": "Ship an orbit-api release to production",
+       "description": "After a pull request is merged into main on orbit/orbit-api, the user tags a new version from the terminal and pushes the tag. They watch the GitHub Actions release run (build, tests, image publish) and re-run failed jobs if a test fails. They confirm the prod Kubernetes rollout with kubectl, then announce the release in Slack #releases with the PR title. Observed 3 times (v1.4.7 to v1.4.9) between 2026-11-29 and 2026-12-02 (local time). Clean runs take about 7 minutes; a run with a test re-run took 16.",
+       "trigger": "A pull request has been merged into main on orbit/orbit-api.",
+       "outcome": "The tagged version is built, tested and published, 'kubectl rollout status deploy/orbit-api -n prod' reports a successful rollout, and 'shipped vX to prod: <PR title>' is posted in Slack #releases.",
+       "confidence": 85,
+       "apps": [
+        "Google Chrome",
+        "Terminal",
+        "Slack"
+       ],
+       "people": [],
+       "teams": [
+        "#releases channel audience"
+       ],
+       "handoffs": [
+        "The release is announced to the team in Slack #releases once the rollout succeeds."
+       ],
+       "variations": [
+        "Clean path (v1.4.7, v1.4.9): build and tests pass on the first run, and the image is published about 2 minutes after the tag is pushed.",
+        "Test failure (v1.4.8): 'test_checkout_integration timed out' and the publish step was skipped. The user re-ran the failed jobs; the release passed and published at 22:13 UTC, 8 minutes after the re-run."
+       ],
+       "openQuestions": [
+        "Does the user merge the PR themselves, or only open it once it is merged? The 'Merged #N into main' capture names no author.",
+        "How is the version number chosen, and is there a changelog step before tagging? None was seen.",
+        "What happens if a re-run fails again or a rollback is needed? Not observed."
+       ],
+       "limitations": [
+        "Captures are one per minute and only 3 releases were accessible (2026-11-29 to 2026-12-02). Older matches exist outside this purpose's access, so long-run frequency is unknown.",
+        "Elapsed time includes waiting for CI; it is not all hands-on work."
+       ],
+       "timingRuns": [
+        {
+         "start": {
+          "timestamp": "2026-11-29T19:30:00Z",
+          "app": "Google Chrome",
+          "quote": "Merged #324 into main: Retry webhook deliveries with backoff"
+         },
+         "end": {
+          "timestamp": "2026-11-29T19:37:00Z",
+          "app": "Slack",
+          "quote": "You: shipped v1.4.7 to prod: Retry webhook deliveries with backoff"
+         },
+         "summary": "v1.4.7: continuous captures from the merged PR to the tag, CI pass, rollout check and #releases post. Clean."
+        },
+        {
+         "start": {
+          "timestamp": "2026-11-30T22:00:00Z",
+          "app": "Google Chrome",
+          "quote": "Merged #327 into main: Raise checkout timeout to 30 seconds"
+         },
+         "end": {
+          "timestamp": "2026-11-30T22:16:00Z",
+          "app": "Slack",
+          "quote": "You: shipped v1.4.8 to prod: Raise checkout timeout to 30 seconds"
+         },
+         "summary": "v1.4.8: the tests failed, the user re-ran the failed jobs at 22:05, the release passed at 22:13, then came the rollout check and #releases post. The gap from 22:05 to 22:13 is CI time inside the job."
+        },
+        {
+         "start": {
+          "timestamp": "2026-12-03T00:10:00Z",
+          "app": "Google Chrome",
+          "quote": "Merged #331 into main: Verify webhook signatures against the raw body"
+         },
+         "end": {
+          "timestamp": "2026-12-03T00:17:00Z",
+          "app": "Slack",
+          "quote": "You: shipped v1.4.9 to prod: Verify webhook signatures against the raw body"
+         },
+         "summary": "v1.4.9: continuous captures from the merged PR to the #releases post. Clean."
+        }
+       ],
+       "captureSequence": [
+        {
+         "timestamp": "2026-11-30T22:00:00Z",
+         "app": "Google Chrome"
+        },
+        {
+         "timestamp": "2026-11-30T22:02:00Z",
+         "app": "Terminal"
+        },
+        {
+         "timestamp": "2026-11-30T22:04:00Z",
+         "app": "Google Chrome"
+        },
+        {
+         "timestamp": "2026-11-30T22:15:00Z",
+         "app": "Terminal"
+        },
+        {
+         "timestamp": "2026-11-30T22:16:00Z",
+         "app": "Slack"
+        }
+       ],
+       "stages": [
+        {
+         "name": "Confirm the PR is merged",
+         "description": "Open the merged pull request on GitHub; its title becomes the release description.",
+         "confidence": 75,
+         "apps": [
+          "Google Chrome"
+         ],
+         "procedure": [
+          {
+           "kind": "input",
+           "text": "Open the pull request that was merged into main and note its number and title.",
+           "timestamp": "2026-11-30T22:00:00Z",
+           "app": "Google Chrome",
+           "quote": "Merged #327 into main: Raise checkout timeout to 30 seconds"
+          }
+         ],
+         "timingRuns": [],
+         "openQuestions": [
+          "Who performs the merge is not shown."
+         ],
+         "evidence": [
+          {
+           "timestamp": "2026-11-30T22:00:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-11-29T19:30:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-12-03T00:10:00Z",
+           "app": "Google Chrome"
+          }
+         ]
+        },
+        {
+         "name": "Tag and push the version",
+         "description": "In the orbit-api repo terminal, create the next version tag and push it to origin, which starts the release workflow.",
+         "confidence": 90,
+         "apps": [
+          "Terminal"
+         ],
+         "procedure": [
+          {
+           "kind": "action",
+           "text": "Create and push the version tag: git tag vX && git push origin vX.",
+           "timestamp": "2026-11-30T22:02:00Z",
+           "app": "Terminal",
+           "quote": "git tag v1.4.8 && git push origin v1.4.8"
+          }
+         ],
+         "timingRuns": [],
+         "openQuestions": [],
+         "evidence": [
+          {
+           "timestamp": "2026-11-30T22:02:00Z",
+           "app": "Terminal"
+          },
+          {
+           "timestamp": "2026-11-29T19:32:00Z",
+           "app": "Terminal"
+          },
+          {
+           "timestamp": "2026-12-03T00:12:00Z",
+           "app": "Terminal"
+          }
+         ]
+        },
+        {
+         "name": "Watch the release CI run",
+         "description": "Watch the GitHub Actions release run for build, tests and image publish. If the tests fail, re-run the failed jobs and wait for them to pass.",
+         "confidence": 85,
+         "apps": [
+          "Google Chrome"
+         ],
+         "procedure": [
+          {
+           "kind": "check",
+           "text": "Check the release run: build, tests and image publish all pass.",
+           "timestamp": "2026-11-29T19:34:00Z",
+           "app": "Google Chrome",
+           "quote": "Release v1.4.7: build ✓ · tests ✓ · image published (6m 12s)"
+          },
+          {
+           "kind": "decision",
+           "text": "If a test fails (e.g. a timeout) and publish is skipped, the release cannot proceed yet.",
+           "timestamp": "2026-11-30T22:04:00Z",
+           "app": "Google Chrome",
+           "quote": "tests failed: test_checkout_integration timed out · publish skipped"
+          },
+          {
+           "kind": "action",
+           "text": "Re-run the failed jobs for the release.",
+           "timestamp": "2026-11-30T22:05:00Z",
+           "app": "Google Chrome",
+           "quote": "Re-run failed jobs for release v1.4.8"
+          },
+          {
+           "kind": "check",
+           "text": "Confirm the re-run passed and the image was published.",
+           "timestamp": "2026-11-30T22:13:00Z",
+           "app": "Google Chrome",
+           "quote": "Release v1.4.8: build ✓ · tests ✓ · image published (6m 12s)"
+          }
+         ],
+         "timingRuns": [],
+         "openQuestions": [
+          "What if the re-run fails again?"
+         ],
+         "evidence": [
+          {
+           "timestamp": "2026-11-29T19:34:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-11-30T22:04:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-11-30T22:05:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-11-30T22:13:00Z",
+           "app": "Google Chrome"
+          },
+          {
+           "timestamp": "2026-12-03T00:14:00Z",
+           "app": "Google Chrome"
+          }
+         ]
+        },
+        {
+         "name": "Verify the prod rollout",
+         "description": "Run kubectl rollout status on the orbit-api deployment in the prod namespace and confirm the new version rolled out.",
+         "confidence": 90,
+         "apps": [
+          "Terminal"
+         ],
+         "procedure": [
+          {
+           "kind": "check",
+           "text": "Run kubectl rollout status for deploy/orbit-api in prod and confirm the new version rolled out successfully.",
+           "timestamp": "2026-11-30T22:15:00Z",
+           "app": "Terminal",
+           "quote": "kubectl rollout status deploy/orbit-api -n prod → deployment successfully rolled out (v1.4.8)"
+          }
+         ],
+         "timingRuns": [],
+         "openQuestions": [
+          "Rollback steps were never observed."
+         ],
+         "evidence": [
+          {
+           "timestamp": "2026-11-30T22:15:00Z",
+           "app": "Terminal"
+          },
+          {
+           "timestamp": "2026-11-29T19:36:00Z",
+           "app": "Terminal"
+          },
+          {
+           "timestamp": "2026-12-03T00:16:00Z",
+           "app": "Terminal"
+          }
+         ]
+        },
+        {
+         "name": "Announce the release in #releases",
+         "description": "Post the shipped version and the PR title in Slack #releases.",
+         "confidence": 90,
+         "apps": [
+          "Slack"
+         ],
+         "procedure": [
+          {
+           "kind": "output",
+           "text": "Post 'shipped vX to prod: <PR title>' in Slack #releases.",
+           "timestamp": "2026-11-30T22:16:00Z",
+           "app": "Slack",
+           "quote": "You: shipped v1.4.8 to prod: Raise checkout timeout to 30 seconds"
+          }
+         ],
+         "timingRuns": [],
+         "openQuestions": [],
+         "evidence": [
+          {
+           "timestamp": "2026-11-30T22:16:00Z",
+           "app": "Slack"
+          },
+          {
+           "timestamp": "2026-11-29T19:37:00Z",
+           "app": "Slack"
+          },
+          {
+           "timestamp": "2026-12-03T00:17:00Z",
+           "app": "Slack"
+          }
+         ]
+        }
+       ],
+       "bottlenecks": [
+        {
+         "label": "Flaky checkout integration test forces a re-run",
+         "stage": "Watch the release CI run",
+         "type": "rework",
+         "control": "influence",
+         "controlReason": "The user can re-run jobs and could fix or stabilise the test, but CI timing is partly outside their control.",
+         "detail": "In v1.4.8, test_checkout_integration timed out and publish was skipped. The re-run added about 8 minutes of CI wait, and the release took 16 minutes against 7 for clean runs.",
+         "confidence": 70
+        }
+       ],
+       "evidence": [
+        {
+         "timestamp": "2026-11-29T19:30:00Z",
+         "app": "Google Chrome"
+        },
+        {
+         "timestamp": "2026-11-30T22:00:00Z",
+         "app": "Google Chrome"
+        },
+        {
+         "timestamp": "2026-12-03T00:10:00Z",
+         "app": "Google Chrome"
+        }
+       ]
+      }
+     },
+     "ok": true,
+     "returned": {
+      "draft_id": "e8958a00-aa02-4053-b4fa-00d02fdf5069"
+     }
+    },
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "finish",
+      "expected_revision": 9,
+      "note": "Deepen finished. I reread all original captures from 2026-11-29T17:35Z to 2026-12-03T23:01Z with recent_activity (receipts 97 and 98; the first read with an end bound returned nothing, so I reread with time_range last_7d). I searched older history from 2026-09-05 for each job: nothing accessible, and the tool said more matches exist outside this purpose's access. Handed all 3 drafts to review with full payloads.\n- Refunds: 4 timing runs, with the #finance mismatch as a branch.\n- Merchant approval: 2 timing runs. MER-1209 is left out because of a 37-minute external wait.\n- orbit-api release: 3 timing runs, with the re-run of failed tests as a branch. The PR merge is reframed as 'confirm the PR is merged' because the captures don't show who merged it."
+     },
+     "ok": true
+    }
+   ],
+   "final": "I checked all three drafts against the original screen captures and handed each to review as a complete workflow, then finished my role. All the quoted evidence matched the captures, and a search of older history from 2026-09-05 turned up no earlier runs I'm allowed to see. The tool said more matches exist outside this purpose's access, so how often these jobs happened before 2026-11-29 is unknown.\n\n- **Handle a customer refund request:** 4 timed runs of 5–8 minutes each. When the Stripe charge differs from the order total, the user asks #finance whether to refund in full or in part. One open question is whether the \"keep shipping unless the item arrived damaged\" rule in the Notion refunds policy draft is used yet or is still only a draft.\n- **Approve a new merchant for payouts:** 2 timed runs of about 5 minutes each. I left Harbor Tea Co (MER-1209) out of the timing because it included a 37-minute wait for the merchant to send a current business registration. That wait is listed as an outside bottleneck.\n- **Ship an orbit-api release to production:** 3 timed runs. The two clean ones took 7 minutes. v1.4.8 took 16 because a test timed out, the user re-ran the failed jobs, and the re-run took about 8 minutes. The captures don't show who merged each pull request, so I changed the first step to \"confirm the PR is merged\" rather than saying the user merged it.\n\nI saved full handoff payloads for all three drafts (revisions 7–9) to review, and recorded my finish at revision 10."
+  },
+  {
+   "task": "review",
+   "calls": [
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "context"
+     },
+     "ok": true
+    },
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "context",
+      "draft_id": "657c2281-58b1-4f7c-8458-500a06c28813"
+     },
+     "ok": true
+    },
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "context",
+      "draft_id": "c4d0ed90-a1b3-448b-aa30-d89e30ccf5e0"
+     },
+     "ok": true
+    },
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "context",
+      "draft_id": "e8958a00-aa02-4053-b4fa-00d02fdf5069"
+     },
+     "ok": true
+    },
+    {
+     "tool": "recent_activity",
+     "args": {
+      "purpose": "workflow_mapping",
+      "start": "2026-11-29T17:35:00Z",
+      "limit": 50,
+      "time_range": "last_7d"
+     },
+     "ok": true
+    },
+    {
+     "tool": "recent_activity",
+     "args": {
+      "purpose": "workflow_mapping",
+      "start": "2026-12-01T22:10:00Z",
+      "limit": 50,
+      "time_range": "last_7d"
+     },
+     "ok": true
+    },
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "publish",
+      "draft_id": "657c2281-58b1-4f7c-8458-500a06c28813",
+      "expected_revision": 10,
+      "catalog_revision": 0,
+      "note": "Review: independently reread 2026-11-29T17:35Z–2026-12-03T23:01Z (receipts 110, 111). All 4 refund runs verified as continuous ticket→order→charge→refund→reply→#support sequences; #finance question authored by user, answer by Priya; Notion policy correctly kept as open question. Quotes and boundaries match."
+     },
+     "ok": true,
+     "returned": {
+      "workflowId": "wf-69c23601-f831-47e3-b179-f5454173d282"
+     }
+    },
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "publish",
+      "draft_id": "c4d0ed90-a1b3-448b-aa30-d89e30ccf5e0",
+      "expected_revision": 11,
+      "catalog_revision": 1,
+      "note": "Review: independently reread captures (receipts 110, 111). MER-1203 and MER-1214 are continuous 5-minute runs; MER-1209 request (21:33) and verified document (22:10) have no captures between, so correctly excluded from timing. Approve actions are backed by /approve URLs and the 'approved · payouts enabled' screens; #onboarding posts are 'You:'."
+     },
+     "ok": true,
+     "returned": {
+      "workflowId": "wf-603092f0-ef15-4c55-83dd-6b468cf299a6"
+     }
+    },
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "publish",
+      "draft_id": "e8958a00-aa02-4053-b4fa-00d02fdf5069",
+      "expected_revision": 12,
+      "catalog_revision": 2,
+      "note": "Review: independently reread captures (receipts 110, 111). v1.4.7, v1.4.8, v1.4.9 each continuous from merged PR to 'You: shipped' in #releases; v1.4.8 re-run (22:05) and pass (22:13) are in-job CI time. Merge authorship correctly left as open question. Excluded the 2026-12-03 webhook incident (PR #318), which is separate debugging work."
+     },
+     "ok": true,
+     "returned": {
+      "workflowId": "wf-4c30e3b4-8e6b-4cd2-aebb-22294edec7eb"
+     }
+    },
+    {
+     "tool": "workflow_workspace",
+     "args": {
+      "action": "finish",
+      "expected_revision": 13,
+      "catalog_revision": 3,
+      "note": "Review complete. Independently reread every capture from 2026-11-29T17:35Z to 2026-12-03T23:01Z with recent_activity (receipts 110, 111, not truncated at end). Verified all procedure quotes and timing boundaries against original text and confirmed run continuity. Published 3 new workflows: Handle a customer refund request (4 runs), Approve a new merchant for payouts (2 timed runs, the MER-1209 external wait excluded), Ship an orbit-api release to production (3 runs). The 2026-12-03 webhook-signature incident and the Notion edits were correctly not drafted: they are single occurrences with no completed outcome."
+     },
+     "ok": true
+    }
+   ],
+   "final": "I saved three new workflows to the catalog and closed the review cycle: \"Handle a customer refund request\" (4 timed runs), \"Approve a new merchant for payouts\" (2 timed runs) and \"Ship an orbit-api release to production\" (3 timed runs). I checked each one against the original captures before saving. One merchant approval (MER-1209) is left out of the timing because it includes a 37-minute wait for the merchant to send a new document."
+  }
+ ],
+ "refs": {
+  "2026-11-29T17:05:10Z": "audio:19",
+  "2026-11-29T17:40:00Z": "ax:20",
+  "2026-11-29T17:41:00Z": "ax:21",
+  "2026-11-29T17:42:00Z": "ax:22",
+  "2026-11-29T17:43:00Z": "ax:23",
+  "2026-11-29T17:44:00Z": "ax:24",
+  "2026-11-29T17:45:00Z": "ax:25",
+  "2026-11-29T19:30:00Z": "ax:26",
+  "2026-11-29T19:32:00Z": "ax:27",
+  "2026-11-29T19:34:00Z": "ax:28",
+  "2026-11-29T19:36:00Z": "ax:29",
+  "2026-11-29T19:37:00Z": "ax:30",
+  "2026-11-29T20:30:00Z": "ax:31",
+  "2026-11-29T23:10:00Z": "ax:32",
+  "2026-11-29T23:11:00Z": "ax:33",
+  "2026-11-29T23:12:00Z": "ax:34",
+  "2026-11-29T23:13:00Z": "ax:35",
+  "2026-11-29T23:16:00Z": "ax:36",
+  "2026-11-29T23:17:00Z": "ax:37",
+  "2026-11-29T23:18:00Z": "ax:38",
+  "2026-11-30T02:20:00Z": "ax:39",
+  "2026-11-30T17:04:30Z": "audio:40",
+  "2026-11-30T18:15:00Z": "ax:41",
+  "2026-11-30T18:17:00Z": "ax:42",
+  "2026-11-30T18:19:00Z": "ax:43",
+  "2026-11-30T18:20:00Z": "ax:44",
+  "2026-11-30T22:00:00Z": "ax:45",
+  "2026-11-30T22:02:00Z": "ax:46",
+  "2026-11-30T22:04:00Z": "ax:47",
+  "2026-11-30T22:05:00Z": "ax:48",
+  "2026-11-30T22:13:00Z": "ax:49",
+  "2026-11-30T22:15:00Z": "ax:50",
+  "2026-11-30T22:16:00Z": "ax:51",
+  "2026-12-01T00:45:00Z": "ax:52",
+  "2026-12-01T17:06:00Z": "audio:53",
+  "2026-12-01T18:20:00Z": "ax:54",
+  "2026-12-01T18:21:00Z": "ax:55",
+  "2026-12-01T18:22:00Z": "ax:56",
+  "2026-12-01T18:23:00Z": "ax:57",
+  "2026-12-01T18:24:00Z": "ax:58",
+  "2026-12-01T18:25:00Z": "ax:59",
+  "2026-12-01T21:30:00Z": "ax:60",
+  "2026-12-01T21:32:00Z": "ax:61",
+  "2026-12-01T21:33:00Z": "ax:62",
+  "2026-12-01T22:10:00Z": "ax:63",
+  "2026-12-01T22:14:00Z": "ax:64",
+  "2026-12-01T22:15:00Z": "ax:65",
+  "2026-12-01T23:00:00Z": "ax:66",
+  "2026-12-02T17:05:20Z": "audio:67",
+  "2026-12-02T18:05:00Z": "ax:68",
+  "2026-12-02T18:07:00Z": "ax:69",
+  "2026-12-02T18:09:00Z": "ax:70",
+  "2026-12-02T18:10:00Z": "ax:71",
+  "2026-12-02T19:45:00Z": "ax:72",
+  "2026-12-02T19:46:00Z": "ax:73",
+  "2026-12-02T19:47:00Z": "ax:74",
+  "2026-12-02T19:48:00Z": "ax:75",
+  "2026-12-02T19:49:00Z": "ax:76",
+  "2026-12-02T19:50:00Z": "ax:77",
+  "2026-12-03T00:10:00Z": "ax:78",
+  "2026-12-03T00:12:00Z": "ax:79",
+  "2026-12-03T00:14:00Z": "ax:80",
+  "2026-12-03T00:16:00Z": "ax:81",
+  "2026-12-03T00:17:00Z": "ax:82",
+  "2026-12-03T03:10:00Z": "ax:83",
+  "2026-12-03T16:55:00Z": "ax:84",
+  "2026-12-03T17:12:04Z": "ax:1",
+  "2026-12-03T17:31:40Z": "ax:2",
+  "2026-12-03T17:47:22Z": "ax:3",
+  "2026-12-03T17:48:12Z": "frame:4",
+  "2026-12-03T18:04:10Z": "audio:5",
+  "2026-12-03T18:11:31Z": "audio:6",
+  "2026-12-03T18:19:05Z": "audio:7",
+  "2026-12-03T18:42:50Z": "ax:9",
+  "2026-12-03T19:05:18Z": "ax:10",
+  "2026-12-03T19:20:33Z": "ax:11",
+  "2026-12-03T19:26:02Z": "frame:12",
+  "2026-12-03T20:40:15Z": "ax:13",
+  "2026-12-03T21:41:09Z": "ax:14",
+  "2026-12-03T22:02:44Z": "ax:15",
+  "2026-12-03T22:30:27Z": "frame:16",
+  "2026-12-03T22:58:01Z": "input:17",
+  "2026-12-03T23:01:09Z": "frame:18"
+ }
+}

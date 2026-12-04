@@ -32,6 +32,9 @@ export interface Status {
   paused: boolean
   paused_until: string | null
   retrieval: string
+  /** True only in the sample-day sandbox (memoryd dev), where the guided demo can run. */
+  demo?: boolean
+  search?: string
   policy: { version: number; sha256: string }
   index: {
     moments: number
@@ -158,6 +161,17 @@ export interface Receipt {
   prev_hash: string
   record_hash: string
   consent_id?: string
+  /** Workflow tools: what the answer was derived from (the catalog revision, workflows, a day, verified references). */
+  derived_from?: {
+    moments?: number
+    workflows?: number
+    released?: number
+    workflow?: string
+    workflow_id?: string
+    catalog_revision?: number
+    verified_references?: number
+    day?: string
+  }
 }
 
 export interface VerifyResult {
@@ -414,7 +428,7 @@ const enc = encodeURIComponent
 
 // memoryd leaves out fields that don't apply (a denied receipt has no budget, masked or withheld).
 // Fill them in once here so views can rely on the shapes in this file.
-function normReceipt(r: Partial<Receipt> & Pick<Receipt, "seq" | "ts" | "client_id" | "decision">): Receipt {
+export function normReceipt(r: Partial<Receipt> & Pick<Receipt, "seq" | "ts" | "client_id" | "decision">): Receipt {
   return {
     tool: "search_memory",
     purpose: null,
@@ -446,6 +460,385 @@ function normConsent(c: Consent): Consent {
 
 /* ------------------------------------------------------------- endpoints */
 
+export type DemoTool =
+  | "search_memory"
+  | "recent_activity"
+  | "find_workflows"
+  | "get_workflow"
+  | "reconstruct_day"
+  | "activity_summary"
+  | "request_access"
+  | "my_access"
+
+/* -------------------------------------------- the workflow catalog (written by Memory Layer's workflow agents) */
+
+export type AgentTask = "discover" | "deepen" | "review" | "maintain"
+export type ProcedureKind = "action" | "input" | "output" | "decision" | "check"
+export type ReviewStatus = "unreviewed" | "needs_edits" | "reviewed"
+export type QualityGrade = "strong" | "good" | "limited"
+
+/** A moment a workflow cites, as the owner sees it (detail is the masked text the agents could read). */
+export interface EvidencePoint {
+  timestamp: string
+  app: string
+  source: Source
+  ref: string
+  speaker?: string
+  detail?: string
+  window?: string
+}
+
+/** One observed action, input, output, decision or check, with the exact quote it was verified against. */
+export interface ProcedureItem {
+  kind: ProcedureKind
+  text: string
+  quote: string
+  timestamp: string
+  app: string
+  ref: string
+}
+
+export interface TimingBoundary {
+  timestamp: string
+  app: string
+  quote: string
+  ref: string
+}
+
+export interface TimingRun {
+  start: TimingBoundary
+  end: TimingBoundary
+  summary: string
+}
+
+/** Elapsed time between two verified moments, including pauses. Computed by memoryd, never by a model. */
+export interface Timing {
+  basis: "estimated-elapsed"
+  sampleCount: number
+  averageMinutes: number
+  minMinutes: number
+  maxMinutes: number
+  runs: TimingRun[]
+}
+
+export interface Stage {
+  name: string
+  description: string
+  timing: Timing | null
+  procedure: ProcedureItem[]
+  openQuestions: string[]
+  apps: string[]
+  confidence: number
+  observedOccurrences: number
+  observedDays: number
+  evidence: EvidencePoint[]
+  userEdited?: boolean
+}
+
+export interface Bottleneck {
+  label: string
+  stage: string
+  type: "waiting" | "switching" | "rework" | "handoff" | "unclear"
+  control: "direct" | "influence" | "external" | "required"
+  controlReason: string
+  detail: string
+  confidence: number
+  evidence: { timestamp: string; app: string; ref: string }
+}
+
+export interface Quality {
+  grade: QualityGrade
+  evidenceCount: number
+  distinctDays: number
+  stageEvidenceCoverage: number
+  repeatedStageCoverage: number
+  reasons: string[]
+}
+
+export interface CatalogWorkflow {
+  id: string
+  title: string
+  description: string
+  trigger: string
+  outcome: string
+  frequency: string
+  repetitions: number
+  confidence: number
+  apps: string[]
+  people: string[]
+  teams: string[]
+  handoffs: string[]
+  variations: string[]
+  openQuestions: string[]
+  limitations: string[]
+  captureSequence: { timestamp: string; app: string; ref: string }[]
+  timing: Timing | null
+  stages: Stage[]
+  bottlenecks: Bottleneck[]
+  evidence: EvidencePoint[]
+  quality: Quality
+  evidenceStatus: "supported-steps" | "candidate"
+  revision: number
+  createdAt: string
+  lastReviewedAt: string
+  lastChangedBy: "review" | "owner" | string
+  reviewStatus: ReviewStatus
+  reviewNote?: string
+  archived?: boolean
+  userEdits?: Record<string, boolean>
+  userCorrection?: string | null
+  userEditedAt?: string
+  correctedAt?: string
+  restoredFrom?: number
+}
+
+export interface WorkflowSummary {
+  id: string
+  title: string
+  description: string
+  trigger: string
+  outcome: string
+  frequency: string
+  repetitions: number
+  apps: string[]
+  people: string[]
+  quality: Quality
+  evidenceStatus: CatalogWorkflow["evidenceStatus"]
+  stageCount: number
+  stagesWithProcedure: number
+  averageMinutes: number | null
+  timedRuns: number
+  openQuestions: number
+  reviewStatus: ReviewStatus
+  archived: boolean
+  needsWorkflowReview: boolean
+  userEdited: boolean
+  lastReviewedAt: string
+  createdAt: string
+  revision: number
+  lastChangedBy: string
+}
+
+export interface WorkflowList {
+  revision: number
+  checkedThrough: string | null
+  analyzedAt: string | null
+  archivedCount: number
+  workflows: WorkflowSummary[]
+}
+
+export interface SkillDraft {
+  name: string
+  description: string
+  instructions: string
+  workflowId: string
+  workflowRevision: number
+  createdAt: string
+  by: string
+  installed?: { at: string; paths: string[] }
+}
+
+export interface GuideDraft {
+  title: string
+  summary: string
+  prerequisites: string[]
+  steps: { title: string; instruction: string; expectedResult: string; sourceStage: string }[]
+  exceptions: string[]
+  completion: string[]
+  questions: string[]
+  workflowId: string
+  workflowRevision: number
+  createdAt: string
+  by: string
+}
+
+export interface WorkflowDetail {
+  workflow: CatalogWorkflow
+  versions: { revision: number; savedAt: string; by: string }[]
+  skill: SkillDraft | null
+  guide: GuideDraft | null
+}
+
+export interface WorkflowEdit {
+  expected_revision: number
+  title?: string
+  description?: string
+  trigger?: string
+  outcome?: string
+  archived?: boolean
+  review_status?: ReviewStatus
+  review_note?: string
+  restore_revision?: number
+  stages?: { name?: string; description?: string; remove?: boolean }[]
+}
+
+export interface AgentActivity {
+  at: string
+  task: AgentTask
+  label: string
+  status: "running" | "complete" | "error"
+  detail?: string
+}
+
+export interface AgentRun {
+  id: string
+  trigger: string
+  state: "queued" | "processing" | "complete" | "incomplete" | "failed"
+  started_at: string | null
+  finished_at: string | null
+  current: { task: AgentTask; label: string; since: string } | null
+  activity: AgentActivity[]
+  runs: { task: AgentTask; started: string; finished?: string; status: string; calls: number }[]
+  changes: { created: number; updated: number } | null
+  error: string | null
+  error_code: string | null
+  driver: string
+  model: string | null
+}
+
+export interface DraftHistory {
+  agent: AgentTask
+  note: string
+  revision: number
+  to: AgentTask | null
+  at: string
+}
+
+export interface WorkspaceDraft {
+  id: string
+  status: "open" | "published" | "rejected"
+  assignee: AgentTask | null
+  title: string | null
+  history: DraftHistory[]
+  decision?: string | null
+  rejections: { reason: string; at: string }[]
+  workflowId?: string | null
+}
+
+export interface AgentsStatus {
+  settings: { enabled: boolean; model: string; schedule_hours: number; notified_at: string | null }
+  models: Record<string, string>
+  running: boolean
+  run: AgentRun | null
+  checkedThrough: string | null
+  catalogRevision: number
+  cycle: {
+    id: string
+    status: "running" | "paused" | "complete"
+    start: string
+    end: string
+    startedAt: string
+    completedAt?: string
+    pausedAt?: string
+    finished: Partial<Record<AgentTask, boolean>>
+    changes: { created: number; updated: number }
+    notes?: Partial<Record<AgentTask, string>>
+  } | null
+  ready: Record<AgentTask, boolean>
+  canFinish: boolean
+  drafts: WorkspaceDraft[]
+}
+
+export interface Star {
+  id: string
+  start: string
+  end: string
+  note: string | null
+  createdAt: string
+}
+
+export interface DaySession {
+  start: string
+  end: string
+  minutes: number
+  apps: string[]
+  moments: number
+  ids: string[]
+  workflow: string | null
+  workflow_id: string | null
+  first: { ref: string; ts: string; app: string | null; window: string | null; text: string }
+}
+
+export interface DayView {
+  date: string
+  moments: number
+  sessions: DaySession[]
+  stars: Star[]
+}
+
+/** What find_workflows / get_workflow release to an outside agent (see memoryd/workflows/release.py). */
+export interface AgentWorkflow {
+  id: string
+  workflow?: string
+  trigger?: string
+  outcome?: string
+  description?: string
+  frequency?: string
+  quality?: QualityGrade
+  typical_minutes?: number
+  timed_runs?: number
+  partial?: boolean
+  note?: string
+  steps: {
+    n: number
+    name: string
+    does?: string
+    apps?: string[]
+    procedure?: { kind: ProcedureKind; detail: string; quote?: string; time?: string; app?: string }[]
+    open_questions?: string[]
+  }[]
+  steps_withheld?: number
+  variations?: string[]
+  handoffs?: string[]
+  open_questions?: string[]
+  limitations?: string[]
+  bottlenecks?: { label: string; type: string; step: string; detail: string }[]
+  timing?: { basis: string; average_minutes: number; min_minutes: number; max_minutes: number; runs: { from: string; to: string; what: string }[] }
+  owner_notes?: string
+}
+
+/** What reconstruct_day releases to an agent. */
+export interface AgentSession {
+  minutes: number
+  moments: number
+  workflow?: string | null
+  workflow_id?: string | null
+  from?: string
+  to?: string
+  apps?: string[]
+  first?: { window?: string; text?: string }
+}
+
+/** What an agent got back from the gate (the MCP tool result), as returned by the sandbox's /v1/demo/agent. */
+export interface AgentAnswer {
+  decision: "allow" | "deny" | "consent_pending" | "error"
+  reason: string
+  message?: string
+  items?: { time?: string; app?: string; speaker?: string; window?: string; text: string }[]
+  note?: string
+  truncated?: boolean
+  receipt_id?: number
+  consent_id?: string
+  retry_after_s?: number
+  access?: unknown
+  [k: string]: unknown
+}
+
+export interface DemoAgentResult {
+  agent: string
+  tool: DemoTool
+  args: Record<string, unknown>
+  result: AgentAnswer
+  receipt: Receipt | null
+}
+
+export interface TamperResult {
+  edited_seq: number
+  edited: string
+  copy: { ok: boolean; first_bad_seq: number | null; detail: string }
+  original: { ok: boolean; count: number }
+}
+
 export const api = {
   health: () => request<Health>("GET", "/health"),
 
@@ -453,6 +846,16 @@ export const api = {
   pause: (minutes: number | null) => request<PauseState>("POST", "/v1/pause", { minutes }),
   resume: () => request<PauseState>("POST", "/v1/resume"),
   forget: (lastMinutes: number) => request<ForgetResult>("POST", "/v1/forget", { last_minutes: lastMinutes }),
+  forgetRange: (from: string, to: string) => request<ForgetResult>("POST", "/v1/forget", { from, to }),
+
+  // Sandbox only (memoryd dev): the guided demo
+  demoAgent: (agent: string, tool: DemoTool, args: Record<string, unknown> = {}) =>
+    request<DemoAgentResult>("POST", "/v1/demo/agent", { agent, tool, args }).then((d) => ({
+      ...d,
+      receipt: d.receipt ? normReceipt(d.receipt) : null,
+    })),
+  demoReset: () => request<IngestResult>("POST", "/v1/demo/reset"),
+  demoTamper: () => request<TamperResult>("POST", "/v1/demo/tamper"),
   ingest: () => request<IngestResult>("POST", "/v1/ingest"),
 
   agents: () =>
@@ -461,6 +864,34 @@ export const api = {
   revokeAgent: (id: string) => request<{ revoked: boolean }>("DELETE", `/v1/agents/${enc(id)}`),
 
   policy: () => request<Policy>("GET", "/v1/policy"),
+  workflows: (p: { q?: string; archived?: boolean } = {}) =>
+    request<WorkflowList>("GET", `/v1/workflows${qs({ q: p.q, archived: p.archived ? 1 : undefined })}`),
+  workflow: (id: string) => request<WorkflowDetail>("GET", `/v1/workflows/${enc(id)}`),
+  editWorkflow: (id: string, body: WorkflowEdit) =>
+    request<{ workflow: CatalogWorkflow }>("POST", `/v1/workflows/${enc(id)}/edit`, body),
+  correctWorkflow: (id: string, correction: string | null, answers?: { question: string; answer: string }[]) =>
+    request<{ workflow: CatalogWorkflow }>("POST", `/v1/workflows/${enc(id)}/correct`, { correction, answers }),
+  workflowMarkdown: (id: string) => request<{ markdown: string }>("GET", `/v1/workflows/${enc(id)}/markdown`),
+  draftWorkflow: <K extends "skill" | "sop">(id: string, kind: K) =>
+    request<K extends "skill" ? SkillDraft : GuideDraft>("POST", `/v1/workflows/${enc(id)}/draft`, { kind }),
+  installSkill: (id: string) => request<SkillDraft>("POST", `/v1/workflows/${enc(id)}/install-skill`),
+  workflowAgents: () => request<AgentsStatus>("GET", "/v1/workflows/agents"),
+  runWorkflowAgents: () => request<AgentRun>("POST", "/v1/workflows/agents/run", { trigger: "manual" }),
+  stopWorkflowAgents: () => request<AgentRun>("POST", "/v1/workflows/agents/stop"),
+  workflowAgentSettings: (body: Partial<{ enabled: boolean; model: string; schedule_hours: number }>) =>
+    request<AgentsStatus["settings"]>("POST", "/v1/workflows/agents/settings", body),
+  workflowProfile: () => request<{ about?: string; updatedAt?: string }>("GET", "/v1/workflows/profile"),
+  setWorkflowProfile: (about: string) => request<{ about: string; updatedAt: string }>("POST", "/v1/workflows/profile", { about }),
+  workflowDay: (day: string) => request<DayView>("GET", `/v1/workflows/day${qs({ day })}`),
+  starSession: (start: string, end: string, note?: string) => request<Star>("POST", "/v1/workflows/stars", { start, end, note }),
+  unstarSession: (id: string) => request<{ deleted: string }>("POST", "/v1/workflows/stars", { delete: id }),
+  // Sandbox only: replay the recorded agent run on the sample week
+  demoReplayWorkflows: (pace = 0.35) => request<AgentRun>("POST", "/v1/demo/workflows/replay", { pace }),
+  demoVerifyTampered: () =>
+    request<{ workflow: string; original: string | null; changed: { stage: number; from: string; to: string }; tampered: string | null }>(
+      "POST",
+      "/v1/demo/workflows/verify-tampered",
+    ),
 
   receipts: (p: { limit?: number; agent?: string; decision?: Decision } = {}) =>
     request<{ receipts: Receipt[] }>(
