@@ -2,7 +2,7 @@ import { useState } from "react"
 import { ChevronDown, Eraser, FileWarning, Pause, Play, PlugZap, Radio, RefreshCw, ShieldAlert } from "lucide-react"
 import { api, TRANSPORT, type ApiError, type Status } from "@/lib/api"
 import { POLL_MS, refreshAppData, runAction, useAppState, useConnection, useLocked } from "@/lib/app-data"
-import { fmtAgo, fmtIn, fmtNumber, fmtTime } from "@/lib/format"
+import { fmtIn, fmtNumber, fmtTime, fmtWhenDay } from "@/lib/format"
 import { navigate, useNow } from "@/lib/hooks"
 import { useLiveState } from "@/lib/live"
 import { cn } from "@/lib/utils"
@@ -203,7 +203,6 @@ export function ForgetControl({
  */
 export function PolicyBanner({ className, compact }: { className?: string; compact?: boolean }) {
   const locked = useLocked()
-  const now = useNow(30_000)
   if (!locked) return null
   return (
     <Alert role="alert" className={cn("border-bad-bd bg-bad-bg text-bad-fg", className)}>
@@ -212,7 +211,7 @@ export function PolicyBanner({ className, compact }: { className?: string; compa
       <AlertDescription className="min-w-0 text-bad-fg/90">
         <p className="[overflow-wrap:anywhere]">
           {locked.error ?? "It could not be read."}
-          {locked.since && <span className="text-bad-fg/75"> · since {fmtAgo(locked.since, now)}</span>}
+          {locked.since && <span className="text-bad-fg/75"> · since {fmtWhenDay(locked.since)}</span>}
         </p>
         <p className="font-mono text-xs [overflow-wrap:anywhere]">{locked.path}</p>
         <p>

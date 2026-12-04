@@ -97,8 +97,7 @@ function NeedsYou({ n }: { n: HomeSummary["needs_you"] }) {
           title="Fix your policy file"
           explain="It has an error, so nothing is shared with your agents, nothing new is stored, and Memory Layer's own agents do not start. Once the file is valid, everything resumes by itself."
         >
-          <li className="[overflow-wrap:anywhere]">{locked.error ?? "It could not be read."}</li>
-          <li className="font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">{locked.path}</li>
+          <li className="text-muted-foreground">What is wrong, and where the file is, are shown at the top of this page.</li>
         </Group>
       ),
     },

@@ -80,7 +80,8 @@ export function fmtWhenDay(s: string | null | undefined): string {
 export function fmtAgo(s: string | null | undefined, now = Date.now()): string {
   if (!s) return "never"
   const sec = Math.round((now - toDate(s).getTime()) / 1000)
-  if (sec < 0) return fmtIn(s, now)
+  // `now` often comes from a clock that ticks every 30 s, so a time a few seconds ahead of it is the present, not the future
+  if (sec < -60) return fmtIn(s, now)
   if (sec < 45) return "just now"
   const min = Math.round(sec / 60)
   if (min < 60) return `${min} min ago`
