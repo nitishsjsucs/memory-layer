@@ -8,9 +8,9 @@ import { cn } from "@/lib/utils"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { CopyButton, DecisionBadge, Field, ReasonChip, SectionLabel } from "./bits"
 
-function Section({ title, children, right }: { title: string; children: ReactNode; right?: ReactNode }) {
+function Section({ title, children, right, tour }: { title: string; children: ReactNode; right?: ReactNode; tour?: string }) {
   return (
-    <section className="space-y-1.5 border-t px-5 py-3.5">
+    <section data-tour={tour} className="space-y-1.5 border-t px-5 py-3.5">
       <SectionLabel right={right}>{title}</SectionLabel>
       {children}
     </section>
@@ -210,7 +210,7 @@ export function ReceiptSheet({ receipt, onOpenChange }: { receipt: Receipt | nul
               </dl>
             </Section>
 
-            <Section title={`Released · ${r.released.length}`}>
+            <Section title={`Released · ${r.released.length}`} tour="receipt-released">
               {r.released.length === 0 ? (
                 <p className="text-xs text-muted-foreground">
                   {r.tool === "my_access" ? "my_access never releases memory." : "Nothing left memoryd."}

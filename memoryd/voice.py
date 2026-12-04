@@ -46,6 +46,7 @@ from .db import iso
 from .redact import redact
 from .routines.declaration import MODELS
 from .routines.runner import ClaudeAsk, ask
+from .samples import sample as _made
 from .voice_sample import ROUTE, SAMPLE_FILE, load_sample
 from .workflows.evidence import cited_refs
 
@@ -397,8 +398,11 @@ class Voice:
                                  "try again or type your answers.") from e
         kept, dropped = check_answers(raw, asked, masked.text)
         offered = len(raw.get("answers") or []) if isinstance(raw, dict) else 0
+        # `recorded`: the sandbox's prepared fill stood in for the model; `sample` says how that fill was made (its
+        # fixture's `made`, memoryd/samples.py): written by hand, so the console calls it a sample, never a recording.
         return {"answers": kept, "offered": offered, "dropped": dropped, "questions": asked, "masked": dict(masked.counts),
                 "recorded": recorded is not None, "model": None if recorded is not None else model,
+                "sample": _made(SAMPLE_FILE) if recorded is not None else None,
                 "receipt_id": log.receipt["seq"] if log.receipt else None}
 
     def _recorded(self, w: dict, transcript: str) -> dict | None:

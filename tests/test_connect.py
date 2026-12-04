@@ -33,7 +33,7 @@ def test_bridge_forwards_every_tool_with_the_agents_token():
                 names = sorted(t.name for t in (await c.list_tools()).tools)
                 calls = {}
                 for tool, args in [("my_access", {}), ("search_memory", {"query": "refunds runbook", "purpose": "meeting_recap"}),
-                                   ("recent_activity", {"purpose": "meeting_recap", "time_range": "today"}),
+                                   ("recent_activity", {"purpose": "meeting_recap", "time_range": "last_24h"}),
                                    ("request_access", {"purpose": "coding_help", "reason": "to debug the deploy"}),
                                    ("find_workflows", {"purpose": "workflow_mapping"})]:
                     r = await c.call_tool(tool, args)

@@ -45,7 +45,7 @@ export function AutomationsView() {
             <div className="min-w-0 space-y-5">
               <FinderStrip status={s} />
               {s.proposals.length > 0 && (
-                <section className="space-y-2" aria-labelledby="auto-proposals">
+                <section data-tour="auto-proposals" className="space-y-2" aria-labelledby="auto-proposals">
                   <SectionLabel right={<span className="text-warn-fg">{s.proposals.length} waiting for you</span>}>
                     <span id="auto-proposals">Proposed</span>
                   </SectionLabel>
@@ -54,7 +54,7 @@ export function AutomationsView() {
                   ))}
                 </section>
               )}
-              <section className="space-y-2" aria-labelledby="auto-list">
+              <section data-tour="auto-list" className="space-y-2" aria-labelledby="auto-list">
                 <SectionLabel right={<StaleNote state={state} />}>
                   <span id="auto-list">Your automations</span>
                 </SectionLabel>

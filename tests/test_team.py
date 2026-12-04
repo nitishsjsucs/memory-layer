@@ -568,6 +568,21 @@ def test_forget_withdraws_what_a_shared_workflow_cited(team):
     assert b.team.scan()["removed"] == 1 and [e["id"] for e in b.team.library_items()] == [n["item_id"]]
 
 
+def test_the_forget_preview_names_the_shared_items_forget_would_withdraw(team):
+    """The preview and Forget agree: the same item, by title and space, and nothing changes until Forget runs."""
+    from memoryd.console_views import forget_preview
+
+    a = team.a
+    _, wf = share(a, {"kind": "workflow", "id": wf_id(a)})
+    share(a, note("Hand-written, cites nothing"))
+    assert forget_preview(a, at(-6, "00:00:00"), at(-5, "23:59:59"))["team"] == []
+    prev = forget_preview(a, at(-4, "00:00:00"), at(-4, "23:59:59"))["team"]
+    assert prev == [{"id": wf["item_id"], "kind": "workflow", "title": "Handle a refund request", "space": "Orbit support"}]
+    assert len(a.team.shared()) == 2  # a preview changes nothing
+    out = a.forget(at(-4, "00:00:00"), at(-4, "23:59:59"))
+    assert out["stores"]["team"]["withdrawn"] == len(prev)
+
+
 def test_forget_with_the_folder_away_keeps_a_content_free_pending_withdrawal(team):
     a, b = team.a, team.b
     _, wf = share(a, {"kind": "workflow", "id": wf_id(a)})

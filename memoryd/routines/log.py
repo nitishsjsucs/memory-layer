@@ -150,6 +150,13 @@ class RoutineLog:
                 self.data["cycles"].pop(cycle, None)
             self.save()
 
+    def reset(self) -> None:
+        """Drop every run and cycle: the sandbox's fresh start (Runtime.demo_reset)."""
+        with self.lock:
+            self.data["routines"].clear()
+            self.data["cycles"].clear()
+            self.save()
+
     # ---------------------------------------------------------------- Forget
     def forget(self) -> int:
         """Keep every record's shape; labels lose what they quoted, details and closing notes go. Returns how many runs

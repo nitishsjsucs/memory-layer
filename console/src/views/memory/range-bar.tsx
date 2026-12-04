@@ -49,6 +49,7 @@ export function RangeBar({
     <div
       role="group"
       aria-label="Choose a time to forget"
+      data-tour="forget-range"
       className="mb-2 flex flex-wrap items-end gap-x-3 gap-y-2 rounded-lg border border-bad-bd bg-bad-bg/40 px-3 py-2"
     >
       <p className="basis-full text-xs">

@@ -210,7 +210,7 @@ function NeedsYou({ n }: { n: HomeSummary["needs_you"] }) {
   const busy = groups.filter((g) => g.count > 0)
   const quiet = groups.filter((g) => g.count === 0)
   return (
-    <section aria-labelledby="home-needs" className="space-y-2">
+    <section data-tour="home-needs" aria-labelledby="home-needs" className="space-y-2">
       <SectionLabel
         right={
           reviewNext ? (
@@ -438,7 +438,7 @@ function Working({ h }: { h: HomeSummary | null }) {
     ]
 
   return (
-    <section aria-labelledby="home-working" className="space-y-2">
+    <section data-tour="home-working" aria-labelledby="home-working" className="space-y-2">
       <SectionLabel>
         <span id="home-working">Is it working?</span>
       </SectionLabel>

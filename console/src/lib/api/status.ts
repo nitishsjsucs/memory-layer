@@ -124,6 +124,8 @@ export interface ForgetPreview {
   agents_running: boolean
   /** skill learning: the learned skill drafts this Forget deletes. Newer memoryd only. */
   skills?: { id: string; name: string }[]
+  /** Items you shared with a team that this Forget withdraws (team/service.py forget_preview). Newer memoryd only. */
+  team?: { id: string; kind: "workflow" | "skill" | "note"; title: string | null; space: string }[]
 }
 
 export interface Health {

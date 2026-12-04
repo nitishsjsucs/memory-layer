@@ -252,8 +252,11 @@ def register_projects(route, rt) -> None:
 
         @route("/v1/demo/team/draft", ["POST"])
         def demo_draft(request, body):
-            """Replay the hand-written sample run of the project agent: the same tools, checks and receipts, no model."""
-            return sandbox.run_digest(rt, body.get("project_id"))
+            """Replay the hand-written sample run of the project agent: the same tools, checks and receipts, no model.
+            `sample` says how the run was made, from its fixture (memoryd/samples.py)."""
+            from ..samples import for_settings
+
+            return {**sandbox.run_digest(rt, body.get("project_id")), "sample": for_settings(rt.settings, sandbox.DIGEST_RUN)}
 
         @route("/v1/demo/team/draft/publish", ["POST"])
         def demo_draft_publish(request, body):

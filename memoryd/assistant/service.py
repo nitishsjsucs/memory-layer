@@ -206,8 +206,10 @@ class Assistant:
 
     # ---------------------------------------------------------------- one turn
     def ask(self, question: str | None, page: dict | None = None, chat_id: str | None = None,
-            feedback_workflow: str | None = None) -> dict:
-        """Start one turn (see the module docstring). Returns its ids at once; the answer arrives through events."""
+            feedback_workflow: str | None = None, *, sample=None) -> dict:
+        """Start one turn (see the module docstring). Returns its ids at once; the answer arrives through events.
+        `sample` (sandbox only, assistant/sample.py) runs a scripted driver instead of Claude Code, so nothing is sent
+        to a model; everything else is as for any question (the switch, pause, the grant and the one slot)."""
         rt = self.rt
         r = self.routine()
         q = (question or "").strip()
@@ -226,7 +228,7 @@ class Assistant:
         g = self.grant()
         if g is None:
             raise Refused("The policy gives your assistant no access (clients.ml_assistant in policy.yaml).", 409, "no_grant")
-        driver = rt.routines.driver_factory()
+        driver = sample.driver if sample is not None else rt.routines.driver_factory()
         problem = driver.available()
         if problem:
             raise Refused(problem, 409, "no_claude")
@@ -240,7 +242,7 @@ class Assistant:
                 raise Refused(f"{_holder(rt, busy) if busy else 'Another routine'} {'are' if busy == 'workflows' else 'is'} "
                               "running, so your question was not sent. Ask again when it has finished.", 409, "busy") from None
             try:
-                live = self._begin(r, g, q, page, chat_id, feedback_workflow, driver)
+                live = self._begin(r, g, q, page, chat_id, feedback_workflow, driver, sample)
             except BaseException:
                 rt.routines.release(ROUTINE)
                 raise
@@ -251,8 +253,9 @@ class Assistant:
         self._publish(live.chat_id, force=True)
         return {"chat_id": live.chat_id, "turn_id": live.turn_id}
 
-    def _begin(self, r, g: Grant, q: str, raw_page, chat_id, feedback_workflow, driver) -> Live:
-        """Write the turn as running, with what is sent and its receipt, before anything is sent."""
+    def _begin(self, r, g: Grant, q: str, raw_page, chat_id, feedback_workflow, driver, sample=None) -> Live:
+        """Write the turn as running, with what is sent and its receipt, before anything is sent. A sample turn's receipt
+        says nothing was sent to a model (`sent_to_model: false`, reason `sample_turn`)."""
         rt = self.rt
         now = iso(rt.clock())
         if chat_id is not None:
@@ -280,17 +283,24 @@ class Assistant:
             masked[k] = masked.get(k, 0) + v
         pol = rt.policy()
         turn_id = new_id("t")
-        receipt = rt.ledger.receipts.append({
+        body = {
             "ts": now, "tool": "assistant_turn", "client_id": CLIENT, "purpose": PURPOSE, "decision": "allow",
             "reason": "owner_question", "policy_version": pol.version, "policy_sha256": pol.sha256[:12], "grant": "policy",
             "chat_id": chat["id"], "turn_id": turn_id, "model": model, "driver": driver.name, "sent_to_model": True,
             "released": released, "masked": masked,
             "derived_from": {"page": page.where, "page_chars": len(page.text), "history_messages": len(history),
                              "history_chars": sum(len(m["text"]) for m in history), "question_chars": len(masked_q),
-                             "chars": len(kickoff)}})
+                             "chars": len(kickoff)}}
+        if sample is not None:
+            from .sample import NOTE
+
+            body.update(reason="sample_turn", model=None, sent_to_model=False, note=NOTE)
+        receipt = rt.ledger.receipts.append(body)
         refs = _merge_refs([{**x, "page": True} for x in page.released], hist_refs)
-        turn = {"id": turn_id, "asked_at": now, "state": "running", "question": q, "where": page.where, "model": model,
-                "refs": refs, "receipts": [receipt["seq"]], "opening": opening}
+        turn = {"id": turn_id, "asked_at": now, "state": "running", "question": q, "where": page.where,
+                "model": None if sample is not None else model, "refs": refs, "receipts": [receipt["seq"]], "opening": opening}
+        if sample is not None:
+            turn["sample"] = sample.made
         if page.note:
             turn["page_note"] = page.note
         chat["turns"].append(turn)
@@ -322,8 +332,9 @@ class Assistant:
     def _run(self, live: Live, r, driver) -> None:
         rt = self.rt
         res, error = None, None
+        trigger = "demo" if driver.name == "replay" else "owner"  # the sandbox's sample turn (assistant/sample.py)
         try:
-            res = rt.routines.execute(r, live.kickoff, trigger="owner", model=live.model, driver=driver,
+            res = rt.routines.execute(r, live.kickoff, trigger=trigger, model=live.model, driver=driver,
                                       on_call=lambda t, a: self._doing(live, describe_call(t, a)),
                                       on_result=lambda t, ok, err, ids: self._doing(live, None),
                                       on_text=lambda text: self._text(live, text), stop=live.stop)

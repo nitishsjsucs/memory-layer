@@ -500,7 +500,7 @@ def cmd_workflows(args) -> int:
         else:  # record
             r = http.post(f"{base}/v1/demo/workflows/record", headers=headers, json={"model": args.model or "opus"}, timeout=10)
         if r.status_code == 404:
-            print("That needs the sandbox: start it with `memoryd dev --week`.", file=sys.stderr)
+            print("That needs the sandbox: start it with `memoryd dev`.", file=sys.stderr)
             return 2
         r.raise_for_status()
         run = _follow(base, headers, http)
@@ -829,7 +829,7 @@ def main(argv: list[str] | None = None) -> int:
 
     sp = sub.add_parser("workflows", help="run, follow, stop or record Memory Layer's workflow agents (on a running memoryd)")
     sp.add_argument("action", choices=["status", "run", "stop", "record", "replay"],
-                    help="record and replay need the sandbox (memoryd dev --week)")
+                    help="record and replay need the sandbox (memoryd dev)")
     sp.add_argument("--model", choices=["sonnet", "opus", "haiku"], help="Claude model for the agents (record defaults to opus)")
     sp.add_argument("--pace", type=float, default=0.0, help="replay: seconds between tool calls")
     sp.add_argument("--no-drafts", action="store_true", help="record: skip drafting skills and guides")

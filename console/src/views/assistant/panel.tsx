@@ -94,6 +94,7 @@ function Dock() {
   return (
     <aside
       id={PANEL_ID}
+      data-tour="assistant-panel"
       aria-labelledby="assistant-title"
       onKeyDown={onKeyDown}
       style={{ width: p.width, maxWidth: "100vw" }}

@@ -350,6 +350,12 @@ function Turn({ turn, chat }: { turn: AssistantTurn; chat: AssistantChat }) {
             {turn.stopping ? "Stopping…" : (turn.doing ?? (turn.answer ? "Writing…" : "Thinking…"))}
           </p>
         )}
+        {turn.sample && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Pill tone="muted">Sample answer</Pill>
+            <span className="text-xs text-muted-foreground">Written by hand for the sandbox; its reads below are real.</span>
+          </div>
+        )}
         {ended && (
           <div className="flex flex-wrap items-center gap-2">
             <Pill tone={ended.tone}>{ended.text}</Pill>
@@ -398,7 +404,7 @@ function TurnFooter({ turn, chatId }: { turn: AssistantTurn; chatId: string }) {
             ? `Read ${read.moments} ${read.moments === 1 ? "moment" : "moments"} · ${read.receipts} ${read.receipts === 1 ? "receipt" : "receipts"}`
             : `What this turn read (${turn.receipts.length} ${turn.receipts.length === 1 ? "receipt" : "receipts"})`}
         </button>
-        <span>{cost ?? "Cost not reported"}</span>
+        <span>{turn.sample ? "No model was used" : (cost ?? "Cost not reported")}</span>
         {turn.finished_at && <time dateTime={turn.finished_at}>{fmtTime(turn.finished_at)}</time>}
       </div>
       {open && <ReadList id={id} turnId={turn.id} chatId={chatId} />}
@@ -442,7 +448,9 @@ function ReadList({ id, turnId, chatId }: { id: string; turnId: string; chatId: 
             <a href={href("/receipts", { seq: String(r.seq) })} className="font-medium text-primary underline underline-offset-2">
               Receipt {r.seq}
             </a>
-            <span className="min-w-0 flex-1 truncate">{TOOL_LABEL[r.tool] ?? r.tool}</span>
+            <span className="min-w-0 flex-1 truncate">
+              {r.tool === "assistant_turn" && r.sent_to_model === false ? "Not sent to a model: a sample turn" : (TOOL_LABEL[r.tool] ?? r.tool)}
+            </span>
             <DecisionBadge decision={r.decision} />
             <span className="w-full text-muted-foreground">
               {r.released.length} {r.released.length === 1 ? "moment" : "moments"}

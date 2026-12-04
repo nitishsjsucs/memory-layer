@@ -29,8 +29,9 @@ The promises, as they apply here:
   withdrawal that cannot reach an unmounted folder is kept as a content-free pending entry and retried on the next
   scan or share.
 - A note shared from a draft (source `draft`) keeps, in its record, the moments the draft's bullets cite when it is
-  shared, so Forget of a range one of them is in, or an exclusion or retention that removes one, withdraws the note as
-  it withdraws a workflow; the citations never leave the machine.
+  shared, so Forget of a range one of them is in, or an exclusion that removes one, withdraws the note as it withdraws
+  a workflow (retention keeps it: expiry only ends verbatim memory, see `_reconcile_shared`); the citations never leave
+  the machine.
 - A shared item whose source changes (an agent rewrote the workflow, the owner edited it or marked it not reviewed)
   stays shared at the version the owner reviewed and shared; `shared()` marks it "changed since you shared it", and
   nothing new is published until the owner reviews it and shares it again.
@@ -868,6 +869,26 @@ class TeamService:
                 return None
             outs = [self._withdraw(i, r, "owner_forget", pending_ok=True) for i, r in hits]
             return {"withdrawn": sum(1 for o in outs if o["folder_written"]), "pending": sum(1 for o in outs if not o["folder_written"])}
+
+    def forget_preview(self, start: datetime, end: datetime, workflow_ids: set[str], doomed: set[str]) -> list[dict]:
+        """The shared items Forget of [start, end] would withdraw, changing nothing: an item that cited a time in the
+        range, one whose source workflow the preview says loses evidence (`workflow_ids`), and a note citing a moment
+        about to be deleted (`doomed`: the refs, merged aliases included). Forget also withdraws an item whose source
+        loses only prose the range held; which words go is not previewed (see console_views.forget_preview)."""
+        if not self.shared_path.exists():
+            return []
+        names = {sid: st.get("name") for sid, st in self._state()["spaces"].items()}
+        titles = {s["id"]: s.get("title") for s in self.shared()}
+        out = []
+        for iid, r in self._shared()["items"].items():
+            src = r.get("source") or {}
+            hit = (any((t := _parse(ts)) is not None and start <= t <= end for ts in r.get("timestamps") or [])
+                   or (src.get("kind") in ("workflow", "skill") and src.get("id") in workflow_ids)
+                   or any(x in doomed for x in r.get("refs") or []))
+            if hit:
+                out.append({"id": iid, "kind": r["kind"], "title": titles.get(iid),
+                            "space": names.get(r["space"]) or r["space"]})
+        return sorted(out, key=lambda x: (x["kind"], x["title"] or "", x["id"]))
 
     def _note_lost(self, rec: dict) -> bool:
         """A note shared from a draft cites a moment the index no longer holds: Forget reached it through a merged

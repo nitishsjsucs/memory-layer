@@ -18,7 +18,9 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 
@@ -101,13 +103,22 @@ class _Stack:
         self.env.pop("MEMORYLAYER_POLICY", None)
         self.procs: list[subprocess.Popen] = []
         self.log = log
+        self._err: deque[bytes] = deque(maxlen=200)  # the last lines memoryd wrote to stderr, for the error on exit
+        self._drain: threading.Thread | None = None
 
     def start(self) -> None:
-        self.procs = [
-            subprocess.Popen([sys.executable, "-m", "memoryd", "fixture-capture", "--port", str(self.cap_port), "--key", self.key]
-                             + (["--week"] if self.week else []), env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
-            subprocess.Popen([sys.executable, "-m", "memoryd", "serve", "--log-level", "warning"], env=self.env, stdout=self.log, stderr=subprocess.PIPE),
-        ]
+        capture = subprocess.Popen([sys.executable, "-m", "memoryd", "fixture-capture", "--port", str(self.cap_port),
+                                    "--key", self.key] + (["--week"] if self.week else []), env=self.env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        serve = subprocess.Popen([sys.executable, "-m", "memoryd", "serve", "--log-level", "warning"], env=self.env,
+                                 stdout=self.log, stderr=subprocess.PIPE)
+        self.procs = [capture, serve]
+        # Read memoryd's stderr for as long as it runs. A pipe nobody reads fills up (64 KB), and memoryd then blocks in
+        # its next log call while holding the logging lock, and with it whatever lock that thread held: the sandbox
+        # stopped answering after a few dozen guided-demo resets that way. Only the tail is kept, for the exit message.
+        self._drain = threading.Thread(target=_drain, args=(serve.stderr, self._err), name="memoryd-stderr",
+                                       daemon=True)
+        self._drain.start()
         _wait(f"http://127.0.0.1:{self.cap_port}/health")
         _wait(f"http://127.0.0.1:{self.ml_port}/health")
         self.console = (self.home / "run" / "console.token").read_text().strip()
@@ -136,9 +147,20 @@ class _Stack:
                 p.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 p.kill()
-        if len(self.procs) > 1 and self.procs[1].returncode not in (0, -15, None) and self.procs[1].stderr:
-            return self.procs[1].stderr.read().decode(errors="replace").strip()
+        if self._drain is not None:
+            self._drain.join(timeout=2)  # the pipe closes when memoryd exits; the tail is complete after this
+        if len(self.procs) > 1 and self.procs[1].returncode not in (0, -15, None):
+            return b"".join(self._err).decode(errors="replace").strip()
         return ""
+
+
+def _drain(stream, tail: deque) -> None:
+    """Read a child's output to its end, keeping only the last lines in `tail`."""
+    try:
+        for line in iter(stream.readline, b""):
+            tail.append(line)
+    finally:
+        stream.close()
 
 
 def run_demo(keep: bool = False, retrieval: str = "index") -> int:

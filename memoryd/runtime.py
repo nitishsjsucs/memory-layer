@@ -85,6 +85,9 @@ class Runtime:
     events: EventBus = field(default_factory=EventBus)  # change signals for the console; never content
     stores: StoreRegistry = field(default_factory=StoreRegistry)  # every store derived from memory, and how to forget it
     team: object = None  # team.TeamService: team spaces, the team library and what the owner shared
+    skills: object = None  # skills.SkillLearning: learned skill drafts and the learner's tools
+    automations: object = None  # automate.AutomationService: proposals, approved automations and their results
+    assistant: object = None  # assistant.Assistant: the owner's assistant and its conversations
     _owner_words: list = field(default_factory=list)  # one Forget's owner_words, handed from the workflows store to forget()
 
     def reconcile_capture(self) -> dict:
@@ -257,7 +260,8 @@ class Runtime:
         return self.agents.run_now("record", record=self.WORKFLOW_RECORDING)
 
     def demo_reset(self) -> dict:
-        """Put the sandbox back to the start of the demo: the full sample day, an empty receipt log, nothing paused."""
+        """Put the sandbox back to the start of the demo: the full sample day, an empty receipt log, nothing paused, and
+        every store the guided demo writes to as it was when the sandbox first started (`_demo_reset_stores`)."""
         import httpx as _httpx
 
         try:
@@ -267,6 +271,7 @@ class Runtime:
             self.capture._http.post("/fixture/reset").raise_for_status()
         except _httpx.HTTPError as e:
             raise ValueError(f"sample capture service unreachable: {e}") from e
+        self._demo_reset_stores()
         with self._ingest_lock:
             with self.index.db.tx(immediate=True) as c:
                 for t in ("chunk_vecs", "chunks", "merged_refs", "moments", "cursors", "meta"):
@@ -282,6 +287,49 @@ class Runtime:
                 (self.catalog.dir / f).unlink(missing_ok=True)
         self.reconcile_capture()
         return self.ingest_now()
+
+    def _demo_reset_stores(self) -> None:
+        """The sandbox's fresh start for the stores the demo writes to besides the index, the ledger and the catalog:
+        every running routine and answer is stopped; approved automations are deleted (their routines, clients and
+        grants) and proposals dropped; learned skills and the sandbox's own install folder (`<home>/agent-home`) go;
+        the assistant's conversations go and it is switched off; the routines' log is emptied; the team state, the
+        sample teammates and the sample space folder are removed and built again from fixtures/team_sample.json, as on
+        the sandbox's first start (before the ledger is emptied, so the log starts empty). Sandbox only: a real memoryd
+        has no reset."""
+        import shutil as _shutil
+
+        if not getattr(self.settings, "demo", False):
+            raise ValueError("reset only works in the sandbox (memoryd dev)")
+        home = Path(self.settings.home)
+        if self.assistant is not None:
+            self.assistant.stop(wait=True)
+        if self.routines is not None:
+            self.routines.stop_all()
+        auto = getattr(self, "automations", None)
+        if auto is not None:
+            for aid in auto.ids():
+                auto.delete(aid)
+            auto.proposals_path.unlink(missing_ok=True)
+            auto._submitted.clear()
+            auto._finder_run = None
+        skills = getattr(self, "skills", None)
+        if skills is not None:
+            skills.store.clear()
+            skills._runs.clear()
+        _shutil.rmtree(home / "agent-home", ignore_errors=True)  # where Install writes in the sandbox (skill_home)
+        if self.assistant is not None:
+            self.assistant.delete_all()
+            r = self.assistant.routine()
+            if r is not None and self.routines is not None:  # the guided demo switches it on from its panel
+                self.routines.configure(r.switch, on=False)
+        if self.routines is not None:
+            self.routines.log.reset()
+        if self.team is not None:
+            from .team.sandbox import ensure_team
+
+            for d in (self.team.dir, home / "sandbox-team", home / "team-space"):
+                _shutil.rmtree(d, ignore_errors=True)
+            ensure_team(self)
 
     def demo_verify_tampered(self) -> dict:
         """Sandbox only: change one quote in a copy of a saved workflow and run memoryd's publish check on the copy, with

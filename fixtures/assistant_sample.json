@@ -1,0 +1,17 @@
+{
+  "made": "by_hand",
+  "description": "Sandbox only. A hand-written sample turn of the owner's assistant (routine assistant) on the sample week of fixtures/work_week.json. Not recorded from a model: POST /v1/demo/assistant/ask replays it through the routines board with a scripted driver (memoryd/assistant/sample.py). The call below is made through the gate with the run's own token, so its decision, scope and receipt are real; the answer is written by hand from what that read returns, and nothing is sent to a model.",
+  "question": "What did finance decide about refunds when the charge includes shipping?",
+  "calls": [
+    {
+      "tool": "search_memory",
+      "args": {
+        "purpose": "owner_assistant",
+        "query": "refund shipping keep",
+        "time_range": "last_7d",
+        "limit": 5
+      }
+    }
+  ],
+  "answer": "Finance said to refund in part and keep the shipping.\n\nFor ORD-20937 the charge was $139.00 against an order total of $129.00, the difference being shipping. You asked in #finance whether to refund in full or in part, and Priya answered \"partial, keep shipping\". The refunds policy draft in Notion says the same: partial refunds keep shipping unless the item arrived damaged. Your calendar has a refunds policy review with Priya at 16:00 today, with shipping on the agenda.\n\n(A sample answer, written by hand for the sandbox: nothing was sent to a model. The search it made was real, with its own receipt: open what this turn read.)"
+}
