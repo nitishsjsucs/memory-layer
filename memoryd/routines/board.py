@@ -144,7 +144,7 @@ class Routines:
         if on is False and not seed:
             self._switched_off(switch)
         if on is not None and not seed and on != was_on:
-            self._publish(switch, "on" if on else "off")
+            self.publish(switch, "on" if on else "off")
         return dict(sw)
 
     def _switched_off(self, switch: str) -> None:
@@ -194,7 +194,7 @@ class Routines:
                              started_at=iso(self.clock()), cycle=cycle)
         with self._lock:
             self._active[routine.id] = _Active(routine.id, stop, rec["id"], threading.current_thread())
-        self._publish(routine.id, "running")
+        self.publish(routine.id, "running")
         args_of: list[tuple[str, dict]] = []
 
         def _call(tool, args):
@@ -224,7 +224,7 @@ class Routines:
                 self._active.pop(routine.id, None)
             self.log.finish(rec, ended, iso(self.clock()), text=res.text if res else None, cost=res.cost if res else None,
                             error=res.error if res else None)
-            self._publish(routine.id, ended)
+            self.publish(routine.id, ended)
 
     # ---------------------------------------------------------------- the owner's buttons
     def start(self, rid: str, trigger: str = "manual", *, kickoff: str | None = None, driver=None) -> dict:
@@ -356,8 +356,22 @@ class Routines:
             except Exception:  # keep serving
                 pass
 
+    # ---------------------------------------------------------------- Forget (the log is a registered store)
+    def forget_range(self, start, end) -> int | None:
+        """Forget reaches the log whatever the range: a label or a closing note does not say which moments it came from,
+        so every record is scrubbed (Runtime.forget has already stopped what was running)."""
+        return self.log.forget() or None
+
+    def reconcile(self, reason: str) -> int | None:
+        """A new exclusion is treated like Forget: a running routine may hold the excluded text in its context, so it is
+        stopped, and the log is scrubbed. Expiry only ends how long verbatim memory is kept; the log is left as it is."""
+        if reason != "excluded":
+            return None
+        self.stop_all()
+        return self.log.forget() or None
+
     # ---------------------------------------------------------------- views
-    def _publish(self, routine: str, state: str) -> None:
+    def publish(self, routine: str, state: str) -> None:
         if self.events is not None:
             self.events.publish("routine", routine=routine, state=state)
 

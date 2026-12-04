@@ -21,7 +21,8 @@ from memoryd.runtime import build_runtime
 from memoryd.server import build_app
 from memoryd.workflows import workspace as wsm
 from memoryd.workflows.activity import sessions
-from memoryd.workflows.agents import NAMES, ReplayDriver, call_tool, client_id, load_recording, returned_ids
+from memoryd.routines import Outcome
+from memoryd.workflows.agents import NAMES, ReplayDriver, call_tool, client_id, load_recording, returned_ids, task_of
 from memoryd.workflows.evidence import contains_quote
 from memoryd.workflows.catalog import WorkflowCatalog
 from memoryd.workflows.release import NOT_REVIEWED_NOTE, PARTIAL_NOTE
@@ -487,7 +488,7 @@ def test_forget_removes_the_range_from_the_catalog(published):
 
 # ---------------------------------------------------------------------------------------------- record and replay
 class ScriptedDriver:
-    """Plays the scripted cycle through WorkflowAgents, one role per run, like the Claude Code driver."""
+    """Plays the scripted cycle through WorkflowAgents, one role per run, as a routines driver (no process)."""
 
     name = "scripted"
 
@@ -497,20 +498,19 @@ class ScriptedDriver:
     def available(self):
         return None
 
-    def kill(self):
-        pass
+    def run(self, s):
+        task = task_of(s.routine)
 
-    def run(self, task, token, now, on_call, on_result, stop):
         def call(tool, args):
-            on_call(tool, args)
-            out = call_tool(self.rt.gate, token, tool, args)
+            s.on_call(tool, args)
+            out = call_tool(self.rt.gate, s.token, tool, args)
             ok = not (isinstance(out, dict) and (out.get("ok") is False or out.get("decision") in ("deny", "error")))
-            on_result(tool, ok, out.get("error") if isinstance(out, dict) else None, returned_ids(out) if ok else {})
+            s.on_result(tool, ok, out.get("error") if isinstance(out, dict) else None, returned_ids(out) if ok else {})
             return out
 
-        a = Agent(self.rt, task, lambda t, x: call(t, x), tok=token)
+        a = Agent(self.rt, task, lambda t, x: call(t, x), tok=s.token)
         ROLES[task](a)
-        return {"status": "ok", "final": f"{task} done"}
+        return Outcome("finished", f"{task} done")
 
 
 def _discover(a):
@@ -584,7 +584,7 @@ def test_recordings_keep_only_content_free_activity_labels(rt):
     labels = " ".join(e["label"] for e in st["activity"])
     assert "Proposing “refund” → deepen" in labels and "Reading the activity overview" in labels
     assert "ORD-" not in labels and "Dana" not in labels
-    saved = json.loads((rt.agents.state_path).read_text())
+    saved = json.loads(rt.routines.log.path.read_text())
     assert "ORD-" not in json.dumps(saved)
 
 
@@ -601,7 +601,7 @@ def test_forget_also_clears_what_the_agents_kept(rt):
     out = rt.forget(at(-4, "00:00:00"), at(-4, "23:59:59"))
     assert out["index"]["workflow_citations"]["skill_drafts"] == 1
     assert rt.drafts.skill(w["id"]) is None and not rt.catalog.workspace()["cycle"]["notes"]
-    saved = rt.agents.state_path.read_text()
+    saved = rt.routines.log.path.read_text()
     assert "ORD-20911" not in saved and "review done" not in saved and "\"detail\"" not in saved and "“" not in saved
     labels = [e["label"] for e in rt.agents.state.activity]
     assert "Searching memory" in labels and "Proposing a draft → deepen" in labels
@@ -686,9 +686,10 @@ MACHINE_IDS = re.compile(rb"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 
 
 def leaks(rt, *markers: str) -> dict:
-    """Every file under the workflows folder, byte for byte: which markers it still holds (raw or JSON-escaped)."""
+    """Every file under the workflows and routines folders, byte for byte: which markers it still holds (raw or
+    JSON-escaped)."""
     found = {}
-    for path in sorted((rt.settings.home / "workflows").rglob("*")):
+    for path in sorted([*(rt.settings.home / "workflows").rglob("*"), *(rt.settings.home / "routines").rglob("*")]):
         if path.is_file():
             raw = MACHINE_IDS.sub(b"<id>", path.read_bytes())
             hit = [m for m in markers if m.encode() in raw or json.dumps(m)[1:-1].encode() in raw]
@@ -711,7 +712,7 @@ def test_a_new_exclusion_purges_what_the_workflows_took_from_it(tmp_path, monkey
     tok = outside_agent(rt)
     assert rt.gate.find_workflows(tok, WF)["items"]
     markers = ("succeeded", "pending to card", "Payments — Stripe", "dashboard.stripe.com")  # text, text, window title, URL
-    assert {"catalog.json", "catalog.backup.json", "skill-drafts.json", "guides.json", "last-run.json"} <= leaks(rt, *markers).keys()
+    assert {"catalog.json", "catalog.backup.json", "skill-drafts.json", "guides.json", "runs.json"} <= leaks(rt, *markers).keys()
 
     edit_policy(rt, "      - venmo.com\n", "      - venmo.com\n      - stripe.com\n")
     rep = rt.ingest_now()
@@ -773,7 +774,7 @@ def test_forget_removes_the_range_from_every_workflow_file(tmp_path, monkeypatch
     rt = make_rt(tmp_path)
     wid = copied_everywhere(rt, "ORD-20911 refund")
     markers = ("ORD-20911", "#4801", "Order ORD-20911 — Orbit Admin", "Dana Kim")
-    assert {"catalog.json", "catalog.backup.json", "skill-drafts.json", "last-run.json"} <= leaks(rt, *markers).keys()
+    assert {"catalog.json", "catalog.backup.json", "skill-drafts.json", "runs.json"} <= leaks(rt, *markers).keys()
 
     out = rt.forget(at(-4, "00:00:00"), at(-4, "23:59:59"))
     assert leaks(rt, *markers) == {}
