@@ -1,22 +1,74 @@
-import { useState } from "react"
-import { MessageSquareText } from "lucide-react"
+import { useCallback, useRef, useState } from "react"
+import { MessageSquareText, Mic, Undo2 } from "lucide-react"
 import { api, type CatalogWorkflow } from "@/lib/api"
+import type { VoiceFill } from "@/lib/api/voice"
 import { runAction, useConnection } from "@/lib/app-data"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { SectionLabel } from "@/components/bits"
+import { VoiceAnswers } from "./voice"
 
 /** memoryd appends the owner's answers to their correction under this line. */
 const ANSWERS_HEADER = "Workflow answers (user supplied):"
 
+/** An answer that came from the owner's voice: the words memoryd found it in, and what the box held before. */
+interface VoiceMark {
+  quote: string
+  before: string
+}
+
 export function Questions({ w, onChanged }: { w: CatalogWorkflow; onChanged: () => void }) {
   const { online } = useConnection()
   const [answers, setAnswers] = useState<Record<string, string>>({})
+  const [voice, setVoice] = useState<Record<string, VoiceMark>>({})
+  const [voiceRound, setVoiceRound] = useState(0) // a new round drops the last transcript (after Save)
   const [note, setNote] = useState("")
   const [base, answered] = (w.userCorrection ?? "").split(ANSWERS_HEADER)
   const questions = w.openQuestions
   const filled = Object.entries(answers).filter(([, a]) => a.trim())
+  const current = useRef({ answers, voice })
+  current.current = { answers, voice }
+
+  // Voice may fill a box that is empty or that voice filled; never one the owner typed in.
+  const askable = questions.filter((q) => !(answers[q] ?? "").trim() || voice[q])
+
+  const applyVoice = useCallback((fill: VoiceFill): number => {
+    const { answers: now, voice: marks } = current.current
+    const nextAnswers = { ...now }
+    const nextMarks = { ...marks }
+    let placed = 0
+    for (const a of fill.answers) {
+      if ((now[a.question] ?? "").trim() && !marks[a.question]) continue // typed while memoryd was matching: theirs wins
+      nextMarks[a.question] = { quote: a.quote, before: marks[a.question]?.before ?? now[a.question] ?? "" }
+      nextAnswers[a.question] = a.answer
+      placed++
+    }
+    setAnswers(nextAnswers)
+    setVoice(nextMarks)
+    return placed
+  }, [])
+
+  const undoVoice = (qs: string[]) => {
+    const next = { ...answers }
+    const marks = { ...voice }
+    for (const q of qs) {
+      if (!marks[q]) continue
+      next[q] = marks[q].before
+      delete marks[q]
+    }
+    setAnswers(next)
+    setVoice(marks)
+  }
+
+  const type = (q: string, value: string) => {
+    setAnswers({ ...answers, [q]: value })
+    if (voice[q]) {
+      const marks = { ...voice }
+      delete marks[q] // edited by hand: the owner's own answer now
+      setVoice(marks)
+    }
+  }
+
   const submit = async () => {
     const r = await runAction(
       () => api.correctWorkflow(w.id, note.trim() || null, filled.map(([question, answer]) => ({ question, answer }))),
@@ -24,6 +76,8 @@ export function Questions({ w, onChanged }: { w: CatalogWorkflow; onChanged: () 
     )
     if (r) {
       setAnswers({})
+      setVoice({})
+      setVoiceRound((n) => n + 1)
       setNote("")
       onChanged()
     }
@@ -40,16 +94,40 @@ export function Questions({ w, onChanged }: { w: CatalogWorkflow; onChanged: () 
               <p id={`wf-q-${i}`} className="flex items-start gap-1.5 text-[12.5px]">
                 <MessageSquareText className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden /> {q}
               </p>
-              <Input
+              <Textarea
                 value={answers[q] ?? ""}
-                onChange={(e) => setAnswers({ ...answers, [q]: e.target.value })}
+                onChange={(e) => type(q, e.target.value)}
                 placeholder="Your answer"
+                rows={1}
                 aria-labelledby={`wf-q-${i}`}
-                className="ml-5 h-8 w-[calc(100%-1.25rem)] text-[12.5px]"
+                aria-describedby={voice[q] ? `wf-q-${i}-voice` : undefined}
+                className="ml-5 min-h-8 w-[calc(100%-1.25rem)] py-1.5 text-[12.5px] md:text-[12.5px]"
               />
+              {voice[q] && (
+                <div id={`wf-q-${i}-voice`} className="ml-5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                  <span className="inline-flex items-center gap-1 rounded-full border border-ok-bd bg-ok-bg px-2 py-0.5 font-medium text-ok-fg">
+                    <Mic className="size-3" aria-hidden /> Filled from voice
+                  </span>
+                  <span className="min-w-0 text-muted-foreground">
+                    from your words: <q className="text-foreground">{voice[q].quote}</q>
+                  </span>
+                  <Button size="xs" variant="ghost" aria-label={`Undo the voice answer to: ${q}`} onClick={() => undoVoice([q])}>
+                    <Undo2 aria-hidden /> Undo
+                  </Button>
+                </div>
+              )}
             </li>
           ))}
         </ul>
+      )}
+      {questions.length > 0 && (
+        <VoiceAnswers
+          key={voiceRound}
+          workflowId={w.id}
+          askable={askable}
+          apply={applyVoice}
+          discard={() => undoVoice(Object.keys(voice))}
+        />
       )}
       <Textarea
         value={note}

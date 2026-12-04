@@ -1,0 +1,24 @@
+{
+  "_about": "Sandbox only. The sample capture service answers every transcription request with this invented transcript, and the sandbox's recorded fill stands in for the model when that transcript is filled into the refund workflow's open questions. The transcript answers two of the three questions and adds something unrelated. The recorded fill also proposes one answer whose quote is not in the transcript, on purpose, so the sandbox shows memoryd dropping it.",
+  "transcript": "Sample transcript, invented for the Memory Layer sandbox. Okay, about the refund questions. The Notion rule is live now, it's not a draft anymore. Partial refunds keep the shipping unless the item arrived damaged, and I don't ask finance about those anymore. After I reply to the customer I close the ticket and tag it refunded. Oh, and I still need to book the team lunch for Friday.",
+  "workflow_title": "Handle a customer refund request",
+  "fill": {
+    "answers": [
+      {
+        "question": "Is the Notion 'Refunds policy draft' rule ('partial refunds keep shipping unless the item arrived damaged') now applied without asking #finance, or is it still only a draft?",
+        "answer": "It is live, not a draft: partial refunds keep the shipping unless the item arrived damaged, and #finance is no longer asked.",
+        "quote": "The Notion rule is live now, it's not a draft anymore."
+      },
+      {
+        "question": "Is a ticket closed or tagged after the reply? Not captured.",
+        "answer": "Yes. After replying to the customer, the ticket is closed and tagged refunded.",
+        "quote": "After I reply to the customer I close the ticket and tag it refunded."
+      },
+      {
+        "question": "Are refunds ever denied, or are non-card payments handled differently? Neither was observed.",
+        "answer": "Refunds are never denied.",
+        "quote": "I never deny a refund."
+      }
+    ]
+  }
+}

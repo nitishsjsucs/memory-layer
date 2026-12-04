@@ -599,6 +599,64 @@ ingest pass, in the main file, every saved version, the backup and the agents' w
   has nothing left to release. Variable examples and suggestions whose moments expired are deleted; the variables keep
   their names, descriptions and references.
 
+### Voice answers (the owner speaks instead of typing)
+
+The questions panel's "Answer with voice" records in the console (the browser's own recorder, at most 120 seconds; the
+microphone is asked for only when the owner starts a recording and released when it stops), sends the recording
+here, and memoryd has the capture service on this Mac transcribe it. A second request maps the transcript onto the
+workflow's open questions with one model call (`ask`, Claude Haiku unless the request names another model), and memoryd
+keeps only the answers it can check. Nothing is saved: the console puts the answers in the question boxes, marked
+"Filled from voice" with the words they came from and Undo, and the owner's Save sends them through `correct` like
+typed answers. memoryd keeps no store for any of it; the transcript lives in the console window until Save or Discard.
+Code: `memoryd/voice.py`.
+
+`GET /v1/voice` → what the console shows before the first recording:
+
+```json
+{"available": true, "sample": false, "engine": {"name": "whisper-tiny", "local": true}, "notice": "Your recording goes …",
+ "problem": null, "code": null, "model": "haiku", "limits": {"seconds": 120, "bytes": 8388608, "transcript_chars": 24000}}
+```
+
+- `engine` is read from the capture service's own settings file (`<home>/capture/store.bin`, its
+  `settings.audioTranscriptionEngine`; nothing else in it is used): `local: true` for its on-device engines (whisper,
+  parakeet, qwen3-asr, or an OpenAI-compatible server on 127.0.0.1), `false` for a cloud engine, `null` with `why` when
+  memoryd cannot tell (no settings file, an encrypted one, an engine it does not know). `notice` says so in words.
+- `available: false` with `problem` (and `code`) when voice cannot work: `cloud_engine` (memoryd never sends a
+  recording to a capture service that transcribes in the cloud), `no_transcription` (transcription turned off, or the
+  capture service has no transcription route; checked by calling it with no file, so nothing is sent).
+- In the sandbox, `sample: true`: the sample capture service answers every recording with the same invented transcript.
+
+`POST /v1/voice/transcribe?workflow=<id>` with the recording as the body (`Content-Type: audio/webm|ogg|mp4|mpeg|wav|flac`,
+codec parameters allowed) → `{"transcript", "chars", "sample", "engine"}`. The recording is read into memory up to
+`limits.bytes` (8 MB; a larger upload is a `413` with code `too_large` and nothing is sent), handed to the capture
+service's `POST /v1/audio/transcriptions` as a multipart `file`, and dropped; memoryd never writes it to disk. Before it
+is sent, one receipt (tool `voice_transcribe`, client `owner`) records `audio: {"bytes", "type"}`, `engine` and
+`workflow_id`, never what was said. Errors are `{"error", "code"}`: `bad_type` 415, `empty` 400, `cloud_engine` 400,
+`no_transcription` 503 (no route, or the engine is not ready), `capture_unreachable` 502, `capture_key` 502,
+`transcription_failed` 502/504, `transcript_too_long` 400 (over 24,000 characters).
+
+`POST /v1/workflows/{id}/voice/fill` `{"transcript", "questions"?, "model"?}` → `{"answers": [{"question", "answer",
+"quote"}], "offered", "dropped": {"total", "reasons": {…}}, "questions", "masked", "recorded", "model", "receipt_id"}`.
+
+- `questions` limits the fill to some of the workflow's open questions (the console leaves out those the owner typed an
+  answer to); anything that is not one of the workflow's own open questions (`openQuestions`, as the panel shows them)
+  is not sent.
+- The transcript is masked with the policy's `ingest.redact` types before the model sees it, like memory (`masked`
+  counts what was masked).
+- memoryd keeps an answer only if its `question` is one of the questions sent and its `quote` is in the transcript as
+  sent (spacing, letter case and curly quotes aside, whole words only); at most one answer per question. Everything
+  else is dropped and counted under `dropped.reasons`: `not_an_open_question`, `quote_not_in_transcript`, `duplicate`,
+  `empty_answer`, `malformed`, `too_many`. A kept answer's `quote` is the transcript's own words.
+- `ask` writes the receipt before the model starts (tool `voice_fill`, client `owner`, `workflow_id`,
+  `workflow_revision`, `model`, `sent_to_model: true`): `released` lists every moment the workflow cites (its questions
+  are the agents' prose, written from them) at 0 characters, since no quote is sent, and `derived_from: {"workflow_id",
+  "references", "questions", "question_chars", "transcript_chars", "masked", "chars"}` gives the sizes sent. No text. A
+  failed model call is a `502` with code `fill_failed`; its receipt stays, since the text had left.
+- In the sandbox, the sample transcript filled into the workflow it was recorded for uses the recorded fill
+  (`fixtures/voice_sample.json`): `recorded: true`, and the receipt has `reason: "recorded_fill"`, `sent_to_model:
+  false`, an empty `released` and a `note` saying nothing was sent. The recorded fill proposes three answers; one quote
+  is deliberately not in the transcript, so the sandbox shows memoryd dropping it.
+
 ## Routines (Memory Layer's own agents)
 
 A routine is one of Memory Layer's own agents, declared once in a markdown file and run one way (`memoryd/routines/`).
@@ -769,3 +827,8 @@ ledger (receipts, consent, pause), and ingests again. It returns the ingest repo
 
 `POST /v1/demo/tamper` copies the ledger, flips one receipt's decision in the copy (the first refusal, else the first
 pending request), and verifies both: `{"edited_seq", "edited": "deny → allow", "copy": {"ok": false, "first_bad_seq", "detail"}, "original": {"ok": true, "count"}}`.
+
+`POST /v1/demo/voice/transcribe` `{"workflow_id"?, "questions"?}` (voice answers) sends a stand-in recording the whole
+way (receipt, sample capture service) and returns the sample transcript as `POST /v1/voice/transcribe` does; with
+`workflow_id` it is also filled (the recorded fill stands in for the model) and the answer gains `fill`. Nothing is saved.
+Against anything but the sample capture service it is a `400`.
