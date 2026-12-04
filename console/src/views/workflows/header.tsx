@@ -56,7 +56,7 @@ export function Header({ w, sharing, onChanged }: { w: CatalogWorkflow; sharing?
             rows={2}
             className="text-[12.5px]"
           />
-          <div className="grid gap-2 @xl/main:grid-cols-2">
+          <div className="grid grid-cols-1 gap-2 @xl/main:grid-cols-2">
             <label className="space-y-1 text-xs text-muted-foreground">
               Starts when
               <Input value={edit.trigger} onChange={(e) => setEdit({ ...edit, trigger: e.target.value })} className="h-8 text-[12.5px] text-foreground" />
@@ -105,7 +105,7 @@ export function Header({ w, sharing, onChanged }: { w: CatalogWorkflow; sharing?
               <Pencil aria-hidden />
             </Button>
           </div>
-          <div className="mt-3 grid gap-2 text-[12.5px] @xl/main:grid-cols-[1fr_auto_1fr] @xl/main:items-center">
+          <div className="mt-3 grid grid-cols-1 gap-2 text-[12.5px] @xl/main:grid-cols-[1fr_auto_1fr] @xl/main:items-center">
             <div className="rounded-lg border bg-background/60 px-3 py-2">
               <div className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Starts when</div>
               <VariableText text={w.trigger} field="trigger" />

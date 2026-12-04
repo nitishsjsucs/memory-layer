@@ -17,7 +17,9 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from ..control import bearer
+from ..control import bearer, typed_refusal
+from ..policy import PolicyLocked
+from ..routines.board import StartRefused
 from .replay import recorded
 from .service import ROUTINE
 
@@ -40,6 +42,8 @@ def register_skills(mcp, rt, console_token: str) -> None:
                         return JSONResponse({"error": "body must be a JSON object"}, status_code=400)
                 try:
                     result = await anyio.to_thread.run_sync(lambda: fn(request, body))
+                except (PolicyLocked, StartRefused) as e:
+                    return typed_refusal(e)
                 except KeyError as e:
                     return JSONResponse({"error": f"not found: {e.args[0]}"}, status_code=404)
                 except ValueError as e:

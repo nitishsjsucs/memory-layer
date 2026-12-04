@@ -43,7 +43,8 @@ export interface ConnectResult {
   }
 }
 
-/** Memory Layer's own agents (the workflow agents today). They are clients like any agent, but managed on Workflows. */
+/** Memory Layer's own agents (its workflow agents, skill learner, automations, assistant and team agents). They are
+ * clients like any agent, but each is managed on the screen of the feature it serves. */
 export function isOwnAgent(a: Pick<Agent, "kind">): boolean {
   return a.kind === "memory_layer"
 }
@@ -53,9 +54,17 @@ function normAgent(a: Agent): Agent {
   return { ...a, kind: a.kind ?? "agent", grants: a.grants ?? [], temporary: a.temporary ?? [], last_request: a.last_request ?? null }
 }
 
+export interface AgentList {
+  agents: Agent[]
+  /** The id prefixes memoryd reserves for Memory Layer's own agents (memoryd/own_agents.py), never a copy kept here. */
+  own_prefixes: string[]
+}
+
 export const agentsApi = {
   agents: () =>
-    request<{ agents: Agent[] }>("GET", "/v1/agents").then((d) => ({ agents: (d.agents ?? []).map(normAgent) })),
+    request<{ agents: Agent[]; own_prefixes?: string[] }>("GET", "/v1/agents").then(
+      (d): AgentList => ({ agents: (d.agents ?? []).map(normAgent), own_prefixes: d.own_prefixes ?? [] }),
+    ),
   connectAgent: (id: string, name: string) => request<ConnectResult>("POST", "/v1/agents", { id, name }),
   revokeAgent: (id: string) => request<{ revoked: boolean }>("DELETE", `/v1/agents/${enc(id)}`),
 }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import subprocess
 import sys
 import threading
@@ -12,31 +13,152 @@ from typing import Callable
 
 from .capture import CaptureClient, CaptureControl, CaptureError
 from .clients import ClientRegistry
+from .db import iso
 from .events import EventBus
 from .files import private_umask, secure_tree
 from .gate import Gate
 from .index import MemoryIndex
-from .ingest import Ingestor
+from .ingest import IngestReport, Ingestor
 from .ledger import Ledger
-from .policy import Policy, load_policy
+from .policy import Policy, PolicyError, PolicyLocked, load_policy
 from .retrieval import CapturePostFilter, IndexRetriever
 from .sampler import Sampler
 from .stores import StoreRegistry
 
 
-def policy_loader(path: Path) -> Callable[[], Policy]:
-    cache: dict = {}
-    lock = threading.Lock()
+log = logging.getLogger("memoryd")
 
-    def get() -> Policy:
-        mtime = path.stat().st_mtime
-        with lock:
-            if cache.get("mtime") != mtime:  # hot reload when policy.yaml changes
-                cache["policy"], cache["mtime"] = load_policy(path), mtime
-            return cache["policy"]
 
-    get()  # fail fast on an invalid policy
-    return get
+class PolicySource:
+    """The policy file as the running memoryd sees it: re-read whenever it changes, and never a reason to fail a request.
+
+    Calling it returns the policy in force. While the file is missing, unreadable or invalid, memoryd is *locked* and a
+    call raises PolicyLocked instead: the gate refuses every agent (reason policy_invalid, with a receipt), an ingest pass
+    stores nothing, and Memory Layer's own agents do not start. The owner's console keeps working; /v1/status says why.
+    The next valid read ends the locked state by itself.
+
+    Request handlers, the ingest loop, the schedule loop and the watcher call it at once. The file is stat()ed on every
+    call (cheap) and read only when its signature changed, under one lock, so every caller sees one consistent state, and
+    each change of state is noticed by exactly one caller: `on_change(state)` then runs once, outside the lock.
+    """
+
+    def __init__(self, path: Path, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+                 on_change: Callable[[dict], None] | None = None):
+        self.path = Path(path)
+        self.clock = clock
+        self.on_change = on_change
+        self._lock = threading.Lock()
+        self._sig: tuple | None = ()  # the file's stat signature at the last read; () before the first
+        self._policy: Policy | None = None  # in force; None while locked
+        self._last: Policy | None = None  # the last valid policy (the one in force when not locked)
+        self._error: str | None = None
+        self._since: datetime | None = None
+        self._told = False  # the first state seen is the one memoryd starts in, not a change: not announced
+        # Runs once, under the lock, before the first valid policy is served (an index upgrade deferred by a locked
+        # start: no agent call or ingest pass may see a valid policy before it has run).
+        self.before_first_valid: Callable[[Policy], None] | None = None
+
+    def _signature(self) -> tuple | None:
+        try:
+            st = self.path.stat()
+        except OSError:
+            return None
+        # ctime moves on chmod (a file made unreadable), ino on an atomic replace, mtime and size on an edit.
+        return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino, st.st_mode)
+
+    def refresh(self) -> bool:
+        """Re-read the file if it changed. Returns whether the state (valid or not, the error, the version) changed."""
+        sig = self._signature()
+        notify = None
+        with self._lock:
+            if sig == self._sig:  # unchanged, or still missing
+                return False
+            before = self._key()
+            try:
+                policy = load_policy(self.path)
+                if self._last is None and self.before_first_valid is not None:
+                    self.before_first_valid(policy)
+                    self.before_first_valid = None
+                self._policy = self._last = policy
+                self._error = self._since = None
+            except PolicyError as e:
+                self._fail(str(e))
+            except Exception as e:  # noqa: BLE001 - never a reason to fail a request; the owner is told
+                self._fail(f"the policy file could not be loaded ({type(e).__name__})")
+            self._sig = sig
+            if self._key() != before:
+                notify = self._state()
+        if notify is not None:
+            self._announce(notify, was_valid=before[0])
+        return notify is not None
+
+    def _fail(self, error: str) -> None:
+        if self._policy is not None or self._since is None:
+            self._since = self.clock()
+        self._policy, self._error = None, error
+
+    def _key(self) -> tuple:
+        return (self._policy is not None, self._error, self._last.sha256 if self._last else None)
+
+    def _announce(self, state: dict, was_valid: bool) -> None:
+        first, self._told = not self._told, True
+        if first:  # the state memoryd starts in, not a change: whoever starts it says so (`memoryd serve` prints it)
+            return
+        if state["valid"] and was_valid:  # an edit of a valid file into another valid one: not news at warning level
+            log.info("the policy file %s changed (version %s)", state["path"], state["version"])
+        elif state["valid"]:
+            log.warning("the policy file %s is valid again (version %s); agents are answered and ingest runs again",
+                        state["path"], state["version"])
+        else:
+            log.warning("the policy file %s has an error: %s. Locked: nothing is shared with agents, nothing new is "
+                        "stored, and Memory Layer's agents do not start until it is fixed", state["path"], state["error"])
+        if self.on_change is not None:
+            try:
+                self.on_change(state)
+            except Exception:  # noqa: BLE001 - a listener never changes the state
+                log.exception("a policy change listener failed")
+
+    def __call__(self) -> Policy:
+        self.refresh()
+        with self._lock:
+            if self._policy is not None:
+                return self._policy
+            raise PolicyLocked(self._state(), self._last)
+
+    @property
+    def locked(self) -> bool:
+        self.refresh()
+        with self._lock:
+            return self._policy is None
+
+    def last_valid(self) -> Policy | None:
+        """The policy in force, or while locked the last one that was (None when memoryd started locked). For owner views
+        that describe what is stored; never for deciding what an agent gets."""
+        self.refresh()
+        with self._lock:
+            return self._last
+
+    def state(self) -> dict:
+        self.refresh()
+        with self._lock:
+            return self._state()
+
+    def _state(self) -> dict:
+        """What /v1/status shows under `policy`. version and sha256 are the last valid policy's (null if none)."""
+        last = self._last
+        return {"valid": self._policy is not None, "path": str(self.path), "version": last.version if last else None,
+                "sha256": last.sha256[:12] if last else None, "error": self._error,
+                "since": iso(self._since)}
+
+
+def policy_loader(path: Path, clock: Callable[[], datetime] | None = None, *, locked_ok: bool = False) -> PolicySource:
+    """The running policy. Without `locked_ok` an invalid file fails here (one-shot commands that need the policy);
+    `memoryd serve` passes it, and starts locked instead, so the console can say why."""
+    source = PolicySource(path, clock or (lambda: datetime.now(timezone.utc)))
+    source.refresh()
+    if not locked_ok and source.locked:
+        raise PolicyError(source.state()["error"])
+    return source
 
 
 def macos_notifier(clients: ClientRegistry, policy: Callable[[], Policy]) -> Callable[[dict], None]:
@@ -86,6 +208,7 @@ class Runtime:
     stores: StoreRegistry = field(default_factory=StoreRegistry)  # every store derived from memory, and how to forget it
     team: object = None  # team.TeamService: team spaces, the team library and what the owner shared
     _owner_words: list = field(default_factory=list)  # one Forget's owner_words, handed from the workflows store to forget()
+    _locked_before: bool = False  # the policy file was invalid at the last change (see _policy_changed)
 
     def reconcile_capture(self) -> dict:
         """Make the capture service's recording match the pause switch.
@@ -196,11 +319,27 @@ class Runtime:
         return wf if any(wf.values()) else None
 
     def _retention_cutoff(self) -> datetime | None:
-        """Moments older than this have expired from the index (None when the policy keeps everything)."""
+        """Moments older than this have expired from the index (None when the policy keeps everything). While the policy
+        file is invalid, the last valid policy's retention: Forget must keep working, and nothing expires meanwhile."""
         from datetime import timedelta
 
-        days = self.policy().ingest.retention_days
+        pol = self.shown_policy()
+        days = pol.ingest.retention_days if pol else None
         return self.clock() - timedelta(days=days) if days else None
+
+    def shown_policy(self) -> Policy | None:
+        """The policy in force, or while the file is invalid the last valid one (None if memoryd started locked). For the
+        owner's views and Forget only; what an agent gets is always decided with the policy in force (`self.policy()`)."""
+        last = getattr(self.policy, "last_valid", None)
+        return last() if last is not None else self.policy()
+
+    def policy_state(self) -> dict:
+        """What /v1/status shows under `policy` (PolicySource.state)."""
+        state = getattr(self.policy, "state", None)
+        if state is not None:
+            return state()
+        pol = self.policy()
+        return {"valid": True, "path": pol.path, "version": pol.version, "sha256": pol.sha256[:12], "error": None, "since": None}
 
     # ---------------------------------------------------------------- guided demo (sandbox only: memoryd dev)
     DEMO_AGENTS = {"cursor", "claude_desktop"}
@@ -380,7 +519,12 @@ class Runtime:
         """One ingest pass under the ingest lock, then embedding outside it (so Forget never waits on the model).
         `embed_budget_s` bounds the embedding time; the background loop passes one, a one-off call embeds everything."""
         with self._ingest_lock:
-            rep = self.ingestor.run_once(embed=False).to_dict()
+            try:
+                rep = self.ingestor.run_once(embed=False).to_dict()
+            except PolicyLocked as e:  # nothing is fetched, purged or expired, and no cursor moves: caught up after the fix
+                rep = {**IngestReport().to_dict(), "stopped": "policy_invalid", "why": e.state.get("error")}
+                self.last_ingest = rep
+                return rep
             for reason, n in (("excluded", rep.get("purged")), ("expired", rep.get("expired"))):
                 if n:  # the index lost moments: what was derived from them is dropped or flagged
                     _, errors = self.stores.reconcile_all(reason)
@@ -420,8 +564,35 @@ class Runtime:
             if self._stop.wait(interval):
                 return
 
+    POLICY_WATCH_S = 2.0  # how soon a change to the policy file is noticed when nothing else reads it
+
+    def _policy_watch(self, interval: float) -> None:
+        """Notice a broken or fixed policy file within seconds, so the console's banner appears and clears by itself."""
+        while not self._stop.wait(interval):
+            try:
+                self.policy.refresh()
+            except Exception:  # noqa: BLE001 - keep watching
+                pass
+
+    def _policy_changed(self, state: dict) -> None:
+        """Once per change of the policy file's state (PolicySource.on_change): a content-free signal for the console.
+        Entering the locked state stops what Memory Layer's own agents are running, as Forget stops them (a workflow
+        cycle can be resumed); leaving it reloads their declarations against the fixed file's purposes."""
+        self.events.publish("policy", valid=state["valid"])
+        if self.routines is None:
+            return
+        if not state["valid"]:
+            threading.Thread(target=self.routines.stop_all, name="policy-locked", daemon=True).start()
+        elif self._locked_before:
+            pol = self.shown_policy()
+            if pol is not None:
+                self.routines.reload(pol.purposes)
+        self._locked_before = not state["valid"]
+
     def start_background(self) -> None:
         s = self.settings
+        if hasattr(self.policy, "refresh"):
+            threading.Thread(target=self._policy_watch, args=(self.POLICY_WATCH_S,), name="policy-watch", daemon=True).start()
         self.index.scrub_pending = True  # the first pass truncates any WAL a crash left behind
         if s.retrieval == "index" and s.ingest_interval > 0:
             threading.Thread(target=self._ingest_loop, args=(s.ingest_interval,), name="ingest", daemon=True).start()
@@ -438,11 +609,22 @@ class Runtime:
             self.routines.shutdown()
 
 
-def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capture: CaptureClient | None = None, notify: bool | None = None) -> Runtime:
+def _upgrade_index(ingestor: Ingestor, policy: Policy) -> None:
+    upgraded = ingestor.upgrade(policy)  # once, for an index written by an older memoryd
+    if upgraded:
+        done = "file rewritten" if upgraded["vacuumed"] else f"file not rewritten ({upgraded['error']}); retried next start"
+        print(f"memoryd: upgraded the index ({upgraded['moments_masked']} moments masked, {upgraded['labels']} chunk labels "
+              f"rebuilt, {done}) in {upgraded['seconds']} s", file=sys.stderr, flush=True)
+
+
+def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capture: CaptureClient | None = None, notify: bool | None = None,
+                  locked_ok: bool = False) -> Runtime:
+    """Everything memoryd runs on. An invalid policy file raises PolicyError, unless `locked_ok` (memoryd serve): then
+    memoryd starts locked (PolicySource) and the console says why."""
     clock = clock or (lambda: datetime.now(timezone.utc))
     private_umask()  # nothing created from here on is readable by other accounts
     secure_tree(settings.home, skip=("capture",))  # and old installs are fixed (the capture service's folder: 0700 only)
-    policy = policy_loader(settings.policy_path)
+    policy = policy_loader(settings.policy_path, clock, locked_ok=locked_ok)
     clients = ClientRegistry(settings.clients_path)
     index = MemoryIndex(settings.index_path)
     ledger = Ledger(settings.ledger_path)
@@ -456,12 +638,13 @@ def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capt
                 index=index if settings.retrieval == "index" else None,
                 on_consent_request=macos_notifier(clients, policy) if want_notify and sys.platform == "darwin" else None)
     ingestor = Ingestor(capture, index, policy, clock=clock, backfill_hours=settings.backfill_hours, embedder=embedder)
-    upgraded = ingestor.upgrade()  # once, for an index written by an older memoryd
-    if upgraded:
-        done = "file rewritten" if upgraded["vacuumed"] else f"file not rewritten ({upgraded['error']}); retried next start"
-        print(f"memoryd: upgraded the index ({upgraded['moments_masked']} moments masked, {done}) in {upgraded['seconds']} s",
-              file=sys.stderr, flush=True)
+    pol = policy.last_valid()
+    if pol is not None:
+        _upgrade_index(ingestor, pol)
+    else:  # masking old rows needs the file's ingest rules: done under the source's lock before a valid policy is served
+        policy.before_first_valid = lambda p: _upgrade_index(ingestor, p)
     rt = Runtime(settings, policy, clients, index, ledger, capture, ingestor, gate, Sampler.for_settings(settings.capture_url), clock)
+    rt._locked_before = pol is None
     # Change signals for the console, from the ledger itself, so every writer is covered (the gate, Forget, drafts, the
     # Control API, the CLI) and the gate holds no runtime. Ids and decisions only, never content.
     ledger.receipts.on_append = lambda r: rt.events.publish("receipt", receipt_seq=r["seq"], client_id=r.get("client_id"),
@@ -482,8 +665,14 @@ def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capt
     from .routines import Routines
 
     mcp_url = f"http://{settings.host}:{settings.port}/mcp"
-    rt.routines = Routines(settings.home, clients=clients, purposes=lambda: policy().purposes, mcp_url=mcp_url, clock=clock,
-                           events=rt.events, paused=lambda: ledger.pause.is_paused(clock()),
+    def purposes() -> dict | None:  # None while locked: declarations are checked against purposes once it is valid
+        try:
+            return policy().purposes
+        except PolicyLocked:
+            return None
+
+    rt.routines = Routines(settings.home, clients=clients, purposes=purposes, mcp_url=mcp_url, clock=clock,
+                           events=rt.events, paused=lambda: ledger.pause.is_paused(clock()), locked=lambda: policy.locked,
                            legacy_cycles={"workflows": settings.home / "workflows" / "last-run.json"})
     rt.agents = WorkflowAgents(rt, settings.home / "workflows", mcp_url,
                                notify=macos_banner if want_notify and sys.platform == "darwin" else None)
@@ -498,6 +687,9 @@ def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capt
     from .team import TeamService
 
     rt.team = TeamService.for_runtime(rt)
+    from .team.api import start_rule
+
+    rt.routines.require(start_rule)  # the team agents start only from their own screens, bound to what the owner picked
     # Shared items and library copies: Forget withdraws every shared item whose source cited the range.
     rt.stores.register("team", holds="memory", forget=rt.team.forget_range, reconcile=rt.team.reconcile, paths=rt.team.store_paths)
     # The routines' log: labels may quote a search query or a draft title, notes are the model's words.
@@ -546,4 +738,5 @@ def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capt
         from .team.sandbox import ensure_team
 
         ensure_team(rt)
+    policy.on_change = rt._policy_changed  # from here on, each change of the file's state is announced once
     return rt

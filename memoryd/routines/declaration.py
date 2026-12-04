@@ -151,8 +151,9 @@ def split_front_matter(text: str) -> tuple[dict, str]:
     return meta, text[end + 5:]
 
 
-def parse(path: Path, root: Root, *, registry=None, purposes: Iterable[str]) -> Routine:
-    """One routine file, validated in full. Raises RoutineError with the reason; returns nothing partial."""
+def parse(path: Path, root: Root, *, registry=None, purposes: Iterable[str] | None) -> Routine:
+    """One routine file, validated in full. Raises RoutineError with the reason; returns nothing partial. `purposes`
+    None: the policy file is invalid (memoryd is locked, nothing runs), so the purpose is checked once it is valid."""
     from ..tools import REGISTRY
 
     registry = registry or REGISTRY
@@ -173,7 +174,7 @@ def parse(path: Path, root: Root, *, registry=None, purposes: Iterable[str]) -> 
     if not isinstance(cid, str) or not _CLIENT.match(cid) or not is_own(cid):
         raise RoutineError(f"client_id {cid!r} is not one of Memory Layer's own agents (own_agents.py); a routine never "
                            "runs as an outside agent")
-    if not isinstance(purpose, str) or purpose not in set(purposes):
+    if not isinstance(purpose, str) or (purposes is not None and purpose not in set(purposes)):
         raise RoutineError(f"purpose {purpose!r} is not in the policy")
     tools = meta["tools"]
     if not isinstance(tools, list) or not tools or not all(isinstance(t, str) for t in tools) or len(set(tools)) != len(tools):
@@ -222,11 +223,11 @@ def parse(path: Path, root: Root, *, registry=None, purposes: Iterable[str]) -> 
                    description=(meta.get("description") or "").strip(), prompt_files=tuple(files))
 
 
-def load(roots: Iterable[Root], *, purposes: Iterable[str], registry=None) -> Loaded:
+def load(roots: Iterable[Root], *, purposes: Iterable[str] | None, registry=None) -> Loaded:
     """Every routine under the roots, in order. A routine id or client id already taken by an earlier file is refused
     (an owner's routine cannot replace a built-in one, and two routines never share a token); so is a group member whose
     schedule or default differs from the group's first member, because a group is switched and scheduled as one."""
-    purposes = set(purposes)
+    purposes = set(purposes) if purposes is not None else None
     out = Loaded()
     clients: dict[str, str] = {}
     for root in roots:

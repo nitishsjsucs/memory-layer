@@ -77,7 +77,7 @@ export function ProjectsView() {
                 <Unmatched names={o.unmatched} onAdd={setCreating} className="border-t px-4 py-3" />
               </div>
             ) : (
-              <div className="grid items-start gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
+              <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
                 <nav aria-label="Your projects" className="space-y-2">
                   <Button size="sm" variant="outline" className="w-full" disabled={!online} onClick={() => setCreating("")}>
                     <Plus aria-hidden /> New project

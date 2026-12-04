@@ -101,7 +101,7 @@ function LastScan({ r }: { r: ScanReport }) {
               </summary>
               <ul className="mt-1.5 space-y-1">
                 {s.rejected.map((x) => (
-                  <li key={x.file} className="grid gap-0.5 @xl/main:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] @xl/main:gap-3">
+                  <li key={x.file} className="grid grid-cols-1 gap-0.5 @xl/main:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] @xl/main:gap-3">
                     <code className="font-mono break-all text-muted-foreground">{x.file}</code>
                     <span>
                       <b className="font-medium">{CODE_LABEL[x.code] ?? x.code}:</b> {x.reason}

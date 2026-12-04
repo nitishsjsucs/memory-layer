@@ -94,8 +94,10 @@ def test_reserved_ids_cannot_be_connected_and_agents_say_whose_they_are(publishe
     for cid in ("workflow_review", "workflow_new_helper", "owner"):
         r = c.post("/v1/agents", json={"id": cid, "name": "Mine"})
         assert r.status_code == 400 and "reserved" in r.json()["error"]
-    kinds = {a["id"]: a["kind"] for a in c.get("/v1/agents").json()["agents"]}
+    listed = c.get("/v1/agents").json()
+    kinds = {a["id"]: a["kind"] for a in listed["agents"]}
     assert kinds["cursor"] == "agent" and kinds["workflow_review"] == "memory_layer"
+    assert listed["own_prefixes"] == ["workflow_", "ml_"]  # the Agents screen names them from here, not from a copy
 
 
 def test_receipt_filters_and_one_receipt(published):

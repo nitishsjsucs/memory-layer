@@ -175,6 +175,65 @@ def test_an_old_index_is_masked_and_scrubbed_once(tmp_path):
     assert idx.stats()["moments"] == 201 and idx.owner_search("API_KEY")[0] == 1  # the full-text index was rebuilt
 
 
+def _labels_out_of_step(idx) -> list:
+    """Chunks whose label is not their moment's, as ingest now writes it."""
+    from memoryd.index import label
+
+    rows = idx.db.conn().execute("SELECT c.meta, m.app, m.window, m.url, m.speaker FROM chunks c JOIN moments m ON m.id = c.moment_id")
+    return [r[0] for r in rows if r[0] != label(*r[1:])]
+
+
+def _fts_in_step(idx) -> bool:
+    try:  # the full-text index holds exactly the terms of the chunks' text and labels
+        idx.db.conn().execute("INSERT INTO chunks_fts(chunks_fts, rank) VALUES ('integrity-check', 1)")
+    except sqlite3.DatabaseError:
+        return False
+    return True
+
+
+MARKED_APP = "\u200eWhatsApp"  # an invisible direction mark before the name, as some apps report it
+
+
+def test_an_old_index_holding_a_label_with_an_invisible_mark_gets_every_label_rebuilt(tmp_path):
+    """An older memoryd's compact cleaned a moment's app name but left its chunks' label (and the full-text index) with the
+    direction mark. The upgrade rebuilds every chunk's label from its moment, so a search on the label finds it."""
+    path = tmp_path / "memory.sqlite"
+    idx = MemoryIndex(path)
+    rng = random.Random(2)
+    idx.add([filler(i, NOW - timedelta(minutes=i), rng) for i in range(20)], NOW)
+    idx.add([Moment("frame:8001", NOW - timedelta(hours=3), "screen", "Lunch at noon? " + " ".join(WORDS), app=MARKED_APP,
+                    window="Family chat")], NOW)
+    c = idx.db.conn()
+    assert c.execute("SELECT count(*) FROM chunks WHERE meta LIKE ?", (MARKED_APP + "%",)).fetchone()[0] >= 1
+    c.execute("UPDATE moments SET app = 'WhatsApp', app_lc = 'whatsapp' WHERE ref = 'frame:8001'")  # the old compact
+    c.execute("DELETE FROM meta WHERE key = 'storage_version'")  # the old format
+    assert len(_labels_out_of_step(idx)) >= 1
+    idx.db.close()
+
+    idx = MemoryIndex(path)
+    pol = load_policy(POLICY)
+    out = Ingestor(fixture_capture(), idx, lambda: pol).upgrade()
+    assert _labels_out_of_step(idx) == [] and _fts_in_step(idx)
+    assert out["labels"] >= 1 and out["vacuumed"] is True
+    assert not idx.db.conn().execute("SELECT count(*) FROM chunks WHERE instr(meta, char(8206))").fetchone()[0]
+    hits = idx.db.conn().execute("SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'meta:whatsapp'").fetchone()[0]
+    assert hits >= 1
+    assert idx.get_meta("storage_version") == "2"  # STORAGE_VERSION stays 2: the upgrade simply does more
+
+
+def test_compact_cleans_names_and_leaves_every_label_its_moments(tmp_path):
+    idx = MemoryIndex(tmp_path / "memory.sqlite")
+    base = " ".join(WORDS)
+    idx.add([Moment(f"frame:{9000 + i}", NOW - timedelta(minutes=30 - i), "screen", f"{base} line {i}", app=MARKED_APP,
+                    window="Family chat", url="https://web.whatsapp.com/") for i in range(3)], NOW)
+    assert _labels_out_of_step(idx) == []  # stored as reported: the mark is in the name and in the label
+    out = idx.compact()
+    names = {r[0] for r in idx.db.conn().execute("SELECT app FROM moments")}
+    assert names == {"WhatsApp"} and _labels_out_of_step(idx) == [] and _fts_in_step(idx)
+    assert out["labels_rebuilt"] >= 1 and out["moments_after"] <= out["moments_before"]
+    assert idx.compact()["labels_rebuilt"] == 0  # once consistent, compact changes no label
+
+
 def test_ingest_masks_every_stored_string():
     key = "ghp_" + "a" * 30
     m = Moment("frame:1", NOW, "screen", f"token {key}", app="Code", window=f"repo — {key}", speaker=f"{key}",

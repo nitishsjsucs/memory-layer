@@ -41,7 +41,9 @@ import httpx
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from .control import bearer
+from .control import bearer, typed_refusal
+from .policy import PolicyLocked
+from .routines.board import StartRefused
 from .db import iso
 from .redact import redact
 from .routines.declaration import MODELS
@@ -455,6 +457,8 @@ def register_voice(mcp, rt, console_token: str) -> None:
             return JSONResponse(await anyio.to_thread.run_sync(fn), headers=NO_STORE)
         except VoiceError as e:
             return JSONResponse(e.body(), status_code=e.status, headers=NO_STORE)
+        except (PolicyLocked, StartRefused) as e:
+            return typed_refusal(e)
         except KeyError as e:
             return JSONResponse({"error": f"not found: {e.args[0]}"}, status_code=404)
         except ValueError as e:

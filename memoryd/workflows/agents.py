@@ -305,7 +305,7 @@ class WorkflowAgents:
         with self.lock:
             if self.running():
                 return self.state.to_dict()
-            self.board.claim(GROUP)
+            self.board.claim(GROUP, trigger)  # the board's one check: not while paused or locked
             try:
                 s = self.settings()
                 self.stop_event.clear()

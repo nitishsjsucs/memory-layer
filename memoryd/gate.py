@@ -7,14 +7,15 @@ redaction), purpose-bound consent with an expiry, and scope compiled into the re
 
 Order of checks for a request:
 1. unknown or revoked agent       -> deny  unknown_client
-2. a tool for named clients only  -> deny  (the tool's own reason, e.g. not_a_workflow_agent)
-3. memory paused by the user      -> deny  paused
-4. purpose not in the catalogue   -> deny  purpose_unknown
-5. standing grant in policy.yaml  -> allow (grant = policy)
-6. approved, unexpired consent    -> allow (grant = consent:<id>, the scope the user approved)
-7. denied within the last hour    -> deny  consent_denied
-8. purpose is requestable         -> consent_pending (the user decides in the console; the agent retries)
-9. otherwise                      -> deny  purpose_not_granted
+2. the policy file is invalid     -> deny  policy_invalid (memoryd is locked: no tool runs, every agent is refused)
+3. a tool for named clients only  -> deny  (the tool's own reason, e.g. not_a_workflow_agent)
+4. memory paused by the user      -> deny  paused
+5. purpose not in the catalogue   -> deny  purpose_unknown
+6. standing grant in policy.yaml  -> allow (grant = policy)
+7. approved, unexpired consent    -> allow (grant = consent:<id>, the scope the user approved)
+8. denied within the last hour    -> deny  consent_denied
+9. purpose is requestable         -> consent_pending (the user decides in the console; the agent retries)
+10. otherwise                     -> deny  purpose_not_granted
 
 Every MCP tool runs through one admission path, `Call`: who called, the policy read once, the resolution, the receipt
 base, and the refuse, fail and allow endings, so each call leaves exactly one receipt. The tools themselves are
@@ -37,7 +38,7 @@ from .db import iso
 from .index import MemoryIndex, Window
 from .ingest import clean_url
 from .ledger import Ledger
-from .policy import Grant, Policy
+from .policy import Grant, Policy, PolicyLocked
 from .redact import redact
 from .retrieval import Candidate
 from .workflows.catalog import WorkflowCatalog
@@ -51,6 +52,8 @@ MESSAGES = {
     "purpose_not_granted": "This agent has no access for that purpose, and it cannot be requested. Call my_access to see what is allowed.",
     "consent_denied": "The user declined this request recently. Do not ask again for this purpose now.",
     "consent_pending": f"Memory Layer asked the user to approve this purpose for you. Nothing was searched. Tell the user, then try again in about {RETRY_AFTER_S} seconds.",
+    "policy_invalid": "The owner's Memory Layer policy file has an error, so nothing is shared with any agent until the owner "
+                      "fixes it. Nothing was searched. Tell the user; do not retry until they have.",
     "capture_unavailable": "Memory is temporarily unavailable. Nothing was released.",
     "memory_unavailable": "Memory is temporarily unavailable. Nothing was released.",
 }
@@ -245,9 +248,17 @@ class Call:
         self.gate, self.tool, self.token = gate, tool, token
         self.t0 = time.perf_counter()
         self.client_id = gate.clients.authenticate(token)
-        self.policy: Policy = gate.policy()
-        self.base: dict = {"tool": tool.name, "client_id": self.client_id or "unknown", "policy_version": self.policy.version,
-                           "policy_sha256": self.policy.sha256[:12]}
+        # While the policy file is invalid there is no policy to decide with: the call is refused (policy_invalid) and its
+        # receipt names the last valid policy, or null when memoryd started locked and never had one.
+        self.locked: PolicyLocked | None = None
+        try:
+            self.policy: Policy = gate.policy()
+            named = self.policy
+        except PolicyLocked as e:
+            self.policy, self.locked, named = None, e, e.last_valid
+        self.base: dict = {"tool": tool.name, "client_id": self.client_id or "unknown",
+                           "policy_version": named.version if named else None,
+                           "policy_sha256": named.sha256[:12] if named else None}
         self.res: Resolution | None = None
         self.record: dict | None = None
 
@@ -267,6 +278,8 @@ class Call:
         gate = self.gate
         if self.client_id is None:
             res = Resolution("deny", "unknown_client")
+        elif self.locked is not None:
+            res = Resolution("deny", "policy_invalid")
         elif not self.tool.callable_by(self.client_id):
             res = Resolution("deny", self.tool.refusal[0])
         elif purpose is None:
@@ -311,7 +324,7 @@ class Call:
         pending = reason is None and res.decision == "pending"
         rec = self.receipt("pending" if pending else "deny", why, **({"consent_id": res.consent["id"]} if pending else {}))
         out = {"decision": "consent_pending" if pending else "deny", "reason": why, "message": text,
-               "policy_version": self.policy.version, "items": [], "receipt_id": rec["seq"]}
+               "policy_version": self.base["policy_version"], "items": [], "receipt_id": rec["seq"]}
         if pending:
             out.update(consent_id=res.consent["id"], retry_after_s=RETRY_AFTER_S, request_expires_at=res.consent["request_expires_at"])
         return out

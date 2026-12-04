@@ -243,6 +243,23 @@ MAX_MERGED_CHARS = 60_000  # past this, a new grab starts a new moment
 _TOKEN = re.compile(r"\w{2,}")
 
 
+def label(app: str | None, window: str | None, url: str | None, speaker: str | None) -> str:
+    """A chunk's label (the `meta` column, in the full-text index): its moment's app, window title, site and speaker.
+    Every chunk of a moment carries its moment's label, whoever wrote it (ingest, a merge, compact, the upgrade)."""
+    return " ".join(v for v in (app, window, domain_of(url), speaker) if v)
+
+
+def _relabel(c, mid: int, meta: str) -> int:
+    """Give every chunk of moment `mid` the label `meta`, keeping the full-text index in step (it has no update trigger:
+    the old label's terms are deleted from it, which secure-delete removes from its pages). Returns chunks changed."""
+    rows = c.execute("SELECT id, text, meta FROM chunks WHERE moment_id = ? AND meta <> ?", (mid, meta)).fetchall()
+    for cid, text, old in rows:
+        c.execute("INSERT INTO chunks_fts(chunks_fts, rowid, text, meta) VALUES ('delete', ?, ?, ?)", (cid, text, old))
+        c.execute("UPDATE chunks SET meta = ? WHERE id = ?", (meta, cid))
+        c.execute("INSERT INTO chunks_fts(rowid, text, meta) VALUES (?, ?, ?)", (cid, text, meta))
+    return len(rows)
+
+
 def _tokens(text: str) -> set[str]:
     return set(_TOKEN.findall(text.lower()))
 
@@ -344,16 +361,17 @@ class MemoryIndex:
                     dup += 1
                     continue
                 ts, app_lc, win_lc = to_us(m.ts), (m.app or "").lower(), (m.window or "").lower()
-                meta = " ".join(v for v in (m.app, m.window, domain_of(m.url), m.speaker) if v)
+                meta = label(m.app, m.window, m.url, m.speaker)
                 if merge_similarity is not None and m.source in ("screen", "input"):
                     prev = c.execute(
-                        "SELECT id, text, coalesce(last_ts, ts) FROM moments WHERE source = ? AND app_lc = ? AND window_lc = ? "
-                        "AND ts BETWEEN ? AND ? ORDER BY ts DESC LIMIT 1",
+                        "SELECT id, text, coalesce(last_ts, ts), app, window, url, speaker FROM moments WHERE source = ? "
+                        "AND app_lc = ? AND window_lc = ? AND ts BETWEEN ? AND ? ORDER BY ts DESC LIMIT 1",
                         (m.source, app_lc, win_lc, ts - MERGE_SPAN_US, ts)).fetchone()
                     if prev is not None and similarity(prev[1], m.text) >= merge_similarity:
                         lines = new_lines(prev[1], m.text)
                         if len(prev[1]) + sum(len(x) + 1 for x in lines) <= MAX_MERGED_CHARS:
-                            self._append_lines(c, prev[0], prev[1], lines, meta)
+                            # the new lines join the stored moment, so they carry its label (its URL may differ from this grab's)
+                            self._append_lines(c, prev[0], prev[1], lines, label(*prev[3:7]))
                             c.execute("UPDATE moments SET last_ts = ?, merged = merged + 1 WHERE id = ?", (max(prev[2], ts), prev[0]))
                             c.execute("INSERT OR IGNORE INTO merged_refs(ref, moment_id) VALUES (?, ?)", (m.ref, prev[0]))
                             merged += 1
@@ -372,24 +390,27 @@ class MemoryIndex:
         return added, dup, merged
 
     def compact(self, merge_similarity: float = 0.9) -> dict:
-        """Merge near-duplicate moments that are already stored (same rule as at ingest). Returns counts."""
+        """Merge near-duplicate moments that are already stored (same rule as at ingest). Returns counts. Names stored
+        before cleaning are cleaned, and their chunks relabelled, so every chunk's label is its moment's."""
         from .capture import clean_name
 
         before_m = self.db.conn().execute("SELECT count(*) FROM moments").fetchone()[0]
         before_c = self.db.conn().execute("SELECT count(*) FROM chunks").fetchone()[0]
-        removed = 0
+        removed = relabelled = 0
         with self.db.tx(immediate=True) as c:
-            for mid, app, window in c.execute("SELECT id, app, window FROM moments").fetchall():  # names stored before cleaning
+            rows = c.execute("SELECT id, app, window, url, speaker FROM moments").fetchall()
+            for mid, app, window, url, speaker in rows:  # names stored before cleaning
                 ca, cw = clean_name(app), clean_name(window)
                 if (ca, cw) != (app, window):
                     c.execute("UPDATE moments SET app = ?, app_lc = ?, window = ?, window_lc = ? WHERE id = ?",
                               (ca, (ca or "").lower(), cw, (cw or "").lower(), mid))
+                relabelled += _relabel(c, mid, label(ca, cw, url, speaker))
             rows = c.execute("SELECT id, ts, source, app_lc, window_lc, app, window, url, speaker, text, coalesce(last_ts, ts), merged "
                              "FROM moments WHERE source IN ('screen','input') ORDER BY source, app_lc, window_lc, ts").fetchall()
             anchor = None  # [id, ts, key, text, last_ts, meta]
             for r in rows:
                 key = (r[2], r[3], r[4])
-                meta = " ".join(v for v in (r[5], r[6], domain_of(r[7]), r[8]) if v)
+                meta = label(r[5], r[6], r[7], r[8])
                 if (anchor is not None and anchor[2] == key and r[1] - anchor[1] <= MERGE_SPAN_US
                         and similarity(anchor[3], r[9]) >= merge_similarity):
                     lines = new_lines(anchor[3], r[9])
@@ -406,7 +427,7 @@ class MemoryIndex:
                 anchor = [r[0], r[1], key, r[9], r[10], meta]
         after_c = self.db.conn().execute("SELECT count(*) FROM chunks").fetchone()[0]
         return {"moments_before": before_m, "moments_after": before_m - removed, "merged": removed,
-                "chunks_before": before_c, "chunks_after": after_c}
+                "chunks_before": before_c, "chunks_after": after_c, "labels_rebuilt": relabelled}
 
     def purge_excluded(self, ex: Exclusions) -> int:
         """Delete stored moments that match the exclusions (run when the exclusion rules change), down to the bytes."""
@@ -488,32 +509,35 @@ class MemoryIndex:
     def upgrade(self, mask: Callable[[str | None, str | None, str | None], tuple[str | None, str | None, str | None]]) -> dict | None:
         """Bring an index written by an older memoryd up to STORAGE_VERSION, once. None when it already is.
 
-        `mask(window, url, speaker)` returns the values as ingest now stores them. Old rows are masked in place, the
-        full-text index is rebuilt (its pages held the old window titles, and the terms of chunks deleted before
-        secure-delete was on), and VACUUM rewrites the file so free pages from earlier deletes are gone too.
+        `mask(window, url, speaker)` returns the values as ingest now stores them. Old rows are masked in place, every
+        chunk's label is rebuilt from its moment's columns as ingest now writes it (an older memoryd, or a `compact` that
+        cleaned names, could leave a chunk with another), the full-text index is rebuilt (its pages held the old window
+        titles, and the terms of chunks deleted before secure-delete was on), and VACUUM rewrites the file so free pages
+        from earlier deletes are gone too.
         """
         if int(self.get_meta("storage_version") or 1) >= STORAGE_VERSION:
             return None
         t0 = time.perf_counter()
-        changed = 0
+        changed = relabelled = 0
         with self.db.tx(immediate=True) as c:
             for mid, app, window, url, speaker in c.execute("SELECT id, app, window, url, speaker FROM moments").fetchall():
                 w, u, sp = mask(window, url, speaker)
-                if (w, u, sp) == (window, url, speaker):
-                    continue
-                changed += 1
-                c.execute("UPDATE moments SET window = ?, window_lc = ?, url = ?, domain = ?, speaker = ? WHERE id = ?",
-                          (w, (w or "").lower(), u, domain_of(u), sp, mid))
-                meta = " ".join(v for v in (app, w, domain_of(u), sp) if v)
-                c.execute("UPDATE chunks SET meta = ? WHERE moment_id = ?", (meta, mid))
+                if (w, u, sp) != (window, url, speaker):
+                    changed += 1
+                    c.execute("UPDATE moments SET window = ?, window_lc = ?, url = ?, domain = ?, speaker = ? WHERE id = ?",
+                              (w, (w or "").lower(), u, domain_of(u), sp, mid))
+                # every chunk, not only a changed moment's: the rebuild below then indexes the labels ingest now stores
+                relabelled += c.execute("UPDATE chunks SET meta = ? WHERE moment_id = ? AND meta <> ?",
+                                        (label(app, w, u, sp), mid, label(app, w, u, sp))).rowcount
             c.execute("INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild')")
         try:
             self.db.conn().execute("VACUUM")
         except sqlite3.OperationalError as e:  # locked by another process: start anyway, and redo the upgrade next start
-            return {"moments_masked": changed, "scrubbed": self.scrub(), "vacuumed": False, "error": str(e),
+            return {"moments_masked": changed, "labels": relabelled, "scrubbed": self.scrub(), "vacuumed": False, "error": str(e),
                     "seconds": round(time.perf_counter() - t0, 1)}
         self.set_meta("storage_version", str(STORAGE_VERSION))
-        return {"moments_masked": changed, "scrubbed": self.scrub(), "vacuumed": True, "seconds": round(time.perf_counter() - t0, 1)}
+        return {"moments_masked": changed, "labels": relabelled, "scrubbed": self.scrub(), "vacuumed": True,
+                "seconds": round(time.perf_counter() - t0, 1)}
 
     def forgotten(self) -> list[tuple[int, int]]:
         raw = self.get_meta("forgotten")

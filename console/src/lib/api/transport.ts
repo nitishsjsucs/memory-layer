@@ -6,20 +6,24 @@
 
 import { isTauri, tauriInvoke } from "../tauri"
 
-export type ErrorKind = "unreachable" | "unauthorized" | "not_found" | "bad_request" | "server"
+/** `locked`: memoryd's policy file is invalid (423), so the route cannot answer honestly until it is fixed. */
+export type ErrorKind = "unreachable" | "unauthorized" | "not_found" | "bad_request" | "locked" | "server"
 
 export class ApiError extends Error {
   status: number
   kind: ErrorKind
   /** Dev proxy only: the token file did not exist when the request was proxied. */
   tokenMissing: boolean
+  /** The refusal's typed reason when memoryd sends one (`policy_invalid`, `paused`, `access_ended`, …). */
+  code: string | null
 
-  constructor(status: number, kind: ErrorKind, message: string, tokenMissing = false) {
+  constructor(status: number, kind: ErrorKind, message: string, tokenMissing = false, code: string | null = null) {
     super(message)
     this.name = "ApiError"
     this.status = status
     this.kind = kind
     this.tokenMissing = tokenMissing
+    this.code = code
   }
 }
 
@@ -47,12 +51,18 @@ function tauriAuth(): Promise<ConsoleAuth> {
 function kindFor(status: number): ErrorKind {
   if (status === 401 || status === 403) return "unauthorized"
   if (status === 404) return "not_found"
+  if (status === 423) return "locked"
   if (status >= 400 && status < 500) return "bad_request"
   return "server"
 }
 
 function errorMessage(data: unknown): string | null {
   return data && typeof data === "object" && "error" in data ? String((data as { error: unknown }).error) : null
+}
+
+function errorCode(data: unknown): string | null {
+  const code = data && typeof data === "object" && "code" in data ? (data as { code: unknown }).code : null
+  return typeof code === "string" ? code : null
 }
 
 async function httpRequest<T>(method: string, path: string, body?: unknown, retried = false): Promise<T> {
@@ -107,6 +117,7 @@ async function httpRequest<T>(method: string, path: string, body?: unknown, retr
       kindFor(res.status),
       errorMessage(data) ?? `HTTP ${res.status}`,
       res.headers.get("x-memorylayer-token") === "missing",
+      errorCode(data),
     )
   }
   return data as T

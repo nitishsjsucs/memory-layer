@@ -27,10 +27,21 @@ _DOMAIN = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]
 GRANT_FIELDS = {"sources", "allow_apps", "allow_url_domains", "deny_window_globs", "max_lookback_hours", "fields", "max_items", "max_chars", "redact",
                 "team_items"}
 MAX_TEAM_ITEMS = 20
+TOP_LEVEL = ("version", "default", "ingest", "purposes", "clients")
 
 
 class PolicyError(ValueError):
-    pass
+    """Why a policy file was refused. The message names keys and values of the policy file, never memory content."""
+
+
+class PolicyLocked(PolicyError):
+    """The running memoryd's policy file is missing, unreadable or invalid, so memoryd is locked: nothing is released
+    and nothing new is stored until the file is valid again. `state` is what /v1/status shows under `policy`; `last_valid`
+    is the last policy that was in force (None when memoryd started locked)."""
+
+    def __init__(self, state: dict, last_valid: "Policy | None" = None):
+        super().__init__(f"The policy file has an error, so nothing is shared or stored until it is fixed: {state.get('error')}")
+        self.state, self.last_valid = state, last_valid
 
 
 def domain_of(url: str | None) -> str | None:
@@ -307,28 +318,86 @@ def _ingest(raw) -> IngestRules:
     )
 
 
+def _mapping(value, where: str) -> dict:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise PolicyError(f"{where} must be a mapping")
+    return value
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise PolicyError(f"the policy file {path} does not exist") from None
+    except IsADirectoryError:
+        raise PolicyError(f"the policy file {path} is a folder, not a file") from None
+    except PermissionError:
+        raise PolicyError(f"the policy file {path} cannot be read (permission denied)") from None
+    except UnicodeDecodeError:
+        raise PolicyError(f"the policy file {path} is not UTF-8 text") from None
+    except OSError as e:
+        raise PolicyError(f"the policy file {path} cannot be read ({e.strerror or type(e).__name__})") from None
+
+
+def _yaml(text: str):
+    """The file's YAML. A syntax error is reported by where it is, never with the file's lines quoted."""
+    try:
+        return yaml.safe_load(text)
+    except yaml.MarkedYAMLError as e:
+        mark = e.problem_mark or e.context_mark
+        where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+        raise PolicyError(f"not valid YAML{where}: {e.problem or e.context or 'syntax error'}") from None
+    except yaml.YAMLError as e:
+        raise PolicyError(f"not valid YAML: {type(e).__name__}") from None
+
+
 def load_policy(path: Path) -> Policy:
-    text = path.read_text(encoding="utf-8")
-    raw = yaml.safe_load(text) or {}
+    """Read and validate the policy file. Every way it can be wrong (missing, unreadable, not YAML, an unknown key at
+    any level, a wrong type) raises PolicyError with a message that names the key, never a traceback."""
+    path = Path(path)
+    text = _read(path)
+    raw = _yaml(text)
+    raw = _mapping(raw, "the policy file")
+    unknown = sorted(str(k) for k in set(raw) - set(TOP_LEVEL))
+    if unknown:  # a mistyped section name would otherwise do nothing, silently
+        raise PolicyError(f"unknown top-level key(s) {unknown}; the policy file may only contain {', '.join(TOP_LEVEL)}")
     if raw.get("default", "deny") != "deny":
         raise PolicyError("default must be 'deny'")
+    try:
+        version = int(raw.get("version", 1))
+    except (TypeError, ValueError):
+        raise PolicyError("version must be a whole number") from None
+    try:
+        return _parse(raw, text, version, path)
+    except PolicyError:
+        raise
+    except (AttributeError, TypeError, ValueError) as e:  # a value of the wrong type somewhere a check does not name
+        raise PolicyError(f"a value has the wrong type ({type(e).__name__}); check the file against policy/policy.yaml") from None
+
+
+def _parse(raw: dict, text: str, version: int, path: Path) -> Policy:
     purposes: dict[str, str] = {}
     consent: dict[str, Grant] = {}
-    for p, body in (raw.get("purposes") or {}).items():
-        body = body or {}
+    for p, body in _mapping(raw.get("purposes"), "purposes").items():
+        body = _mapping(body, f"purposes.{p}")
         if set(body) - {"description", "consent_grant"}:
             raise PolicyError(f"purposes.{p}: unknown field(s) {sorted(set(body) - {'description', 'consent_grant'})}")
         purposes[p] = body.get("description", "")
         if body.get("consent_grant") is not None:
             consent[p] = _grant(f"purposes.{p}.consent_grant", p, body["consent_grant"])
     grants: dict[str, dict[str, Grant]] = {}
-    for client, body in (raw.get("clients") or {}).items():
-        for purpose, g in ((body or {}).get("grants") or {}).items():
+    for client, body in _mapping(raw.get("clients"), "clients").items():
+        body = _mapping(body, f"clients.{client}")
+        if set(body) - {"grants"}:
+            raise PolicyError(f"clients.{client}: unknown field(s) {sorted(set(body) - {'grants'})}")
+        for purpose, g in _mapping(body.get("grants"), f"clients.{client}.grants").items():
             if purpose not in purposes:
                 raise PolicyError(f"clients.{client}.grants.{purpose}: purpose is not in the catalogue")
             grants.setdefault(client, {})[purpose] = _grant(f"clients.{client}.grants.{purpose}", purpose, g)
     return Policy(
-        version=int(raw.get("version", 1)),
+        version=version,
         sha256=hashlib.sha256(text.encode()).hexdigest(),
         purposes=purposes,
         grants=grants,

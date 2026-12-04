@@ -25,9 +25,14 @@ export interface PolicyGrant {
   scope: string[]
 }
 
+/** While the file is invalid (`valid` false), the content is the last valid file's, for reference: none of it is in
+ * force (empty when memoryd started locked). */
 export interface Policy {
-  version: number
-  sha256: string
+  valid?: boolean
+  error?: string | null
+  since?: string | null
+  version: number | null
+  sha256: string | null
   path: string
   purposes: Purpose[]
   grants: Record<string, PolicyGrant[]>

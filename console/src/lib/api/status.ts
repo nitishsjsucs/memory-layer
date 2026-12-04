@@ -15,7 +15,7 @@ export interface Status {
   /** True only in the sample-day sandbox (memoryd dev), where the guided demo can run. */
   demo?: boolean
   search?: string
-  policy: { version: number; sha256: string }
+  policy: PolicyState
   index: {
     moments: number
     by_source: Partial<Record<Source, number>>
@@ -34,6 +34,21 @@ export interface Status {
   /** The catalog's revision and counts. Newer memoryd only. */
   workflows?: { revision: number; count: number; unreviewed: number; running: boolean }
   resources: { memoryd: ProcessResources | null; capture: ProcessResources | null }
+}
+
+/**
+ * The policy file as memoryd sees it now. While it is missing, unreadable or invalid (`valid` false) memoryd is locked:
+ * nothing is shared with agents, nothing new is stored, and Memory Layer's own agents do not start. `version` and
+ * `sha256` are the last valid file's (null when memoryd started locked); `error` names keys and lines, never memory.
+ */
+export interface PolicyState {
+  valid: boolean
+  path: string
+  version: number | null
+  sha256: string | null
+  error: string | null
+  /** When the file became invalid. */
+  since: string | null
 }
 
 export interface PauseState {

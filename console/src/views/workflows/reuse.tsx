@@ -46,7 +46,7 @@ export function Reuse({ d, onChanged }: { d: WorkflowDetail; onChanged: () => vo
         Claude drafts these from this map alone (its steps and quotes, already masked), only when you press the button. Nothing is installed
         unless you install it.
       </p>
-      <div className="mt-3 grid gap-3 @3xl/main:grid-cols-2">
+      <div className="mt-3 grid grid-cols-1 gap-3 @3xl/main:grid-cols-2">
         <div className="rounded-lg border p-3">
           <div className="flex items-center gap-2">
             <Sparkles className="size-4 text-sky-600" aria-hidden />

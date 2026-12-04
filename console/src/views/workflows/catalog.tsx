@@ -90,7 +90,7 @@ export function CatalogPanel({ agents }: { agents: WorkflowAgentsStatus | null }
           </EmptyState>
         </div>
       ) : (
-        <div className="grid gap-4 @3xl/main:grid-cols-[300px_1fr]">
+        <div className="grid grid-cols-1 gap-4 @3xl/main:grid-cols-[300px_1fr]">
           <div className="space-y-2 self-start">
             <div className="relative">
               <Search className="absolute top-2 left-2.5 size-3.5 text-muted-foreground" aria-hidden />

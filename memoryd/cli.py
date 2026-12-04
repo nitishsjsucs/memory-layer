@@ -24,14 +24,31 @@ def _rt(settings=None, **kw):
     return build_runtime(settings or load_settings(), notify=False, **kw)
 
 
+LOG_LEVELS = ("critical", "error", "warning", "info", "debug")
+
+
+def configure_logging(level: str) -> None:
+    """One level for every logger in the process: memoryd's own, uvicorn's, the HTTP client's, the MCP library's.
+
+    Set before anything else configures logging (the MCP library calls basicConfig at INFO when its server is built,
+    which is then a no-op), so `--log-level warning` leaves only warnings and errors, plus the lines memoryd prints
+    itself (the start line, an index upgrade). uvicorn gets the same level for its own loggers."""
+    import logging
+
+    logging.basicConfig(level=level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s", stream=sys.stderr,
+                        force=True)
+    logging.getLogger().setLevel(level.upper())
+
+
 def cmd_serve(args) -> int:
     import uvicorn
 
     from .runtime import build_runtime
     from .server import build_app, new_console_token
 
+    configure_logging(args.log_level)
     s = load_settings()
-    rt = build_runtime(s)
+    rt = build_runtime(s, locked_ok=True)  # an invalid policy file: start locked, so the console can say why
     token = new_console_token()
     s.console_token_path.parent.mkdir(parents=True, exist_ok=True)
     s.console_token_path.write_text(token)
@@ -39,8 +56,13 @@ def cmd_serve(args) -> int:
     rt.start_background()
     print(f"memoryd on http://{s.host}:{s.port}  (MCP at /mcp, console API at /v1)  retrieval={s.retrieval}  "
           f"policy={s.policy_path}  capture={s.capture_url}  data={s.home}", flush=True)
+    state = rt.policy_state()
+    if not state["valid"]:
+        print(f"memoryd: started LOCKED: the policy file {state['path']} has an error: {state['error']}. Nothing is shared "
+              "with agents and nothing new is stored until it is fixed; memoryd picks the fix up by itself.",
+              file=sys.stderr, flush=True)
     try:
-        uvicorn.run(build_app(rt, token, s.host), host=s.host, port=s.port, log_level=args.log_level)
+        uvicorn.run(build_app(rt, token, s.host), host=s.host, port=s.port, log_level=args.log_level, log_config=None)
     finally:
         rt.stop()
     return 0
@@ -736,7 +758,8 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sp = sub.add_parser("serve", help="run the gate (MCP + console API) on 127.0.0.1, with background ingest")
-    sp.add_argument("--log-level", default="info")
+    sp.add_argument("--log-level", default="info", choices=LOG_LEVELS, type=str.lower,
+                    help="for every logger, the HTTP server's and the libraries' too (default info)")
     sp.set_defaults(fn=cmd_serve)
     sp = sub.add_parser("dev", help="sample capture day + memoryd on 7341 with seeded agents, receipts and a pending consent (for the console)")
     sp.add_argument("--home", default="~/.memorylayer-dev", help="data folder (default ~/.memorylayer-dev; never your real one)")
@@ -910,7 +933,13 @@ def main(argv: list[str] | None = None) -> int:
     from .files import private_umask
 
     private_umask()  # before any command creates a file: nothing memoryd writes is readable by other accounts
-    return args.fn(args)
+    from .policy import PolicyError
+
+    try:
+        return args.fn(args)
+    except PolicyError as e:  # a command that needs the policy file, which is missing or invalid: say so, no traceback
+        print(f"memoryd: the policy file has an error: {e}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
