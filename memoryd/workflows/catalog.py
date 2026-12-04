@@ -1,34 +1,54 @@
 """The workflow catalog: what the agents have published, what the owner corrected, and the agents' shared workspace.
 
-One JSON file (~/.memorylayer/workflows/catalog.json, mode 0600) with a backup of the previous version, written
-atomically under one lock. Identity and the owner's words are preserved:
+One JSON file (~/.memorylayer/workflows/catalog.json, mode 0600) with a backup of the previous version, both written
+crash-safely (memoryd/files.py) under one lock. Identity and the owner's words are preserved:
 - a workflow keeps its id; an agent may update it only by naming that id (same job: same trigger and outcome);
 - fields the owner edited are never overwritten by an agent; corrections and answers stay attached;
 - a workflow missing from a later cycle is never deleted (the owner can archive it);
 - the last 10 versions of each workflow are kept, and the owner can restore one.
-Forgetting a time range removes every citation, quote and timing boundary from that range, here and in open drafts.
+
+The catalog holds references, not memory. It keeps what the agents wrote (prose), the short quotes that were verified,
+and references ({ref, timestamp, app}). The text, window title and speaker of a cited moment stay in the index and are
+rendered at read time under the reader's own access (owner_view for the owner, agent_view for the workflow agents,
+release.py for outside agents); a reference that no longer resolves shows nothing.
+
+When cited moments leave the index (memoryd/stores.py):
+- the owner's Forget and a new exclusion mean "this should not exist": quotes and evidence from those moments go from
+  every workflow, every saved version, the backup and the drafts (with the agents' notes that could hold them). A
+  workflow that lost any is reset to not reviewed, flagged for Maintain to rewrite from what remains, and noted; one
+  left with no evidence at all is deleted with its versions.
+- retention only ends how long verbatim memory is kept: quotes and evidence from expired moments go the same way, but
+  the prose, step structure and timing numbers stay, marked expired, and a reviewed workflow stays reviewed.
 """
 
 from __future__ import annotations
 
 import copy
 import json
+import os
 import threading
 import uuid
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
 from ..db import iso
+from ..files import read_json, secure_dir, write_atomic, write_json
 from . import workspace as wsm
-from .evidence import EvidenceError, OUTPUT_CONTRACT, Resolver, cited_refs, normalize_workflow, parse_ts
+from .evidence import (EVIDENCE_KEYS, EvidenceError, OUTPUT_CONTRACT, Resolver, Sources, cited_refs, distinct_days, frequency,
+                       live_ref, normalize_workflow, parse_ts, quality, quoted, stage_refs)
 
-SCHEMA = 1
+SCHEMA = 2  # 2: evidence points are references only (no excerpt, window title or speaker)
 MAX_BYTES = 32 * 1024 * 1024
 MAX_VERSIONS = 10
 TEXT_FIELDS = ("title", "description", "trigger", "outcome")
 REVIEW_STATUSES = ("unreviewed", "needs_edits", "reviewed")
 ANSWERS_HEADER = "\n\nWorkflow answers (user supplied):\n"
+REVIEW_RESET = {"changed": "Changed since your review", "evidence_deleted": "Evidence was deleted since your review"}
+REMOVED, EXPIRED = "removed", "expired"
+NOTE_REMOVED = "(removed with deleted evidence)"
+QUOTE_WITHHELD = "The moment this quote came from is gone or outside your access. Read the sources again before relying on it."
 
 
 class CatalogError(ValueError):
@@ -42,29 +62,100 @@ def _empty() -> dict:
             "changes": {"created": 0, "updated": 0}, "versions": {}, "agentWorkspace": wsm.empty()}
 
 
-def agent_view(w: dict) -> dict:
-    """A saved workflow as the agents read it: their claims and source addresses, never the stored source text."""
-    refs = lambda ev: [{k: e.get(k) for k in ("timestamp", "app", "source", "speaker") if e.get(k)} for e in ev or []]  # noqa: E731
+# ---------------------------------------------------------------------------------------------- what readers see
+def agent_view(w: dict, resolver: Resolver | None = None) -> dict:
+    """A saved workflow as the workflow agents read it: their claims, verified quotes and source addresses. With a
+    resolver, only through moments that still exist inside the agent's grant: any other quote is withheld."""
+    vis = resolver.visible(cited_refs(w)) if resolver is not None else None
+
+    def seen(item) -> bool:
+        return vis is None or live_ref(item) in vis
+
+    def refs(ev):
+        return [{k: e.get(k) for k in ("timestamp", "app", "source") if e.get(k)} for e in ev or [] if seen(e)]
+
+    def proc(p: dict) -> dict:
+        out = {k: p.get(k) for k in ("kind", "text", "timestamp", "app")}
+        if p.get("expired"):
+            out["quoteExpired"] = True
+        elif seen(p):
+            out["quote"] = p.get("quote")
+        else:
+            out["quoteWithheld"] = QUOTE_WITHHELD
+        return out
+
     return {
         "id": w["id"], "title": w.get("title"), "description": w.get("description"), "trigger": w.get("trigger"), "outcome": w.get("outcome"),
         "userEdits": w.get("userEdits") or {}, "userCorrection": w.get("userCorrection"), "lastReviewedAt": w.get("lastReviewedAt"),
         "needsWorkflowReview": bool(w.get("needsWorkflowReview")), "archived": bool(w.get("archived")),
+        "evidenceDeleted": w.get("evidenceDeleted"), "evidenceExpired": w.get("evidenceExpired"),
         "confidence": w.get("confidence"), "people": w.get("people"), "teams": w.get("teams"), "handoffs": w.get("handoffs"),
         "variations": w.get("variations"), "bottlenecks": w.get("bottlenecks"),
-        "captureSequence": [{k: e.get(k) for k in ("timestamp", "app")} for e in w.get("captureSequence") or []],
-        "timingRuns": _timing_runs(w.get("timing")), "limitations": w.get("limitations"), "openQuestions": w.get("openQuestions"),
+        "captureSequence": [{k: e.get(k) for k in ("timestamp", "app")} for e in w.get("captureSequence") or [] if seen(e)],
+        "timingRuns": _timing_runs(w.get("timing"), seen), "limitations": w.get("limitations"), "openQuestions": w.get("openQuestions"),
         "quality": w.get("quality"), "apps": w.get("apps"), "evidence": refs(w.get("evidence")),
-        "stages": [{"name": s.get("name"), "description": s.get("description"), "timingRuns": _timing_runs(s.get("timing")),
+        "stages": [{"name": s.get("name"), "description": s.get("description"), "timingRuns": _timing_runs(s.get("timing"), seen),
                     "apps": s.get("apps"), "confidence": s.get("confidence"), "userEdited": bool(s.get("userEdited")),
-                    "procedure": [{k: p.get(k) for k in ("kind", "text", "quote", "timestamp", "app")} for p in s.get("procedure") or []],
+                    "evidenceDeleted": bool(s.get("evidenceDeleted")), "evidenceExpired": bool(s.get("evidenceExpired")),
+                    "procedure": [proc(p) for p in s.get("procedure") or []],
                     "evidence": refs(s.get("evidence")), "openQuestions": s.get("openQuestions")} for s in w.get("stages") or []],
     }
 
 
-def _timing_runs(t: dict | None) -> list:
-    return [{"start": {k: r["start"].get(k) for k in ("timestamp", "app", "quote")},
-             "end": {k: r["end"].get(k) for k in ("timestamp", "app", "quote")}, "summary": r.get("summary")}
-            for r in (t or {}).get("runs") or []]
+def _timing_runs(t: dict | None, seen: Callable[[dict], bool]) -> list:
+    def side(b: dict) -> dict:
+        out = {k: b.get(k) for k in ("timestamp", "app")}
+        if b.get("expired"):
+            out["quoteExpired"] = True
+        elif seen(b):
+            out["quote"] = b.get("quote")
+        else:
+            out["quoteWithheld"] = QUOTE_WITHHELD
+        return out
+
+    return [{"start": side(r["start"]), "end": side(r["end"]), "summary": r.get("summary")} for r in (t or {}).get("runs") or []]
+
+
+def owner_view(w: dict, moments: dict | None) -> dict:
+    """A workflow as the owner reads it. Each evidence point is rendered from the index (the moment's text as stored,
+    its window title and speaker: the owner's own memory), and only while the moment still exists; a quote whose moment
+    is gone is not returned. `moments` maps ref -> Moment for the refs the record cites (None: no index to render from)."""
+    w = copy.deepcopy(w)
+    if moments is None:
+        return w
+
+    def point(e: dict) -> dict | None:
+        m = moments.get(e.get("ref"))
+        if m is None:
+            return None
+        out = {k: e[k] for k in EVIDENCE_KEYS if k in e}
+        out["detail"] = m.text[:2000]
+        if m.window:
+            out["window"] = m.window
+        if m.speaker:
+            out["speaker"] = m.speaker
+        return out
+
+    def quote(item: dict) -> None:
+        if item.get("quote") and not item.get("expired") and item.get("ref") not in moments:
+            item.pop("quote")
+            item["sourceUnavailable"] = True
+
+    def timing(t: dict | None) -> None:
+        for r in (t or {}).get("runs") or []:
+            quote(r["start"])
+            quote(r["end"])
+
+    w["evidence"] = [x for x in (point(e) for e in w.get("evidence") or []) if x]
+    if any(e.get("ref") not in moments for e in w.get("captureSequence") or []):
+        w["captureSequence"] = []
+    timing(w.get("timing"))
+    for s in w.get("stages") or []:
+        s["evidence"] = [x for x in (point(e) for e in s.get("evidence") or []) if x]
+        for p in s.get("procedure") or []:
+            quote(p)
+        timing(s.get("timing"))
+    return w
 
 
 def workflow_index(w: dict) -> dict:
@@ -74,56 +165,396 @@ def workflow_index(w: dict) -> dict:
                    if parse_ts(e.get("timestamp")))
     return {"id": w["id"], "title": w.get("title"), "trigger": w.get("trigger"), "outcome": w.get("outcome"),
             "userCorrection": w.get("userCorrection"), "needsWorkflowReview": bool(w.get("needsWorkflowReview")),
+            "evidenceDeleted": w.get("evidenceDeleted"), "evidenceExpired": w.get("evidenceExpired"),
             "quality": w.get("quality"), "openQuestions": w.get("openQuestions"), "lastReviewedAt": w.get("lastReviewedAt"),
             "userEdits": w.get("userEdits") or {}, "archived": bool(w.get("archived")),
-            "evidenceCoverage": {"stageCount": len(stages), "stagesWithProcedure": sum(1 for s in stages if s.get("procedure"))},
+            "evidenceCoverage": {"stageCount": len(stages), "stagesWithProcedure": sum(1 for s in stages if quoted(s))},
             "timing": {"runCount": len(((w.get("timing") or {}).get("runs")) or [])},
             "sourceRange": {"first": dates[0], "last": dates[-1]} if dates else None}
 
 
+def _checked_draft(d: dict, resolver: Resolver | None) -> dict:
+    """A draft as an agent reads it back: a proposed quote whose {timestamp, app} names no moment inside the agent's
+    grant any more is withheld (the rest of the payload is the agents' own words and addresses)."""
+    d = copy.deepcopy(d)
+    if resolver is None:
+        return d
+    for c in _citations(d.get("payload")):
+        if c.get("quote") and not resolver.has(c.get("timestamp"), c.get("app")):
+            c.pop("quote")
+            c["quoteWithheld"] = QUOTE_WITHHELD
+    return d
+
+
+def _citations(v):
+    """Every {timestamp, app, ...} object in an agent payload, wherever the agent put it."""
+    if isinstance(v, dict):
+        if "timestamp" in v and "app" in v:
+            yield v
+        for x in v.values():
+            yield from _citations(x)
+    elif isinstance(v, list):
+        for x in v:
+            yield from _citations(x)
+
+
+# ---------------------------------------------------------------------------------------------- removing evidence
+@dataclass
+class Removal:
+    """Cited moments that left the index, and why. One instance per Forget or reconcile pass.
+
+    reason    forget | excluded | expired (what triggered the pass; it decides which uncited notes go)
+    live      refs that still resolve in the index (None: the index was not consulted)
+    span      Forget's range: everything cited inside it is removed, whether or not the index still has it
+    expired_before  retention's cutoff: a vanished moment older than this expired; any other vanished moment was removed
+    sources   the index, to check draft citations (which carry {timestamp, app}, not refs) after an exclusion
+    """
+
+    reason: str
+    live: set[str] | None = None
+    span: tuple[datetime, datetime] | None = None
+    expired_before: datetime | None = None
+    sources: Sources | None = None
+    _exists: dict = field(default_factory=dict)  # (timestamp, app) -> bool, for one pass
+
+    def status(self, item: dict | None) -> str | None:
+        """REMOVED, EXPIRED or None (still stands) for one cited item of a saved workflow."""
+        if not item:
+            return None
+        t = parse_ts(item.get("timestamp"))
+        if self.span and t is not None and self.span[0] <= t <= self.span[1]:
+            return REMOVED
+        ref = live_ref(item)
+        if ref is None or self.live is None or ref in self.live:
+            return None
+        return EXPIRED if self.expired_before and t is not None and t < self.expired_before else REMOVED
+
+    def citation_gone(self, c: dict) -> bool:
+        """A draft's {timestamp, app} citation names a moment this pass removed."""
+        t = parse_ts(c.get("timestamp"))
+        if t is None:
+            return False
+        if self.reason == "forget":
+            return bool(self.span) and self.span[0] <= t <= self.span[1]
+        if self.expired_before and t < self.expired_before:
+            return True
+        if self.reason != "excluded" or self.sources is None:
+            return False
+        key = (c.get("timestamp"), str(c.get("app")))
+        if key not in self._exists:
+            self._exists[key] = self.sources.exists(*key)
+        return not self._exists[key]
+
+    def note_gone(self, written: str | None, covers_from: str | None = None) -> bool:
+        """An agent's free-text note carries no citations, so it goes whenever it could hold what was removed: written
+        at or after a forgotten range began; any note after an exclusion (which has no time bounds); or, for retention,
+        a note about a period that has started to expire."""
+        if self.reason == "excluded":
+            return True
+        if self.reason == "forget":
+            t = parse_ts(written)
+            return t is None or (bool(self.span) and t >= self.span[0])
+        t = parse_ts(covers_from) or parse_ts(written)
+        return t is not None and self.expired_before is not None and t < self.expired_before
+
+
+def _scrub(w: dict, rm: Removal) -> dict[str, set]:
+    """Take the gone references out of one workflow record. Removed: the item goes (a timing run with a removed end goes
+    whole). Expired: evidence points go; procedure items, timing runs and bottlenecks keep their claim and address but
+    lose the quote, marked expired. Returns the gone refs by status."""
+    gone: dict[str, set] = {REMOVED: set(), EXPIRED: set()}
+    tallies = [gone]  # the workflow's, and while a stage is scrubbed, that stage's too
+
+    def mark(item: dict) -> str | None:
+        st = rm.status(item)
+        if st:
+            for t in tallies:
+                t[st].add(item.get("ref") or item.get("timestamp"))
+        return st
+
+    def expire(item: dict) -> dict:
+        out = {k: v for k, v in item.items() if k != "quote"}
+        out["expired"] = True
+        return out
+
+    def points(items) -> list:
+        return [e for e in items or [] if not mark(e)]
+
+    def procedure(items) -> list:
+        out = []
+        for p in items or []:
+            st = mark(p)
+            if st != REMOVED:
+                out.append(expire(p) if st == EXPIRED else p)
+        return out
+
+    def timing(t: dict | None) -> dict | None:
+        if not t:
+            return t
+        runs, dropped = [], False
+        for r in t.get("runs") or []:
+            st = (mark(r["start"]), mark(r["end"]))
+            if REMOVED in st:
+                dropped = True
+                continue
+            runs.append({**r, **{side: expire(r[side]) for side, x in zip(("start", "end"), st) if x == EXPIRED}})
+        if not dropped:
+            return {**t, "runs": runs}
+        if not runs:
+            return None
+        mins = [(parse_ts(r["end"]["timestamp"]) - parse_ts(r["start"]["timestamp"])).total_seconds() / 60 for r in runs]
+        return {**t, "sampleCount": len(runs), "averageMinutes": round(sum(mins) / len(mins), 1), "minMinutes": round(min(mins), 1),
+                "maxMinutes": round(max(mins), 1), "runs": runs}
+
+    w["evidence"] = points(w.get("evidence"))
+    seq = w.get("captureSequence") or []
+    if [e for e in seq if mark(e)]:  # an end-to-end example missing a step is no longer one
+        w["captureSequence"] = []
+    bottlenecks = []
+    for b in w.get("bottlenecks") or []:
+        st = mark(b.get("evidence"))
+        if st != REMOVED:
+            bottlenecks.append({**b, "evidence": expire(b["evidence"])} if st == EXPIRED else b)
+    w["bottlenecks"] = bottlenecks
+    w["timing"] = timing(w.get("timing"))
+    for s in w.get("stages") or []:
+        had = bool(stage_refs(s))
+        mine: dict[str, set] = {REMOVED: set(), EXPIRED: set()}
+        tallies.append(mine)
+        s["evidence"] = points(s.get("evidence"))
+        s["procedure"] = procedure(s.get("procedure"))
+        s["timing"] = timing(s.get("timing"))
+        tallies.pop()
+        if had and not stage_refs(s):  # stays visible to the owner, marked; never released (release.py)
+            s["evidenceDeleted" if mine[REMOVED] else "evidenceExpired"] = True
+    return gone
+
+
+def _settle(w: dict, gone: dict[str, set], now: datetime) -> None:
+    """The workflow-level consequences of losing evidence (see the module docstring)."""
+    removed, expired = gone[REMOVED], gone[EXPIRED]
+    if not (removed or expired):
+        return
+    stages = w.get("stages") or []
+    day = iso(now)[:10]
+    if removed:
+        _tally(w, "evidenceDeleted", len(removed), now)
+        _limit(w, f"Some evidence was deleted on {day}. The steps it supported lost their quotes, and the rest may have been "
+                  "written from it: the workflow agents will rewrite it from what remains.")
+        if w.get("reviewStatus") == "reviewed":
+            w["reviewStatus"] = "unreviewed"
+            w["reviewReset"] = {"reason": "evidence_deleted", "note": REVIEW_RESET["evidence_deleted"], "at": iso(now),
+                                "revision": w.get("revision")}
+        w["needsWorkflowReview"] = True
+        for s in stages:  # a deleted moment is not counted as an observation either
+            s["observedOccurrences"] = len(s.get("evidence") or [])
+            s["observedDays"] = distinct_days(s.get("evidence") or [])
+        w["repetitions"] = distinct_days(w.get("evidence") or [])
+        w["frequency"] = frequency(w["repetitions"])
+    if expired:
+        _tally(w, "evidenceExpired", len(expired), now)
+        _limit(w, "Some evidence has expired under your retention setting. Its quotes are gone; the steps, timings and "
+                  "descriptions it supported are kept.")
+    w["evidenceStatus"] = "supported-steps" if stages and all(quoted(s) for s in stages) else "candidate"
+    notes = tuple(f"{(w.get(k) or {}).get('count', 0)} captured references {what}" for k, what in
+                  (("evidenceDeleted", "were deleted"), ("evidenceExpired", "expired under the retention setting")) if w.get(k))
+    w["quality"] = quality(stages, w.get("evidence") or [], int(w.get("confidence") or 0), notes)
+
+
+def _tally(w: dict, key: str, n: int, now: datetime) -> None:
+    w[key] = {"count": int((w.get(key) or {}).get("count") or 0) + n, "at": iso(now)}
+
+
+def _limit(w: dict, note: str) -> None:
+    if note not in (w.get("limitations") or []):
+        w.setdefault("limitations", []).append(note)
+
+
+def _scrub_workspace(ws: dict, rm: Removal) -> tuple[int, int]:
+    """Drafts citing removed moments lose their payload (an open one is closed), with the notes on them. Uncited notes
+    go whenever they could hold what was removed (Removal.note_gone). Returns (drafts, notes) changed."""
+    cycle = ws.get("cycle") or {}
+    since = cycle.get("start")
+    drafts = notes = 0
+    for d in (ws.get("drafts") or {}).values():
+        payload = d.get("payload")
+        hit = any(rm.citation_gone(c) for c in _citations(payload)) or (rm.reason == "forget" and _mentions(payload, rm))
+        if hit:
+            if d.get("status") == "open":  # an open draft cannot continue without its evidence
+                d["status"] = "rejected"
+            if d.get("status") == "rejected":
+                d["decision"] = "Evidence in this draft was deleted."
+            d["payload"] = {}  # a finished draft keeps its receipt, never the deleted sources
+            drafts += 1
+        for h in d.get("history") or []:
+            if h.get("note") != NOTE_REMOVED and (hit or rm.note_gone(h.get("at"), since)):
+                h["note"] = NOTE_REMOVED
+                notes += 1
+        for r in d.get("rejections") or []:
+            if r.get("reason") != NOTE_REMOVED and (hit or rm.note_gone(r.get("at"), since)):
+                r["reason"] = NOTE_REMOVED
+                notes += 1
+        last = ((d.get("history") or [{}])[-1]).get("at")
+        if d.get("decision") and not hit and d["decision"] != NOTE_REMOVED and rm.note_gone(last, since):
+            d["decision"] = NOTE_REMOVED
+            notes += 1
+    research = ws.get("researchNotes") or {}
+    for task in [t for t, n in research.items() if rm.note_gone(n.get("through"), n.get("from"))]:
+        del research[task]
+        notes += 1
+    if cycle.get("notes") and rm.note_gone(cycle.get("completedAt") or cycle.get("end"), since):
+        cycle["notes"] = {}
+        notes += 1
+    checkpoints = cycle.get("checkpoints") or {}
+    for task in [t for t, c in checkpoints.items() if rm.note_gone(c.get("savedAt"), since)]:
+        del checkpoints[task]
+        notes += 1
+    for r in (ws.get("receipts") or {}).values():
+        if r.get("note") and rm.note_gone(r.get("savedAt"), since):
+            r.pop("note")
+            notes += 1
+    return drafts, notes
+
+
+def _mentions(value, rm: Removal) -> bool:
+    """Any timestamp inside the forgotten range, anywhere in a draft (agents put sources in notes and odd places too)."""
+    if isinstance(value, dict):
+        return any(_mentions(v, rm) for v in value.values())
+    if isinstance(value, list):
+        return any(_mentions(v, rm) for v in value)
+    if not (isinstance(value, str) and len(value) >= 19 and value[4] == "-"):
+        return False
+    t = parse_ts(value)
+    return t is not None and bool(rm.span) and rm.span[0] <= t <= rm.span[1]
+
+
+def _migrate(data: dict) -> bool:
+    """Schema 1 kept each moment's excerpt, window title and speaker in every evidence point. Strip them everywhere
+    (workflows and saved versions). True when the data changed."""
+    changed = data.get("schemaVersion") != SCHEMA
+
+    def refs_only(items) -> list:
+        nonlocal changed
+        out = []
+        for e in items or []:
+            slim = {k: e[k] for k in (*EVIDENCE_KEYS, "expired") if k in e}
+            changed = changed or slim != e
+            out.append(slim)
+        return out
+
+    records = [*(data.get("workflows") or []), *(v.get("workflow") or {} for vs in (data.get("versions") or {}).values() for v in vs)]
+    for w in records:
+        w["evidence"] = refs_only(w.get("evidence"))
+        for s in w.get("stages") or []:
+            s["evidence"] = refs_only(s.get("evidence"))
+    data["schemaVersion"] = SCHEMA
+    return changed
+
+
+def _stat(path: Path) -> tuple | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size, st.st_ino
+
+
+# ---------------------------------------------------------------------------------------------- the store
 class WorkflowCatalog:
-    def __init__(self, directory: Path, clock: Callable[[], datetime]):
-        self.dir = Path(directory)
-        self.dir.mkdir(parents=True, exist_ok=True)
+    def __init__(self, directory: Path, clock: Callable[[], datetime], sources: Sources | None = None,
+                 on_change: Callable[[dict], None] | None = None):
+        self.dir = secure_dir(directory)
         self.path = self.dir / "catalog.json"
         self.backup = self.dir / "catalog.backup.json"
         self.stars_path = self.dir / "stars.json"
         self.profile_path = self.dir / "profile.json"
         self.clock = clock
+        self.sources = sources  # the index, to render and re-validate references (None in a bare catalog)
+        self.on_change = on_change  # told after every saved change (memoryd publishes a "catalog" event)
         self.lock = threading.RLock()
-        self.listeners: list[Callable[[str, dict], None]] = []
+        self._cache: tuple | None = None  # (stat of catalog.json, parsed catalog, the bytes it was parsed from)
+        self.loads = 0  # how often the file was parsed (polling must not re-parse an unchanged catalog)
+        self._migrate_files()
 
     # ------------------------------------------------------------------ storage
-    def read(self) -> dict:
-        with self.lock:
-            if not self.path.exists():
-                return _empty()
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            for k, v in _empty().items():
-                data.setdefault(k, v)
-            return data
+    def _migrate_files(self) -> None:
+        """Bring an older catalog and its backup to the current shape on load, leaving no old copy on disk."""
+        for stray in (self.dir / "catalog.tmp", self.dir / "catalog.backup.tmp"):  # the old writer's temporary files
+            stray.unlink(missing_ok=True)
+        for path in (self.path, self.backup):
+            try:
+                data = json.loads(path.read_bytes())
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict) and _migrate(data):
+                write_atomic(path, json.dumps(data, ensure_ascii=False, separators=(",", ":")))
 
-    def _write(self, previous: dict, nxt: dict) -> None:
+    def read(self) -> dict:
+        """The catalog, parsed once per change of the file. Shared between readers: never modify it (writers copy it)."""
+        with self.lock:
+            key = _stat(self.path)
+            if self._cache is None or self._cache[0] != key:
+                data, raw = self._load()
+                self._cache = (key, data, raw)
+            return self._cache[1]
+
+    def _load(self) -> tuple[dict, bytes | None]:
+        """The main file, or the backup when the main file is unreadable (a torn or damaged write)."""
+        self.loads += 1
+        for path in (self.path, self.backup):
+            try:
+                raw = path.read_bytes()
+                data = json.loads(raw)
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict):
+                for k, v in _empty().items():
+                    data.setdefault(k, v)
+                return data, raw
+        return _empty(), None
+
+    def _mutable(self) -> dict:
+        return copy.deepcopy(self.read())
+
+    def _write(self, nxt: dict, *, scrub: bool = False, notify: bool = True) -> None:
+        """Save `nxt`. The backup becomes the previous version, byte for byte (no second serialisation); after a removal
+        (`scrub`) it becomes the new version too, so it never keeps what was removed."""
         body = json.dumps(nxt, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(body) > MAX_BYTES:
             raise CatalogError("Workflow catalog exceeds the local storage limit. No changes were saved.", 413)
-        for path, data in ((self.backup, json.dumps(previous, ensure_ascii=False, separators=(",", ":")).encode("utf-8")), (self.path, body)):
-            tmp = path.with_suffix(".tmp")
-            tmp.write_bytes(data)
-            tmp.chmod(0o600)
-            tmp.replace(path)
-
-    def _emit(self, event: str, detail: dict) -> None:
-        for f in list(self.listeners):
+        if scrub:
+            write_atomic(self.path, body)
+            write_atomic(self.backup, body)
+        else:
+            self.read()
+            previous = self._cache[2] if self._cache else None
+            if previous is not None:
+                write_atomic(self.backup, previous)
+            write_atomic(self.path, body)
+        self._cache = (_stat(self.path), nxt, body)
+        if notify and self.on_change is not None:
             try:
-                f(event, detail)
-            except Exception:
+                self.on_change(nxt)
+            except Exception:  # noqa: BLE001 - a listener never undoes a saved change
                 pass
 
     def reset(self) -> None:
         with self.lock:
             for p in (self.path, self.backup, self.stars_path):
                 p.unlink(missing_ok=True)
+            self._cache = None
+        if self.on_change is not None:
+            try:
+                self.on_change(_empty())
+            except Exception:  # noqa: BLE001
+                pass
+
+    def live(self, w: dict) -> dict | None:
+        """The moments a record cites that still exist (None without an index)."""
+        return self.sources.moments(cited_refs(w)) if self.sources is not None else None
+
+    def owner_record(self, w: dict) -> dict:
+        return owner_view(w, self.live(w))
 
     # ------------------------------------------------------------------ the agents' workspace
     def workspace(self) -> dict:
@@ -136,7 +567,10 @@ class WorkflowCatalog:
         return {"ready": wsm.ready(ws, task, now), "canFinish": wsm.can_finish(ws), "workspace": ws, "catalogRevision": cat["revision"],
                 "receiptRevision": ((ws.get("receipts") or {}).get(task) or {}).get("revision", 0)}
 
-    def context(self, task: str, draft_id: str | None = None, workflow_id: str | None = None) -> dict:
+    def context(self, task: str, draft_id: str | None = None, workflow_id: str | None = None,
+                resolver: Resolver | None = None) -> dict:
+        """What an agent reads. With `resolver` (the agent's own grant), every stored quote is re-checked first: one
+        whose moment is gone or outside that grant is withheld."""
         cat = self.read()
         ws = wsm.state(cat)
         now = self.clock()
@@ -148,7 +582,7 @@ class WorkflowCatalog:
             d = (ws.get("drafts") or {}).get(draft_id)
             if d is None:
                 raise CatalogError(self._missing_draft(ws, task, draft_id), 404)
-            return {"revision": wsm.revision(ws), "catalogRevision": cat["revision"], "cycle": cycle, "draft": d,
+            return {"revision": wsm.revision(ws), "catalogRevision": cat["revision"], "cycle": cycle, "draft": _checked_draft(d, resolver),
                     "evidenceStatus": "These are an agent's proposed quotations, not original memory results. Independently read the "
                                       "sources with the memory tools before publishing.", **contract}
         if workflow_id:
@@ -156,7 +590,7 @@ class WorkflowCatalog:
             if w is None:
                 raise CatalogError("Workflow not found", 404)
             return {"revision": wsm.revision(ws), "catalogRevision": cat["revision"], "cycle": cycle, "historyStart": history_start,
-                    "workflow": agent_view(w), **contract}
+                    "workflow": agent_view(w, resolver), **contract}
         return {
             "task": task, "ready": wsm.ready(ws, task, now), "canFinish": wsm.can_finish(ws), "revision": wsm.revision(ws),
             "catalogRevision": cat["revision"], "historyStart": history_start, "checkedThrough": cat.get("checkedThrough"),
@@ -193,30 +627,26 @@ class WorkflowCatalog:
         if task != wsm.DISCOVER:
             raise CatalogError("Only Discover starts or resumes a cycle.", 403)
         with self.lock:
-            cat = self.read()
-            prev = copy.deepcopy(cat)
+            cat = self._mutable()
             ws = wsm.state(cat)
             wsm.start(ws, cat, self.clock())
             cat["agentWorkspace"] = ws
-            self._write(prev, cat)
-        self._emit("workspace", {"task": task, "action": "start"})
+            self._write(cat)
         return {"revision": wsm.revision(ws), "cycle": ws["cycle"], "saved": True}
 
     def pause(self) -> bool:
         with self.lock:
-            cat = self.read()
-            prev = copy.deepcopy(cat)
+            cat = self._mutable()
             ws = wsm.state(cat)
             changed = wsm.pause(ws, self.clock())
             if changed:
                 cat["agentWorkspace"] = ws
-                self._write(prev, cat)
+                self._write(cat)
         return changed
 
     def apply(self, task: str, change: wsm.Change) -> dict:
         with self.lock:
-            cat = self.read()
-            prev = copy.deepcopy(cat)
+            cat = self._mutable()
             ws = wsm.state(cat)
             if change.draft_id and change.action in ("handoff", "reject") and change.draft_id not in (ws.get("drafts") or {}):
                 raise CatalogError(self._missing_draft(ws, task, change.draft_id), 404)
@@ -225,8 +655,7 @@ class WorkflowCatalog:
             except wsm.WorkspaceError as e:
                 raise CatalogError(str(e), 409 if "revision" in str(e).lower() else 400) from e
             cat["agentWorkspace"] = ws
-            self._write(prev, cat)
-        self._emit("workspace", {"task": task, "action": change.action, "draft_id": out.get("draft_id")})
+            self._write(cat)
         return out
 
     def publish(self, draft_id: str, expected_revision: int, catalog_revision: int, note: str, resolver: Resolver,
@@ -235,8 +664,7 @@ class WorkflowCatalog:
         if not (note or "").strip():
             raise CatalogError("Explain the review decision.")
         with self.lock:
-            cat = self.read()
-            prev = copy.deepcopy(cat)
+            cat = self._mutable()
             ws = wsm.state(cat)
             try:
                 wsm.check_publish(ws, expected_revision, draft_id)
@@ -256,24 +684,24 @@ class WorkflowCatalog:
             except (EvidenceError, wsm.WorkspaceError, CatalogError) as e:
                 wsm.record_rejected_publication(ws, draft_id, str(e), self.clock())
                 cat["agentWorkspace"] = ws
-                self._write(prev, cat)
+                self._write(cat)
                 raise CatalogError(str(e), 422) from e
             wid = nxt.pop("_ids")[0]
             receipt = {"revision": nxt["revision"], "changes": nxt["changes"], "checkedThrough": nxt["checkedThrough"], "workflowId": wid,
                        "verifiedReferences": resolver.reads}
+            ws = wsm.state(nxt)
+            d = ws["drafts"][draft_id]
             d["history"].append({"agent": wsm.REVIEW, "note": note, "revision": wsm.revision(ws) + 1, "to": None, "at": iso(self.clock())})
             wsm.published(ws, draft_id, body, receipt, self.clock())
             nxt["agentWorkspace"] = ws
-            self._write(prev, nxt)
-        self._emit("published", {"workflow_id": wid, "changes": receipt["changes"]})
+            self._write(nxt)
         return receipt
 
     def finish_review(self, expected_revision: int, catalog_revision: int, note: str) -> dict:
         if not (note or "").strip():
             raise CatalogError("Explain the review decision.")
         with self.lock:
-            cat = self.read()
-            prev = copy.deepcopy(cat)
+            cat = self._mutable()
             ws = wsm.state(cat)
             try:
                 wsm.check_publish(ws, expected_revision, None)
@@ -284,12 +712,12 @@ class WorkflowCatalog:
             through = ws["cycle"]["end"]
             nxt = reconcile(cat, [], through, by="review", now=self.clock())
             nxt.pop("_ids")
+            ws = wsm.state(nxt)
             ws["cycle"].setdefault("notes", {})[wsm.REVIEW] = note
             receipt = {"revision": nxt["revision"], "changes": ws["cycle"].get("changes"), "checkedThrough": through}
             wsm.published(ws, None, None, receipt, self.clock())
             nxt["agentWorkspace"] = ws
-            self._write(prev, nxt)
-        self._emit("finished", receipt)
+            self._write(nxt)
         return receipt
 
     # ------------------------------------------------------------------ the owner
@@ -303,10 +731,10 @@ class WorkflowCatalog:
         return list(reversed(self.read()["versions"].get(wid) or []))
 
     def edit(self, wid: str, body: dict) -> dict:
-        """The owner edits a workflow. Edited fields are theirs: agents never overwrite them."""
+        """The owner edits a workflow. Edited fields are theirs: agents never overwrite them. The owner's own edits never
+        change the review status; setting one clears the "changed since your review" note."""
         with self.lock:
-            cat = self.read()
-            prev = copy.deepcopy(cat)
+            cat = self._mutable()
             w = next((w for w in cat["workflows"] if w["id"] == wid), None)
             if w is None:
                 raise CatalogError("Workflow not found", 404)
@@ -339,6 +767,7 @@ class WorkflowCatalog:
                 w["archived"] = bool(body["archived"])
             if body.get("review_status") in REVIEW_STATUSES:
                 w["reviewStatus"] = body["review_status"]
+                w.pop("reviewReset", None)
             if isinstance(body.get("review_note"), str):
                 w["reviewNote"] = body["review_note"].strip()[:4000]
             if w == before:
@@ -348,8 +777,7 @@ class WorkflowCatalog:
             _push_version(cat, before, "owner", now)
             w["revision"] = int(before.get("revision") or 0) + 1
             cat["revision"] += 1
-            self._write(prev, cat)
-        self._emit("edited", {"workflow_id": wid})
+            self._write(cat)
         return w
 
     @staticmethod
@@ -402,8 +830,7 @@ class WorkflowCatalog:
     def correct(self, wid: str, correction: str | None = None, answers: list | None = None) -> dict:
         """Free-text correction and answers to open questions. Maintain investigates them in the next cycle."""
         with self.lock:
-            cat = self.read()
-            prev = copy.deepcopy(cat)
+            cat = self._mutable()
             w = next((w for w in cat["workflows"] if w["id"] == wid), None)
             if w is None:
                 raise CatalogError("Workflow not found", 404)
@@ -432,72 +859,86 @@ class WorkflowCatalog:
                 ws["revision"] = wsm.revision(ws) + 1
                 cat["agentWorkspace"] = ws
             cat["revision"] += 1
-            self._write(prev, cat)
-        self._emit("corrected", {"workflow_id": wid})
+            self._write(cat)
         return w
 
-    # ------------------------------------------------------------------ forget, stars, profile
-    def forget(self, start: datetime, end: datetime) -> dict:
-        """Remove every citation inside [start, end]: evidence, quotes, timing runs, sequences; drafts citing it; agent notes.
+    # ------------------------------------------------------------------ when evidence leaves the index
+    def forget(self, start: datetime, end: datetime, expired_before: datetime | None = None) -> dict:
+        """The owner's Forget of [start, end]: everything cited inside it is removed (and anything else that no longer
+        resolves, classified by `expired_before`). Stars overlapping the range go too.
 
-        Returns counts plus `ids`, the workflows that changed, so the caller can drop skill drafts and guides built from them."""
-        def inside(ts) -> bool:
-            t = parse_ts(ts)
-            return t is not None and start <= t <= end
-
-        touched: list[str] = []
+        Returns counts plus `ids`, the workflows that changed or were deleted, so the caller can drop skill drafts and
+        guides built from them."""
+        out = self._remove(Removal("forget", span=(start, end), expired_before=expired_before))
         with self.lock:
-            cat = self.read()
-            prev = copy.deepcopy(cat)
+            stars = self.stars()
+            keep = [x for x in stars if not _overlaps(x, start, end)]
+            if len(keep) != len(stars):
+                self._save_stars(keep)
+                out["stars"] = len(stars) - len(keep)
+        return out
+
+    def reconcile_sources(self, reason: str, expired_before: datetime | None = None) -> dict:
+        """The index lost moments for `reason` ("excluded" or "expired"): drop or flag whatever cites them."""
+        if reason not in ("excluded", "expired"):
+            raise ValueError("reason must be 'excluded' or 'expired'")
+        return self._remove(Removal(reason, expired_before=expired_before))
+
+    def _remove(self, rm: Removal) -> dict:
+        now = self.clock()
+        with self.lock:
+            if not (self.path.exists() or self.backup.exists()):
+                return {"workflows": 0, "deleted": 0, "drafts": 0, "notes": 0, "ids": []}
+            cat = self._mutable()
+            if self.sources is not None:
+                refs = set().union(*(cited_refs(w) for w in cat["workflows"]),
+                                   *(cited_refs(v["workflow"]) for vs in cat["versions"].values() for v in vs))
+                rm.live, rm.sources = set(self.sources.moments(refs)), self.sources
+            touched, deleted, kept = [], [], []
             for w in cat["workflows"]:
-                if not _strip(w, inside):
-                    continue
-                touched.append(w["id"])
-                note = f"Some evidence was deleted by you on {iso(self.clock())[:10]}."
-                if note not in (w.get("limitations") or []):
-                    w.setdefault("limitations", []).append(note)
-                if any(not s.get("procedure") for s in w.get("stages") or []):
-                    w["evidenceStatus"] = "candidate"
-            for snaps in cat["versions"].values():
+                gone = _scrub(w, rm)
+                if gone[REMOVED] or gone[EXPIRED]:
+                    touched.append(w["id"])
+                    _settle(w, gone, now)
+                    if gone[REMOVED] and not cited_refs(w):  # nothing left to stand on
+                        deleted.append(w["id"])
+                        continue
+                kept.append(w)
+            versions_changed = 0
+            for wid in list(cat["versions"]):
+                snaps = [] if wid in deleted else cat["versions"][wid]
+                keep = []
                 for v in snaps:
-                    _strip(v["workflow"], inside)
+                    gone = _scrub(v["workflow"], rm)
+                    if gone[REMOVED] or gone[EXPIRED]:
+                        versions_changed += 1
+                        _settle(v["workflow"], gone, now)
+                        if gone[REMOVED] and not cited_refs(v["workflow"]):
+                            continue
+                    keep.append(v)
+                if keep:
+                    cat["versions"][wid] = keep
+                else:
+                    del cat["versions"][wid]
+            for i, w in enumerate(kept):
+                w["rank"] = i + 1
+            cat["workflows"] = kept
             ws = wsm.state(cat)
-            dropped = 0
-            for d in (ws.get("drafts") or {}).values():
-                if not _mentions(d.get("payload"), inside):
-                    continue
-                if d.get("status") == "open":  # an open draft cannot continue without its evidence
-                    d["status"], d["decision"] = "rejected", "Evidence in this draft was deleted by the owner."
-                d["payload"] = {}  # finished drafts keep their receipt, never the deleted sources
-                for h in d.get("history") or []:
-                    h["note"] = "(removed with the deleted evidence)"
-                dropped += 1
-            # The agents' free-text notes carry no citations to check, so drop every note that could cover the range.
-            notes = ws.get("researchNotes") or {}
-            for task in [t for t, n in notes.items() if (parse_ts(n.get("through")) or end) >= start]:
-                del notes[task]
-                dropped += 1
-            c = ws.get("cycle") or {}
-            if c.get("notes") and (parse_ts(c.get("end")) or end) >= start:
-                c["notes"] = {}
-                dropped += 1
-            stars = [x for x in self.stars() if not (inside(x.get("start")) or inside(x.get("end")))]
-            if touched or dropped:
+            drafts, notes = _scrub_workspace(ws, rm)
+            changed = bool(touched or versions_changed or drafts or notes)
+            if changed:
+                c = ws.get("cycle") or {}
+                if touched and c.get("status") in ("running", "paused"):
+                    (c.setdefault("finished", {})).pop(wsm.MAINTAIN, None)  # Maintain rewrites what lost its evidence
                 ws["revision"] = wsm.revision(ws) + 1
                 cat["agentWorkspace"] = ws
                 cat["revision"] += 1
-                self._write(prev, cat)
-            if len(stars) != len(self.stars()):
-                self._save_stars(stars)
-            if self.path.exists():  # never leave the forgotten range in the backup copy
-                self.backup.write_bytes(self.path.read_bytes())
-                self.backup.chmod(0o600)
-        return {"workflows": len(touched), "drafts": dropped, "ids": touched}
+            self._write(cat, scrub=True, notify=changed)  # also rewrites the backup, which may hold the removed copy
+        return {"workflows": len(touched), "deleted": len(deleted), "drafts": drafts, "notes": notes, "ids": touched}
 
+    # ------------------------------------------------------------------ stars and profile (the owner's own words)
     def stars(self) -> list[dict]:
-        if not self.stars_path.exists():
-            return []
-        return json.loads(self.stars_path.read_text(encoding="utf-8"))
+        return read_json(self.stars_path, [])
 
     def star(self, start: datetime, end: datetime, note: str | None = None) -> dict:
         now = self.clock()
@@ -513,8 +954,7 @@ class WorkflowCatalog:
         return s
 
     def _save_stars(self, stars: list[dict]) -> None:
-        self.stars_path.write_text(json.dumps(stars, indent=1), encoding="utf-8")
-        self.stars_path.chmod(0o600)
+        write_json(self.stars_path, stars)
 
     def unstar(self, sid: str) -> bool:
         with self.lock:
@@ -524,15 +964,17 @@ class WorkflowCatalog:
         return len(keep) != len(stars)
 
     def profile(self) -> dict:
-        if not self.profile_path.exists():
-            return {}
-        return json.loads(self.profile_path.read_text(encoding="utf-8"))
+        return read_json(self.profile_path, {})
 
     def set_profile(self, about: str) -> dict:
         p = {"about": (about or "").strip()[:4000], "updatedAt": iso(self.clock())}
-        self.profile_path.write_text(json.dumps(p, indent=1), encoding="utf-8")
-        self.profile_path.chmod(0o600)
+        write_json(self.profile_path, p)
         return p
+
+
+def _overlaps(star: dict, start: datetime, end: datetime) -> bool:
+    a, b = parse_ts(star.get("start")), parse_ts(star.get("end"))
+    return a is None or b is None or (a <= end and b >= start)
 
 
 def _push_version(cat: dict, w: dict, by: str, now: datetime) -> None:
@@ -541,9 +983,25 @@ def _push_version(cat: dict, w: dict, by: str, now: datetime) -> None:
     del snaps[:-MAX_VERSIONS]
 
 
+def _content(w: dict) -> list:
+    """What the owner reviews and an outside agent is given: the prose, the steps and their procedure. Not the
+    evidence, timings or counts, which a new cycle refreshes without changing what the workflow says."""
+    def stage(s: dict) -> list:
+        return [s.get("name"), s.get("description"), s.get("openQuestions") or [],
+                [[p.get("kind"), p.get("text"), p.get("quote")] for p in s.get("procedure") or []]]
+
+    return [[w.get(f) for f in TEXT_FIELDS], [stage(s) for s in w.get("stages") or []],
+            [w.get(k) or [] for k in ("variations", "handoffs", "openQuestions", "limitations")],
+            [[b.get("label"), b.get("stage"), b.get("type"), b.get("detail")] for b in w.get("bottlenecks") or []],
+            [r.get("summary") for r in ((w.get("timing") or {}).get("runs")) or []]]
+
+
 def reconcile(previous: dict, updates: list[dict], through: str, *, by: str, now: datetime) -> dict:
     """Merge published workflows into the catalog. An id must name an existing workflow; no id means a new one.
-    Absence from an update never removes a workflow. The owner's corrections and edited fields are kept."""
+    Absence from an update never removes a workflow. The owner's corrections and edited fields are kept.
+
+    Review status belongs to the owner: an agent's update that changes what a reviewed workflow says (its prose, steps
+    or procedure) takes "reviewed" away, with a note the console shows; an update that changes nothing keeps it."""
     cat = copy.deepcopy(previous)
     current = cat["workflows"]
     seen, created, updated, ids = set(), 0, 0, []
@@ -564,10 +1022,16 @@ def reconcile(previous: dict, updates: list[dict], through: str, *, by: str, now
                     w[f] = prior.get(f)
             if edits.get("stages"):
                 w["stages"] = prior.get("stages")
-            for k in ("userCorrection", "userEdits", "userEditedAt", "reviewStatus", "reviewNote", "archived", "createdAt", "correctedAt"):
+            for k in ("userCorrection", "userEdits", "userEditedAt", "reviewStatus", "reviewNote", "reviewReset", "archived",
+                      "createdAt", "correctedAt"):
                 if k in prior:
                     w[k] = prior[k]
             w["revision"] = int(prior.get("revision") or 0) + 1
+            if prior.get("reviewStatus") in ("reviewed", "needs_edits") and _content(w) != _content(prior):
+                if prior["reviewStatus"] == "reviewed":
+                    w["reviewStatus"] = "unreviewed"
+                w["reviewReset"] = {"reason": "changed", "note": REVIEW_RESET["changed"], "at": iso(now), "revision": w["revision"],
+                                    "reviewedRevision": prior.get("revision")}
             w["needsWorkflowReview"] = False
             w["lastReviewedAt"] = through
             w["lastChangedBy"] = by
@@ -593,50 +1057,6 @@ def reconcile(previous: dict, updates: list[dict], through: str, *, by: str, now
     cat["changes"] = {"created": created, "updated": updated}
     cat["_ids"] = ids
     return cat
-
-
-def _strip(w: dict, inside: Callable[[str], bool]) -> bool:
-    """Drop citations inside a forgotten range from one workflow record. True when something was removed."""
-    changed = False
-
-    def keep(items, ts_of):
-        nonlocal changed
-        out = [x for x in items or [] if not inside(ts_of(x))]
-        changed = changed or len(out) != len(items or [])
-        return out
-
-    def timing(t):
-        nonlocal changed
-        if not t:
-            return t
-        runs = [r for r in t.get("runs") or [] if not (inside(r["start"]["timestamp"]) or inside(r["end"]["timestamp"]))]
-        if len(runs) == len(t.get("runs") or []):
-            return t
-        changed = True
-        if not runs:
-            return None
-        mins = [(parse_ts(r["end"]["timestamp"]) - parse_ts(r["start"]["timestamp"])).total_seconds() / 60 for r in runs]
-        return {**t, "sampleCount": len(runs), "averageMinutes": round(sum(mins) / len(mins), 1), "minMinutes": round(min(mins), 1),
-                "maxMinutes": round(max(mins), 1), "runs": runs}
-
-    w["evidence"] = keep(w.get("evidence"), lambda e: e.get("timestamp"))
-    seq = keep(w.get("captureSequence"), lambda e: e.get("timestamp"))
-    w["captureSequence"] = seq if len(seq) == len(w.get("captureSequence") or []) else []
-    w["bottlenecks"] = keep(w.get("bottlenecks"), lambda b: (b.get("evidence") or {}).get("timestamp"))
-    w["timing"] = timing(w.get("timing"))
-    for s in w.get("stages") or []:
-        s["evidence"] = keep(s.get("evidence"), lambda e: e.get("timestamp"))
-        s["procedure"] = keep(s.get("procedure"), lambda p: p.get("timestamp"))
-        s["timing"] = timing(s.get("timing"))
-    return changed
-
-
-def _mentions(value, inside: Callable[[str], bool]) -> bool:
-    if isinstance(value, dict):
-        return any(_mentions(v, inside) for v in value.values())
-    if isinstance(value, list):
-        return any(_mentions(v, inside) for v in value)
-    return isinstance(value, str) and len(value) >= 19 and value[4] == "-" and inside(value)
 
 
 def all_refs(cat: dict) -> set[str]:

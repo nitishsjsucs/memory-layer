@@ -9,6 +9,10 @@ review agent's job. Nothing generated is ever trusted as an excerpt.
 normalize_workflow() turns one proposed workflow (the output contract below) into a catalog record: verified stages,
 procedure, timing runs, bottlenecks, limitations and a quality grade. Incomplete or unverifiable payloads raise
 EvidenceError with a message the agent can act on; nothing is saved.
+
+A record holds references, not memory: each evidence point is {timestamp, app, source, ref}. The moment's text, window
+title and speaker stay in the index, where Forget, retention and exclusions reach them, and are rendered at read time
+under the reader's own access. Only the short quotes that were verified (procedure items, timing boundaries) are kept.
 """
 
 from __future__ import annotations
@@ -110,23 +114,48 @@ class Point:
     def source(self) -> str:
         return self.moment.source
 
-    def ref(self) -> dict:
-        m = self.moment
-        out = {"timestamp": iso(m.ts), "app": cited_app(m), "source": m.source, "ref": m.ref}
-        if m.speaker:
-            out["speaker"] = m.speaker
-        return out
-
     def evidence(self) -> dict:
-        out = self.ref()
-        out["detail"] = self.detail[:2000]
-        if self.moment.window:
-            out["window"] = self.moment.window
-        return out
+        """The stored evidence point: where the moment is, never what it says (see the module docstring)."""
+        m = self.moment
+        return {"timestamp": iso(m.ts), "app": cited_app(m), "source": m.source, "ref": m.ref}
+
+
+EVIDENCE_KEYS = ("timestamp", "app", "source", "ref")
 
 
 def cited_app(m: Moment) -> str:
     return m.app or ("Audio" if m.source == "audio" else "?")
+
+
+def cites(m: Moment, app: str) -> bool:
+    """Whether a citation's app names this moment: its app, or for audio a microphone label or the speaker."""
+    a = app.lower()
+    if m.source == "audio":
+        return a in AUDIO_APPS or a == (m.speaker or "").lower()
+    return (m.app or "").lower() == a
+
+
+def at_second(index: MemoryIndex, timestamp, app) -> list[Moment]:
+    """Every stored moment a {timestamp, app} citation names: captured in that second, in that app. No scope."""
+    t = parse_ts(timestamp)
+    a = _s(app)
+    if t is None or a is None:
+        return []
+    second = t.replace(microsecond=0)
+    return [m for m in index.moments_in(None, second, second + timedelta(microseconds=999_999)) if cites(m, a)]
+
+
+class Sources:
+    """The index as the catalog's own housekeeping sees it (no agent scope): which cited moments still exist."""
+
+    def __init__(self, index: MemoryIndex):
+        self.index = index
+
+    def moments(self, refs) -> dict[str, Moment]:
+        return self.index.moments_by_refs(refs)
+
+    def exists(self, timestamp, app) -> bool:
+        return bool(at_second(self.index, timestamp, app))
 
 
 class Resolver:
@@ -137,28 +166,32 @@ class Resolver:
         self._cache: dict[tuple[str, str], list[Point]] = {}
         self.reads = 0
 
-    def points(self, timestamp, app) -> list[Point]:
+    def points(self, timestamp, app, *, counted: bool = True) -> list[Point]:
         t = parse_ts(timestamp)
         a = _s(app)
         if t is None or a is None:
             return []
-        second = t.replace(microsecond=0)
-        key = (iso(second), a.lower())
+        key = (iso(t.replace(microsecond=0)), a.lower())
         if key in self._cache:
             return self._cache[key]
-        self.reads += 1
-        if self.reads > MAX_SOURCE_READS:
-            raise EvidenceError("The workflow cites too many sources to validate in one save. Keep evidence compact and retry.")
-        found = []
-        for m in self.index.moments_in(None, second, second + timedelta(microseconds=999_999)):
-            if m.source == "audio":
-                ok = a.lower() in AUDIO_APPS or a.lower() == (m.speaker or "").lower()
-            else:
-                ok = (m.app or "").lower() == a.lower()
-            if ok and in_scope(m, self.grant, self.start, self.end, self.exclusions)[0]:
-                found.append(Point(m, redact(m.text, self.grant.redact).text))
+        if counted:  # a publish is bounded; re-checking what an agent reads back is not
+            self.reads += 1
+            if self.reads > MAX_SOURCE_READS:
+                raise EvidenceError("The workflow cites too many sources to validate in one save. Keep evidence compact and retry.")
+        found = [Point(m, redact(m.text, self.grant.redact).text) for m in at_second(self.index, timestamp, a) if self.sees(m)]
         self._cache[key] = found
         return found
+
+    def sees(self, m: Moment) -> bool:
+        return in_scope(m, self.grant, self.start, self.end, self.exclusions)[0]
+
+    def visible(self, refs) -> dict[str, Moment]:
+        """The cited moments that still exist and are inside this grant: what a stored reference may be shown through."""
+        return {r: m for r, m in self.index.moments_by_refs(refs).items() if self.sees(m)}
+
+    def has(self, timestamp, app) -> bool:
+        """A {timestamp, app} citation names a moment this grant can read (not counted against the publish budget)."""
+        return bool(self.points(timestamp, app, counted=False))
 
     def point(self, timestamp, app) -> Point | None:
         ps = self.points(timestamp, app)
@@ -259,7 +292,7 @@ def normalize_timing(value: dict, resolver: Resolver) -> dict | None:
             "minMinutes": round(min(minutes), 1), "maxMinutes": round(max(minutes), 1), "runs": [r for _, _, r in runs]}
 
 
-def _days(evidence: list[dict], audio: bool = True) -> int:
+def distinct_days(evidence: list[dict], audio: bool = True) -> int:
     out = set()
     for e in evidence:
         if not audio and e.get("source") == "audio":
@@ -327,7 +360,7 @@ def normalize_workflow(item: dict, resolver: Resolver) -> dict:
         stages.append({
             "name": _s(st["name"], 200), "description": _s(st["description"], 2000),
             "timing": normalize_timing(st, resolver), "procedure": procedure, "openQuestions": questions, "apps": apps,
-            "confidence": _bounded(st.get("confidence")), "observedOccurrences": len(evidence), "observedDays": _days(evidence),
+            "confidence": _bounded(st.get("confidence")), "observedOccurrences": len(evidence), "observedDays": distinct_days(evidence),
             "evidence": evidence,
         })
 
@@ -365,23 +398,12 @@ def normalize_workflow(item: dict, resolver: Resolver) -> dict:
         raise EvidenceError("This workflow has no stage evidence matching captured screen or input records. Check stages[].evidence "
                             "timestamp/app references against what the memory tools returned and retry. Recurrence is not required. "
                             "No workflow was saved.")
-    if _days(procedural) < 2:
+    if distinct_days(procedural) < 2:
         limitations.append("Only one captured day supports this candidate; repetition is not established.")
 
     supported = sum(1 for s in stages if s["procedure"])
-    stage_coverage = supported * 100 // len(stages)
-    repeated = sum(1 for s in stages if s["observedDays"] >= 2)
-    repeated_coverage = repeated * 100 // len(stages)
     confidence = _bounded(item.get("confidence"))
-    distinct, direct = _days(evidence), _days(evidence, audio=False)
-    count = len(evidence)
-    if confidence >= 75 and direct >= 2 and stage_coverage == 100 and repeated_coverage >= 75:
-        grade = "strong"
-    elif confidence >= 55 and count >= 2 and stage_coverage >= 50 and repeated_coverage >= 50:
-        grade = "good"
-    else:
-        grade = "limited"
-    plural = lambda n, w: f"{n} {w}{'' if n == 1 else 's'}"  # noqa: E731
+    distinct = distinct_days(evidence)
     apps = _strings(item.get("apps"), 12, 80)
     for e in procedural:
         if e["app"] not in apps:
@@ -394,43 +416,71 @@ def normalize_workflow(item: dict, resolver: Resolver) -> dict:
         "evidenceVersion": 3,
         "evidenceStatus": "supported-steps" if supported == len(stages) else "candidate",
         "captureSequence": sequence, "openQuestions": _strings(item.get("openQuestions"), 8), "limitations": limitations,
-        "repetitions": distinct, "frequency": f"Observed on {plural(distinct, 'captured day')}",
+        "repetitions": distinct, "frequency": frequency(distinct),
         "timing": normalize_timing(item, resolver), "confidence": confidence, "apps": apps,
         "people": _strings(item.get("people"), 12, 120), "teams": _strings(item.get("teams"), 8, 120),
         "handoffs": _strings(item.get("handoffs"), 10), "variations": _strings(item.get("variations"), 10),
         "stages": stages, "bottlenecks": bottlenecks, "evidence": evidence,
-        "quality": {"grade": grade, "evidenceCount": count, "distinctDays": distinct, "stageEvidenceCoverage": stage_coverage,
-                    "repeatedStageCoverage": repeated_coverage,
-                    "reasons": [f"{plural(count, 'captured reference')} matched this map",
-                                f"Evidence spans {plural(distinct, 'separate day')}",
-                                f"Non-audio evidence spans {plural(direct, 'separate day')}",
-                                f"{supported} of {len(stages)} stages have supporting procedural details",
-                                f"{repeated} of {len(stages)} stages were observed on more than one day"]},
+        "quality": quality(stages, evidence, confidence),
     }
 
 
+def _plural(n: int, w: str) -> str:
+    return f"{n} {w}{'' if n == 1 else 's'}"
+
+
+def frequency(days: int) -> str:
+    return f"Observed on {_plural(days, 'captured day')}"
+
+
+def quoted(s: dict) -> bool:
+    """A stage has verified procedure: at least one item still carries its quote (an expired item keeps only its claim)."""
+    return any(p.get("quote") for p in s.get("procedure") or [])
+
+
+def quality(stages: list[dict], evidence: list[dict], confidence: int, notes: tuple[str, ...] = ()) -> dict:
+    """The grade, from what the record can still show: its evidence points and its quoted procedure. Used when a
+    workflow is published and again whenever evidence is deleted or expires, so the grade never outlives its sources."""
+    n = max(1, len(stages))
+    supported = sum(1 for s in stages if quoted(s))
+    repeated = sum(1 for s in stages if distinct_days(s.get("evidence") or []) >= 2)
+    stage_coverage, repeated_coverage = supported * 100 // n, repeated * 100 // n
+    distinct, direct, count = distinct_days(evidence), distinct_days(evidence, audio=False), len(evidence)
+    if confidence >= 75 and direct >= 2 and stage_coverage == 100 and repeated_coverage >= 75:
+        grade = "strong"
+    elif confidence >= 55 and count >= 2 and stage_coverage >= 50 and repeated_coverage >= 50:
+        grade = "good"
+    else:
+        grade = "limited"
+    return {"grade": grade, "evidenceCount": count, "distinctDays": distinct, "stageEvidenceCoverage": stage_coverage,
+            "repeatedStageCoverage": repeated_coverage,
+            "reasons": [f"{_plural(count, 'captured reference')} matched this map",
+                        f"Evidence spans {_plural(distinct, 'separate day')}",
+                        f"Non-audio evidence spans {_plural(direct, 'separate day')}",
+                        f"{supported} of {len(stages)} stages have supporting procedural details",
+                        f"{repeated} of {len(stages)} stages were observed on more than one day", *notes]}
+
+
+def live_ref(item: dict | None) -> str | None:
+    """The moment an item cites, unless it has expired (an expired item keeps its address but stands on nothing)."""
+    return None if not item or item.get("expired") else item.get("ref")
+
+
+def stage_refs(s: dict) -> set[str]:
+    refs = {live_ref(e) for e in s.get("evidence") or []} | {live_ref(p) for p in s.get("procedure") or []}
+    for r in ((s.get("timing") or {}).get("runs")) or []:
+        refs |= {live_ref(r.get("start")), live_ref(r.get("end"))}
+    refs.discard(None)
+    return refs
+
+
 def cited_refs(w: dict) -> set[str]:
-    """Every moment a catalog record cites: evidence, procedure, timing boundaries, bottlenecks, the capture sequence."""
-    refs: set[str] = set()
-
-    def timing(t):
-        for r in (t or {}).get("runs") or []:
-            for b in (r.get("start"), r.get("end")):
-                if b and b.get("ref"):
-                    refs.add(b["ref"])
-
-    for e in w.get("evidence") or []:
-        refs.add(e.get("ref"))
-    for e in w.get("captureSequence") or []:
-        refs.add(e.get("ref"))
-    timing(w.get("timing"))
+    """Every moment a catalog record still cites: evidence, procedure, timing boundaries, bottlenecks, the capture sequence."""
+    refs: set[str] = {live_ref(e) for e in [*(w.get("evidence") or []), *(w.get("captureSequence") or [])]}
+    for r in ((w.get("timing") or {}).get("runs")) or []:
+        refs |= {live_ref(r.get("start")), live_ref(r.get("end"))}
     for s in w.get("stages") or []:
-        for e in s.get("evidence") or []:
-            refs.add(e.get("ref"))
-        for p in s.get("procedure") or []:
-            refs.add(p.get("ref"))
-        timing(s.get("timing"))
-    for b in w.get("bottlenecks") or []:
-        refs.add((b.get("evidence") or {}).get("ref"))
+        refs |= stage_refs(s)
+    refs |= {live_ref(b.get("evidence")) for b in w.get("bottlenecks") or []}
     refs.discard(None)
     return refs

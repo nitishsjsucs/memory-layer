@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Callable
 
 from ..db import iso
+from ..files import write_json
 from . import workspace as wsm
 
 PROMPTS = Path(__file__).parent / "prompts"
@@ -315,7 +316,7 @@ class WorkflowAgents:
         if "schedule_hours" in changes and not 1 <= int(changes["schedule_hours"]) <= 168:
             raise ValueError("schedule_hours must be 1..168")
         s.update({k: v for k, v in changes.items() if v is not None})
-        self.settings_path.write_text(json.dumps(s, indent=1), encoding="utf-8")
+        write_json(self.settings_path, s)
         if changes.get("enabled") is False:
             for t in wsm.TASKS:  # turning discovery off revokes the agents' access
                 self.rt.clients.revoke(client_id(t))
@@ -332,7 +333,7 @@ class WorkflowAgents:
 
     def _save_state(self) -> None:
         if self.state is not None:
-            self.state_path.write_text(json.dumps(self.state.to_dict(), indent=1), encoding="utf-8")
+            write_json(self.state_path, self.state.to_dict())
 
     def running(self) -> bool:
         return self.thread is not None and self.thread.is_alive()

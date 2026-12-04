@@ -19,7 +19,7 @@ from .policy import describe_access, scope_lines
 from .workflows import release as wfrel
 from .workflows.activity import sessions as day_sessions
 from .workflows.catalog import CatalogError
-from .workflows.drafting import markdown
+from .workflows.drafting import markdown, skill_targets
 
 
 def bearer(headers) -> str | None:
@@ -270,7 +270,8 @@ def register_control(mcp, rt, console_token: str) -> None:
                 "reviewStatus": w.get("reviewStatus") or "unreviewed", "archived": bool(w.get("archived")),
                 "needsWorkflowReview": bool(w.get("needsWorkflowReview")), "userEdited": bool(w.get("userEdits")),
                 "lastReviewedAt": w.get("lastReviewedAt"), "createdAt": w.get("createdAt"), "revision": w.get("revision"),
-                "lastChangedBy": w.get("lastChangedBy")}
+                "lastChangedBy": w.get("lastChangedBy"), "reviewReset": w.get("reviewReset"),
+                "evidenceDeleted": w.get("evidenceDeleted"), "evidenceExpired": w.get("evidenceExpired")}
 
     def found(wid: str) -> dict:
         w = cat.get(wid)
@@ -343,38 +344,46 @@ def register_control(mcp, rt, console_token: str) -> None:
         stars = [st for st in cat.stars() if local(st["start"]) <= d <= local(st["end"])]
         return {"date": d.isoformat(), "moments": len(moments), "sessions": out, "stars": stars}
 
+    def skill_home():
+        from pathlib import Path as _Path
+
+        return rt.settings.home / "agent-home" if rt.settings.demo else _Path.home()
+
+    @route("/v1/workflows/skill-targets", ["GET"])
+    def workflow_skill_targets(request, body):
+        """The folders install-skill writes to on this machine, shown before the owner confirms."""
+        return {"targets": [str(p) for p in skill_targets(skill_home())]}
+
     @route("/v1/workflows/{wid}", ["GET"])
     def workflow_get(request, body):
+        """The owner's view: evidence rendered from memory as it is now; nothing the index no longer holds."""
         wid = request.path_params["wid"]
-        w = found(wid)
+        w = cat.owner_record(found(wid))
         return {"workflow": w, "versions": [{k: v.get(k) for k in ("revision", "savedAt", "by")} for v in cat.versions(wid)],
                 "skill": rt.drafts.skill(wid), "guide": rt.drafts.guide(wid)}
 
     @route("/v1/workflows/{wid}/edit", ["POST"])
     def workflow_edit(request, body):
-        return {"workflow": cat.edit(request.path_params["wid"], body)}
+        return {"workflow": cat.owner_record(cat.edit(request.path_params["wid"], body))}
 
     @route("/v1/workflows/{wid}/correct", ["POST"])
     def workflow_correct(request, body):
-        return {"workflow": cat.correct(request.path_params["wid"], body.get("correction"), body.get("answers"))}
+        return {"workflow": cat.owner_record(cat.correct(request.path_params["wid"], body.get("correction"), body.get("answers")))}
 
     @route("/v1/workflows/{wid}/markdown", ["GET"])
     def workflow_markdown(request, body):
-        return {"markdown": markdown(found(request.path_params["wid"]))}
+        return {"markdown": markdown(cat.owner_record(found(request.path_params["wid"])))}
 
     @route("/v1/workflows/{wid}/draft", ["POST"])
     def workflow_draft(request, body):
         kind = body.get("kind")
         if kind not in ("skill", "sop"):
             raise ValueError("kind must be skill or sop")
-        return rt.drafts.generate(kind, found(request.path_params["wid"]), rt.agents.settings()["model"])
+        return rt.drafts.generate(kind, cat.owner_record(found(request.path_params["wid"])), rt.agents.settings()["model"])
 
     @route("/v1/workflows/{wid}/install-skill", ["POST"])
     def workflow_install_skill(request, body):
-        from pathlib import Path as _Path
-
-        home = rt.settings.home / "agent-home" if rt.settings.demo else _Path.home()
-        return rt.drafts.install_skill(request.path_params["wid"], home)
+        return rt.drafts.install_skill(request.path_params["wid"], skill_home())
 
     @route("/v1/lens", ["POST"])
     def lens(request, body):
