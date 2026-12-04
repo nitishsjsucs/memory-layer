@@ -1,9 +1,10 @@
 import { Check, Info, MousePointerClick, ShieldOff } from "lucide-react"
-import { isLensVisible, type HiddenReason, type LensResult, type Moment, type Source } from "@/lib/api"
+import { isLensVisible, type ApiError, type HiddenReason, type LensResult, type Moment, type Source } from "@/lib/api"
 import { fmtTime, fmtWhen, grantLabel, purposeLabel, reasonLabel, SOURCE_LABEL } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { EmptyState, Field, Pill, SectionLabel, SourceDot, SourceIcon } from "@/components/bits"
 import { LensItemCard } from "@/components/consent-card"
+import { ErrorBlock, StaleNote, type StaleInput } from "@/components/states"
 import { Highlighted } from "./results-list"
 
 export function LensPanel({
@@ -11,15 +12,13 @@ export function LensPanel({
   agentName,
   purpose,
   q,
-  loading,
-  error,
+  state,
 }: {
   result: LensResult | null
   agentName: string
   purpose: string
   q: string
-  loading: boolean
-  error: string | null
+  state: StaleInput & { error: ApiError | null }
 }) {
   return (
     <div className="flex h-full flex-col">
@@ -45,14 +44,18 @@ export function LensPanel({
         )}
       </div>
 
-      <div className={cn("min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3", loading && "opacity-70")}>
-        {error && <p className="text-xs text-bad-fg">Lens failed: {error}</p>}
-        {!result && !error && <div className="h-24 animate-pulse rounded-md bg-muted/70" />}
+      <div
+        className={cn("min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-3 transition-opacity", state.stale && state.loading && "opacity-60")}
+        aria-busy={state.loading || undefined}
+      >
+        <StaleNote state={state} />
+        {state.error && !result && <ErrorBlock title="The lens could not be computed" error={state.error} onRetry={state.reload} className="py-6" />}
+        {!result && !state.error && <div role="status" aria-label="Loading the lens" className="h-24 animate-pulse rounded-md bg-muted/70" />}
 
         {result && !isLensVisible(result) && (
           <div className="rounded-md border border-bad-bd bg-bad-bg p-3 text-xs text-bad-fg">
             <p className="flex items-center gap-1.5 font-medium">
-              <ShieldOff className="size-3.5" /> {agentName} would be denied
+              <ShieldOff className="size-3.5" aria-hidden /> {agentName} would be denied
             </p>
             <p className="mt-1">{result.message}</p>
           </div>
@@ -71,7 +74,7 @@ export function LensPanel({
               <ul className="space-y-1">
                 {result.scope.lines.map((l) => (
                   <li key={l} className="flex items-start gap-2 text-xs leading-snug">
-                    <Check className="mt-0.5 size-3 shrink-0 text-muted-foreground" />
+                    <Check className="mt-0.5 size-3 shrink-0 text-muted-foreground" aria-hidden />
                     {l}
                   </li>
                 ))}
@@ -96,8 +99,8 @@ export function LensPanel({
                     <LensItemCard key={i} item={it} />
                   ))}
                   {result.note && (
-                    <p className="flex items-start gap-1.5 rounded-md bg-muted/60 px-2 py-1.5 text-[11px] text-muted-foreground">
-                      <Info className="mt-px size-3 shrink-0" />
+                    <p className="flex items-start gap-1.5 rounded-md bg-muted/60 px-2 py-1.5 text-xs text-muted-foreground">
+                      <Info className="mt-px size-3 shrink-0" aria-hidden />
                       <span>
                         Plus this note: <i>“{result.note}”</i>
                       </span>
@@ -122,7 +125,7 @@ function LensCounts({ result }: { result: Extract<LensResult, { counts: unknown 
   return (
     <section className="space-y-2">
       <SectionLabel>On this day</SectionLabel>
-      <div className="flex h-2 overflow-hidden rounded-full bg-muted">
+      <div className="flex h-2 overflow-hidden rounded-full bg-muted" aria-hidden>
         <div className="h-full bg-allowed" style={{ width: total ? `${(visible / total) * 100}%` : 0 }} />
         <div className="hatch-strong h-full flex-1" />
       </div>
@@ -139,7 +142,7 @@ function LensCounts({ result }: { result: Extract<LensResult, { counts: unknown 
           {reasons.map(([r, n]) => (
             <li key={r} className="flex items-center gap-2 text-xs">
               <span className="w-36 shrink-0 truncate">{reasonLabel(r)}</span>
-              <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
+              <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted" aria-hidden>
                 <span className="hatch-strong block h-full bg-muted-foreground/30" style={{ width: `${(n / Math.max(hidden, 1)) * 100}%` }} />
               </span>
               <b className="w-6 text-right tabular">{n}</b>
@@ -205,7 +208,7 @@ export function MomentPanel({
                 {moment.ref}
               </Field>
             </dl>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               Shown as stored. Keys and card numbers were masked at ingest; excluded apps are never stored.
             </p>
           </>
@@ -223,7 +226,7 @@ export function MomentPanel({
               </span>
             ))}
           </div>
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             Turn on <b>See as</b> to check what an agent could reach.
           </p>
         </section>

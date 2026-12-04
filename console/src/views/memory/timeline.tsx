@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react"
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react"
 import type { LensMoment, Moment, Source } from "@/lib/api"
 import { addDays, fmtTime, reasonLabel, SOURCE_LABEL } from "@/lib/format"
 import { useNow } from "@/lib/hooks"
@@ -8,9 +8,9 @@ import { SourceIcon } from "@/components/bits"
 const HOUR = 3_600_000
 const LANES: Source[] = ["screen", "audio", "input"]
 const AXIS_H = 18
-const MATCH_H = 14
+const MATCH_H = 16
 const LANE_H = 24
-const REASON_H = 13
+const REASON_H = 15
 
 export interface TimelineProps {
   day: Date
@@ -55,7 +55,141 @@ function nearest(list: Moment[], t: number): Moment | null {
   return a
 }
 
-export function DayTimeline({ day, moments, lens, lensDenied, agentName, matchIds, selectedId, onSelect, fit, paused }: TimelineProps) {
+type Pct = (t: number) => number
+type Hidden = (m: Moment) => string | null
+const laneTopFor = (laneH: number) => (i: number) => AXIS_H + MATCH_H + i * laneH
+
+/** Hour lines and labels. */
+const HourGrid = memo(function HourGrid({ hours, pct }: { hours: number[]; pct: Pct }) {
+  return (
+    <>
+      {hours.map((h, i) => {
+        const p = pct(h)
+        return (
+          <div key={h} aria-hidden>
+            <div className="absolute w-px bg-border" style={{ left: `${p}%`, top: AXIS_H - 2, bottom: 0 }} />
+            <span
+              className={cn(
+                "absolute top-0 font-mono text-xs leading-[14px] text-muted-foreground tabular",
+                i === 0 && p < 2 ? "" : p > 97 ? "-translate-x-full" : "-translate-x-1/2",
+              )}
+              style={{ left: `${p}%` }}
+            >
+              {fmtTime(h)}
+            </span>
+          </div>
+        )
+      })}
+    </>
+  )
+})
+
+/** Bands over moments the lens hides, with their reason when there is room. */
+const RunsLayer = memo(function RunsLayer({ runs, pct, laneH, width }: { runs: Run[]; pct: Pct; laneH: number; width: number }) {
+  const laneTop = laneTopFor(laneH)
+  return (
+    <>
+      {runs.map((r) => {
+        const i = LANES.indexOf(r.lane)
+        const left = pct(r.start)
+        const w = pct(r.end) - left
+        const px = (w / 100) * width + 6
+        return (
+          <div key={`${r.lane}-${r.start}`} aria-hidden>
+            <div
+              className="hatch-strong absolute rounded-[3px] border border-dashed border-muted-foreground/60 bg-muted/70"
+              style={{ left: `calc(${left}% - 3px)`, width: `calc(${w}% + 6px)`, top: laneTop(i) + 3, height: LANE_H - 6 }}
+              title={`${r.count} hidden · ${reasonLabel(r.reason)}`}
+            />
+            {px > 84 && (
+              <span
+                className="pointer-events-none absolute -translate-x-1/2 text-xs leading-[14px] whitespace-nowrap text-muted-foreground"
+                style={{ left: `${left + w / 2}%`, top: laneTop(i) + LANE_H - 1 }}
+              >
+                {reasonLabel(r.reason)}
+              </span>
+            )}
+          </div>
+        )
+      })}
+    </>
+  )
+})
+
+/** One tick per moment: up to a few thousand nodes, so it redraws only when the moments, the lens or the axis change. */
+const TickLayer = memo(function TickLayer({
+  byLane,
+  hiddenReason,
+  pct,
+  laneH,
+}: {
+  byLane: Record<Source, Moment[]>
+  hiddenReason: Hidden
+  pct: Pct
+  laneH: number
+}) {
+  const laneTop = laneTopFor(laneH)
+  return (
+    <>
+      {LANES.map((lane, i) =>
+        byLane[lane].map((m) => {
+          const hidden = hiddenReason(m)
+          return (
+            <div
+              key={m.id}
+              aria-hidden
+              className={cn("absolute rounded-[1px]", hidden && "opacity-40")}
+              style={{
+                left: `${pct(ts(m))}%`,
+                width: 2,
+                marginLeft: -1,
+                top: laneTop(i) + 5,
+                height: LANE_H - 10,
+                background: hidden ? "var(--muted-foreground)" : `var(--src-${lane})`,
+              }}
+            />
+          )
+        }),
+      )}
+    </>
+  )
+})
+
+/** Diamonds above the lanes for moments that match the search. */
+const MatchLayer = memo(function MatchLayer({
+  moments,
+  matchIds,
+  hiddenReason,
+  pct,
+}: {
+  moments: Moment[]
+  matchIds: Set<number>
+  hiddenReason: Hidden
+  pct: Pct
+}) {
+  return (
+    <>
+      {moments
+        .filter((m) => matchIds.has(m.id))
+        .map((m) => {
+          const hidden = !!hiddenReason(m)
+          return (
+            <span
+              key={m.id}
+              aria-hidden
+              className={cn(
+                "absolute size-[7px] rotate-45 rounded-[1px]",
+                hidden ? "bg-card ring-1 ring-muted-foreground" : "bg-match ring-1 ring-foreground/60",
+              )}
+              style={{ left: `${pct(ts(m))}%`, top: AXIS_H + 4, marginLeft: -3.5 }}
+            />
+          )
+        })}
+    </>
+  )
+})
+
+export const DayTimeline = memo(function DayTimeline({ day, moments, lens, lensDenied, agentName, matchIds, selectedId, onSelect, fit, paused }: TimelineProps) {
   const now = useNow(30_000)
   const trackRef = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(800)
@@ -134,14 +268,17 @@ export function DayTimeline({ day, moments, lens, lensDenied, agentName, matchId
   }, [lensOn, byLane, hiddenReason, hi, lo])
 
   const laneH = LANE_H + (lensOn ? REASON_H : 0)
-  const laneTop = (i: number) => AXIS_H + MATCH_H + i * laneH
+  const laneTop = laneTopFor(laneH)
   const trackH = AXIS_H + MATCH_H + LANES.length * laneH
 
-  const hourStep = span > 14 * HOUR ? 2 : 1
-  const hours: number[] = []
-  for (let t = Math.ceil(lo / HOUR) * HOUR; t <= hi; t += hourStep * HOUR) hours.push(t)
+  const hours = useMemo(() => {
+    const step = span > 14 * HOUR ? 2 : 1
+    const out: number[] = []
+    for (let t = Math.ceil(lo / HOUR) * HOUR; t <= hi; t += step * HOUR) out.push(t)
+    return out
+  }, [lo, hi, span])
 
-  const selected = selectedId !== null ? moments.find((m) => m.id === selectedId) ?? null : null
+  const selected = useMemo(() => (selectedId !== null ? (moments.find((m) => m.id === selectedId) ?? null) : null), [moments, selectedId])
 
   const locate = (e: PointerEvent<HTMLDivElement>): { t: number; lane: Source | null; x: number } => {
     const rect = e.currentTarget.getBoundingClientRect()
@@ -210,7 +347,7 @@ export function DayTimeline({ day, moments, lens, lensDenied, agentName, matchId
     <div className="flex select-none">
       {/* lane labels */}
       <div className="relative w-[78px] shrink-0" style={{ height: trackH }}>
-        <span className="absolute left-0 text-[10.5px] text-muted-foreground" style={{ top: AXIS_H, lineHeight: `${MATCH_H}px` }}>
+        <span className="absolute left-0 text-xs text-muted-foreground" style={{ top: AXIS_H, lineHeight: `${MATCH_H}px` }}>
           {matchIds ? "Matches" : ""}
         </span>
         {LANES.map((lane, i) => (
@@ -248,24 +385,7 @@ export function DayTimeline({ day, moments, lens, lensDenied, agentName, matchId
         }}
         onKeyDown={onKeyDown}
       >
-        {/* hour grid + labels */}
-        {hours.map((h, i) => {
-          const p = pct(h)
-          return (
-            <div key={h}>
-              <div className="absolute w-px bg-border" style={{ left: `${p}%`, top: AXIS_H - 2, bottom: 0 }} />
-              <span
-                className={cn(
-                  "absolute top-0 font-mono text-[10.5px] leading-3 text-muted-foreground tabular",
-                  i === 0 && p < 2 ? "" : p > 97 ? "-translate-x-full" : "-translate-x-1/2",
-                )}
-                style={{ left: `${p}%` }}
-              >
-                {fmtTime(h)}
-              </span>
-            </div>
-          )
-        })}
+        <HourGrid hours={hours} pct={pct} />
 
         {/* the future, when looking at today */}
         {isToday && now < hi && (
@@ -289,81 +409,38 @@ export function DayTimeline({ day, moments, lens, lensDenied, agentName, matchId
           />
         ))}
 
-        {/* hidden runs (lens) */}
-        {runs.map((r) => {
-          const i = LANES.indexOf(r.lane)
-          const left = pct(r.start)
-          const w = pct(r.end) - left
-          const px = (w / 100) * width + 6
-          return (
-            <div key={`${r.lane}-${r.start}`}>
-              <div
-                className="hatch-strong absolute rounded-[3px] border border-dashed border-muted-foreground/60 bg-muted/70"
-                style={{ left: `calc(${left}% - 3px)`, width: `calc(${w}% + 6px)`, top: laneTop(i) + 3, height: LANE_H - 6 }}
-                title={`${r.count} hidden · ${reasonLabel(r.reason)}`}
-              />
-              {px > 74 && (
-                <span
-                  className="pointer-events-none absolute -translate-x-1/2 text-[10px] leading-3 whitespace-nowrap text-muted-foreground"
-                  style={{ left: `${left + w / 2}%`, top: laneTop(i) + LANE_H - 1 }}
-                >
-                  {reasonLabel(r.reason)}
-                </span>
-              )}
-            </div>
-          )
-        })}
+        <RunsLayer runs={runs} pct={pct} laneH={laneH} width={width} />
+        <TickLayer byLane={byLane} hiddenReason={hiddenReason} pct={pct} laneH={laneH} />
+        {matchIds && <MatchLayer moments={moments} matchIds={matchIds} hiddenReason={hiddenReason} pct={pct} />}
 
-        {/* ticks */}
-        {LANES.map((lane, i) =>
-          byLane[lane].map((m) => {
-            const hidden = hiddenReason(m)
-            const sel = m.id === selectedId
-            return (
-              <div
-                key={m.id}
-                className={cn("absolute rounded-[1px]", hidden ? "opacity-40" : "", sel && "z-10")}
-                style={{
-                  left: `${pct(ts(m))}%`,
-                  width: sel ? 3 : 2,
-                  marginLeft: sel ? -1.5 : -1,
-                  top: laneTop(i) + (sel ? 2 : 5),
-                  height: sel ? LANE_H - 4 : LANE_H - 10,
-                  background: hidden ? "var(--muted-foreground)" : `var(--src-${lane})`,
-                }}
-              />
-            )
-          }),
+        {/* the selected moment, drawn over its tick */}
+        {selected && (
+          <div
+            aria-hidden
+            className={cn("absolute z-10 rounded-[1px]", hiddenReason(selected) && "opacity-60")}
+            style={{
+              left: `${pct(ts(selected))}%`,
+              width: 3,
+              marginLeft: -1.5,
+              top: laneTop(Math.max(0, LANES.indexOf(selected.source))) + 2,
+              height: LANE_H - 4,
+              background: hiddenReason(selected) ? "var(--muted-foreground)" : `var(--src-${selected.source})`,
+            }}
+          />
         )}
-
-        {/* search matches */}
-        {matchIds &&
-          moments
-            .filter((m) => matchIds.has(m.id))
-            .map((m) => {
-              const hidden = !!hiddenReason(m)
-              return (
-                <span
-                  key={m.id}
-                  className={cn(
-                    "absolute size-[7px] rotate-45 rounded-[1px]",
-                    hidden ? "bg-card ring-1 ring-muted-foreground" : "bg-match ring-1 ring-foreground/60",
-                  )}
-                  style={{ left: `${pct(ts(m))}%`, top: AXIS_H + 3, marginLeft: -3.5 }}
-                />
-              )
-            })}
 
         {/* now */}
         {isToday && now >= lo && now <= hi && (
           <>
             <div
+              aria-hidden
               className={cn("absolute w-[1.5px]", paused ? "bg-warn-dot" : "bg-ok-dot")}
               style={{ left: `${pct(now)}%`, top: AXIS_H, bottom: 0 }}
             />
             <span
+              aria-hidden
               className={cn(
-                "absolute flex items-center gap-1 text-[10px] leading-3 font-semibold whitespace-nowrap",
+                "absolute flex items-center gap-1 text-xs leading-[14px] font-semibold whitespace-nowrap",
                 paused ? "text-warn-fg" : "text-ok-fg",
                 pct(now) > 92 ? "-translate-x-full pr-1" : "pl-1",
               )}
@@ -376,18 +453,20 @@ export function DayTimeline({ day, moments, lens, lensDenied, agentName, matchId
 
         {/* hover guide */}
         {guideX !== null && !dragging.current && (
-          <div className="pointer-events-none absolute w-px bg-foreground/25" style={{ left: guideX, top: AXIS_H, bottom: 0 }} />
+          <div aria-hidden className="pointer-events-none absolute w-px bg-foreground/25" style={{ left: guideX, top: AXIS_H, bottom: 0 }} />
         )}
 
         {/* playhead */}
         {selected && (
           <>
             <div
+              aria-hidden
               className="pointer-events-none absolute z-20 w-[1.5px] bg-foreground"
               style={{ left: `${pct(ts(selected))}%`, top: AXIS_H - 2, bottom: 0, marginLeft: -0.75 }}
             />
             <span
-              className="pointer-events-none absolute top-0 z-20 -translate-x-1/2 rounded bg-foreground px-1 font-mono text-[10px] leading-[14px] text-background tabular"
+              aria-hidden
+              className="pointer-events-none absolute top-0 z-20 -translate-x-1/2 rounded bg-foreground px-1 font-mono text-xs leading-4 text-background tabular"
               style={{ left: `${pct(ts(selected))}%` }}
             >
               {fmtTime(selected.ts, true)}
@@ -398,10 +477,11 @@ export function DayTimeline({ day, moments, lens, lensDenied, agentName, matchId
         {/* hover preview */}
         {hover && (
           <div
+            aria-hidden
             className="pointer-events-none absolute z-30 w-[280px] rounded-lg border bg-popover p-2.5 text-popover-foreground shadow-lg"
             style={{ left: Math.min(Math.max(hover.x - 140, -70), width - 210), top: trackH + 6 }}
           >
-            <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <SourceIcon source={hover.m.source} />
               <span className="font-mono text-foreground tabular">{fmtTime(hover.m.ts, true)}</span>
               <span className="truncate">
@@ -412,7 +492,7 @@ export function DayTimeline({ day, moments, lens, lensDenied, agentName, matchId
             {hover.m.window && <p className="mt-0.5 truncate text-xs font-medium">{hover.m.window}</p>}
             <p className="mt-1 line-clamp-3 text-xs leading-snug">{hover.m.text || <i className="text-muted-foreground">No text</i>}</p>
             {lensOn && (
-              <p className={cn("mt-1.5 text-[11px] font-medium", hoverReason ? "text-muted-foreground" : "text-ok-fg")}>
+              <p className={cn("mt-1.5 text-xs font-medium", hoverReason ? "text-muted-foreground" : "text-ok-fg")}>
                 {hoverReason ? `Hidden from ${agentName ?? "agent"} · ${reasonLabel(hoverReason)}` : `Visible to ${agentName ?? "agent"}`}
               </p>
             )}
@@ -421,4 +501,4 @@ export function DayTimeline({ day, moments, lens, lensDenied, agentName, matchId
       </div>
     </div>
   )
-}
+})
