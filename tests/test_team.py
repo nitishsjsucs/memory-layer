@@ -732,7 +732,7 @@ def test_the_team_store_is_registered_for_forget(team):
     share(a, {"kind": "workflow", "id": wf_id(a)})
     d = {s["name"]: s for s in a.stores.describe()}
     assert [s["name"] for s in a.stores.describe()][:4] == ["workflows", "index", "team", "routines"]
-    assert {"skills", "automations"} <= {s["name"] for s in a.stores.describe()}
+    assert {"skills", "automations", "assistant"} <= {s["name"] for s in a.stores.describe()}
     assert d["team"]["holds"] == "memory" and d["team"]["forget"] and d["team"]["reconcile"]
     assert any(p.endswith("shared.json") for p in d["team"]["paths"]) and any("/library/" in p for p in d["team"]["paths"])
 

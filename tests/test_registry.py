@@ -39,9 +39,11 @@ def rpc(c, token, method, params=None, id=1):
 def test_the_registry_splits_agents_tools_from_internal_ones():
     assert PUBLIC and REVIEW == ["workflow_workspace"] and "workflow_workspace" in INTERNAL
     assert set(REGISTRY.tools["workflow_workspace"].callers) == {client_id(t) for t in TASKS}
+    assert set(REGISTRY.tools["refine_workflow"].callers) == {"ml_assistant"}  # the owner's assistant alone
     assert [t.name for t in REGISTRY.visible_to(None)] == PUBLIC == [t.name for t in REGISTRY.visible_to("cursor")]
     assert [t.name for t in REGISTRY.visible_to("workflow_review")] == PUBLIC + REVIEW
     assert [t.name for t in REGISTRY.visible_to("ml_skill_learner")] == PUBLIC + ["skill_inventory", "skill_save"]
+    assert [t.name for t in REGISTRY.visible_to("ml_assistant")] == PUBLIC + ["refine_workflow"]
 
 
 def test_the_server_lists_exactly_the_registry_for_each_caller(rt):
@@ -106,7 +108,8 @@ def test_replay_and_the_sandbox_call_exactly_what_the_callers_server_lists(rt, t
 
 # Valid arguments by name. A tool with a new required argument must add a value here (the test says which).
 SAMPLE = {"purpose": "workflow_mapping", "query": "refund", "task": "refund an order", "workflow_id": "not-a-workflow", "action": "context",
-          "name": "a-skill", "description": "What it does.", "instructions": "Steps.", "evidence": [], "scenarios": []}
+          "name": "a-skill", "description": "What it does.", "instructions": "Steps.", "evidence": [], "scenarios": [],
+          "learning": "Check the charge before refunding."}
 
 
 def test_every_valid_call_by_an_allowed_client_writes_exactly_one_receipt(rt):

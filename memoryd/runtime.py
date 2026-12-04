@@ -509,4 +509,12 @@ def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capt
 
     auto = AutomationService.for_runtime(rt, notify=macos_banner if want_notify and sys.platform == "darwin" else None)
     rt.stores.register("automations", holds="memory", forget=auto.forget_range, reconcile=auto.reconcile, paths=auto.store_paths)
+
+    # The owner's assistant (memoryd/assistant/): its conversations hold answers and questions derived from memory.
+    # After the index: a turn goes when a moment it read no longer resolves.
+    from .assistant import Assistant
+
+    rt.assistant = Assistant(rt)
+    rt.stores.register("assistant", holds="memory", forget=rt.assistant.forget_range, reconcile=rt.assistant.reconcile,
+                       paths=rt.assistant.paths)
     return rt

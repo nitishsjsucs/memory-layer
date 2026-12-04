@@ -19,7 +19,7 @@ def _view(call: Call):
     """The reviewed workflows, the moments they cite that this grant can see, the grant's window, and what was held."""
     gate, g = call.gate, call.grant
     start, end = gate.window(g, None)
-    wfs, held = wfrel.releasable(gate.catalog.workflows())  # only what the owner reviewed; held: {id: reason}
+    wfs, held = wfrel.releasable(gate.catalog.workflows(), call.client_id)  # reviewed only (the owner's assistant: all); held: {id: reason}
     return wfs, wfrel.visible_refs(gate.index, wfs, g, start, end, call.policy.ingest.exclude), (start, end), held
 
 

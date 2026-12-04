@@ -48,7 +48,8 @@ def test_status_search_and_policy(api):
     assert {p["id"]: p["requestable"] for p in pol["purposes"]} == {"coding_help": True, "meeting_recap": True, "writing_help": False,
                                                                        "workflow_mapping": True, "call_prep": True,
                                                                        "skill_learning": False,
-                                                                       "find_automations": False, "automation": False}
+                                                                       "find_automations": False, "automation": False,
+                                                                       "owner_assistant": False}  # the assistant's own
     assert pol["grants"]["cursor"][0]["scope"][0] == "Screen text only"
 
 

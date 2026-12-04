@@ -191,6 +191,8 @@ memoryd/
     frame_layout.py the owner's order and hidden frames on a workflow's steps (references only)
   routines/       Memory Layer's own agents: one file declares each (builtin/), one runner (Claude Code headless, its
                   own process group), the switchboard and schedule, and their log; `ask` for one structured question
+  assistant/      the owner's assistant panel: one turn = one run of the `assistant` routine; the open page's context;
+                  conversations under <home>/assistant/ (forgettable); proposals applied only by the owner
   consent.py      consent queue: pending → approved/denied, expiry, once, revoke
   receipts.py     hash-chained receipts table
   ledger.py       ledger.sqlite (receipts, consent, pause)

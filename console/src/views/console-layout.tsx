@@ -26,6 +26,7 @@ import { Logo } from "@/components/logo"
 import { ConnectionBanner, ForgetControl, LiveBadge, PauseControl, statusText, statusTone } from "@/components/status"
 import { SCREENS, type Screen } from "@/screens"
 import { tour, useTour } from "@/tour/store"
+import { AssistantButton, AssistantDock } from "@/views/assistant" // the owner's assistant: top-bar button, docked panel
 
 /** Sidebar, top bar (status, demo, forget, pause) and the current screen. Screens come from `src/screens.tsx`. */
 export function ConsoleLayout({ screen, children }: { screen: Screen; children: ReactNode }) {
@@ -99,11 +100,13 @@ export function ConsoleLayout({ screen, children }: { screen: Screen; children: 
             <span data-tour="pause">
               <PauseControl />
             </span>
+            <AssistantButton />
           </div>
         </header>
         <TopBanner />
         <main className="min-h-0 flex-1 overflow-hidden">{children}</main>
       </SidebarInset>
+      <AssistantDock />
     </SidebarProvider>
   )
 }

@@ -50,3 +50,4 @@ export * from "./workflow-agents"
 export * from "./demo"
 export * from "./skills" // skill learning
 export * from "./automations" // Automate my work
+export * from "./assistant" // the owner's assistant panel (views/assistant/): assistantApi and its types
