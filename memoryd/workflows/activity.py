@@ -213,7 +213,8 @@ def sessions(moments: list[Moment], limit: int = 40) -> list[dict]:
 
 def activity_summary(moments: list[Moment], start: datetime, end: datetime, put, cite, stars: list[dict] | None = None, *,
                      max_snippets: int = 8, max_snippet_chars: int = 500, q: str | None = None) -> dict:
-    """Where the interval's time went, for an agent deciding what to read. `put` masks text and charges the agent's
+    """Where the interval's time went, for an agent deciding what to read. Every string goes out through
+    `put(value, limit, field)`: it drops a moment field the grant does not release, masks, and charges the agent's
     character budget (None when it no longer fits); `cite` records which moments were released."""
     moments = sorted(moments, key=lambda m: m.ts)
     if q:
@@ -224,23 +225,20 @@ def activity_summary(moments: list[Moment], start: datetime, end: datetime, put,
     for m in moments:
         if m.source in VISUAL:
             by_app[m.app or "?"].append(m)
-    apps = [{"name": a, "moments": len(ms), "minutes": round(per_app[a], 1), "first_seen": iso(ms[0].ts), "last_seen": iso(ms[-1].ts)}
-            for a, ms in sorted(by_app.items(), key=lambda kv: -per_app[kv[0]])]
-    windows = [{"app": a, "window": put(w, 160) if w else None, "minutes": round(mins, 1)}
-               for (a, w), mins in per_window.most_common(30)]
+    apps = [{"name": name, "moments": len(ms), "minutes": round(per_app[a], 1), "first_seen": iso(ms[0].ts), "last_seen": iso(ms[-1].ts)}
+            for a, ms in sorted(by_app.items(), key=lambda kv: -per_app[kv[0]]) if (name := put(a, 80, "app"))]
+    windows = [x for (a, w), mins in per_window.most_common(30)
+               if (x := {"app": put(a, 80, "app"), "window": put(w, 160, "window"), "minutes": round(mins, 1)})["app"] or x["window"]]
 
     def text_item(m: Moment, chars: int) -> dict | None:
-        t = put(m.text, chars)
+        t = put(m.text, chars, "text")
         if t is None:
             return None
-        cite(m, t)
         item = {"timestamp": iso(m.ts), "source": m.source, "text": t}
-        if m.app:
-            item["app"] = m.app
-        if m.window:
-            item["window"] = m.window
-        if m.speaker:
-            item["speaker"] = m.speaker
+        for f, limit in (("app", 80), ("window", 160), ("speaker", 80)):
+            if v := put(getattr(m, f), limit, f):
+                item[f] = v
+        cite(m, t + "".join(item.get(f, "") for f in ("app", "window", "speaker")))  # every character it released
         return item
 
     groups: dict[tuple, Moment] = {}
@@ -249,7 +247,8 @@ def activity_summary(moments: list[Moment], start: datetime, end: datetime, put,
             groups.setdefault((m.ts.astimezone().date(), m.app, m.window), m)
     key_texts = [x for m in _spread(list(groups.values()), 20) if (x := text_item(m, 240))]
     audio = [m for m in moments if m.source == "audio"]
-    audio_summary = {"segment_count": len(audio), "speakers": sorted({m.speaker for m in audio if m.speaker}),
+    speakers = [x for sp in sorted({m.speaker for m in audio if m.speaker}) if (x := put(sp, 80, "speaker"))]
+    audio_summary = {"segment_count": len(audio), "speakers": speakers,
                      "top_transcriptions": [x for m in _spread(audio, 5) if (x := text_item(m, 200))]}
     seen, screen, spoken = set(), [], []
     for m in reversed(moments):
@@ -264,9 +263,12 @@ def activity_summary(moments: list[Moment], start: datetime, end: datetime, put,
     sess = []
     for s in sessions(moments):
         first = s.pop("first")
+        s["apps"] = [x for a in s["apps"] if (x := put(a, 80, "app"))]
+        s["ids"] = [x for i in s["ids"] if (x := put(i, 40, "text"))]
         s["first"] = text_item(first, 160)
         sess.append(s)
-    starred = [s for s in stars or [] if s["start"] <= iso(end) and s["end"] >= iso(start)][:10]
+    starred = [{**s, "note": put(s.get("note"), 400)} if s.get("note") else s
+               for s in stars or [] if s["start"] <= iso(end) and s["end"] >= iso(start)][:10]
     return {
         "time_range": {"start": iso(start), "end": iso(end)},
         "data_status": "ok" if moments else "no_capture_in_range",

@@ -63,30 +63,18 @@ def kickoff(task: str, now: datetime) -> str:
 
 
 def describe_call(tool: str, args: dict) -> str:
-    """A short label for the console's activity list. It names at most a search query or a draft title; Forget scrubs both."""
-    a = args or {}
-    if tool == "workflow_workspace":
-        act = a.get("action")
-        title = ((a.get("payload") or {}).get("title") or "").strip()
-        named = f" “{title[:60]}”" if title else ""
-        return {"context": "Reading a draft" if a.get("draft_id") else "Reading a saved workflow" if a.get("workflow_id") else "Reading the workspace",
-                "start": "Starting the discovery cycle", "propose": f"Proposing{named} → {a.get('assignee', '')}",
-                "handoff": f"Handing{named} to {a.get('assignee', '')}", "publish": f"Publishing{named or ' a draft'}",
-                "reject": "Rejecting a draft", "checkpoint": "Saving research notes", "finish": "Finishing"}.get(act, act or "Workspace")
-    if tool == "activity_summary":
-        return "Reading the activity overview" + (f" for {a['app']}" if a.get("app") else "")
-    if tool == "search_memory":
-        return f"Searching memory for “{str(a.get('query', ''))[:50]}”"
-    if tool == "recent_activity":
-        return "Reading a work session" + (f" in {a['app']}" if a.get("app") else "")
-    return tool.replace("_", " ")
+    """A short label for the console's activity list, declared with the tool. It names at most a search query or a
+    draft title, in curly quotes; Forget scrubs both (scrub_label)."""
+    from ..tools import describe_call as label
+
+    return label(tool, args)
 
 
 def scrub_label(label: str) -> str:
-    """The content-free part of an activity label: no search query, no draft title."""
-    if label.startswith("Searching memory for"):
-        return "Searching memory"
-    return re.sub(r"\s*“[^”]*”", " a draft", label).replace("a draft a draft", "a draft")
+    """The content-free form of an activity label, as the tool declared it: no search query, no draft title."""
+    from ..tools import scrub_label as scrub
+
+    return scrub(label)
 
 
 @dataclass
@@ -267,25 +255,19 @@ class ReplayDriver:
 
 
 def call_tool(gate, token: str, tool: str, a: dict):
+    """One tool call through the gate in-process, as the agent's MCP server would run it (replay and tests).
+    A tool its server does not list, or arguments it would reject, come back as an error like a refused call."""
+    from ..tools import REGISTRY, dispatch
+
     a = dict(a or {})
-    if tool == "workflow_workspace":
-        action = a.pop("action", "")
-        return gate.workflow_workspace(token, action, **{k: a.get(k) for k in ("expected_revision", "catalog_revision", "draft_id",
-                                                                              "workflow_id", "assignee", "payload", "note")})
-    purpose = a.pop("purpose", "workflow_mapping")
-    if tool == "activity_summary":
-        return gate.activity_summary(token, purpose, **{k: a.get(k) for k in ("start", "end", "app", "q", "max_snippets", "max_snippet_chars")})
-    if tool == "search_memory":
-        return gate.search_memory(token, purpose, a.get("query", ""), a.get("time_range"), a.get("limit"), a.get("start"), a.get("end"), a.get("app"))
-    if tool == "recent_activity":
-        return gate.recent_activity(token, purpose, a.get("time_range"), a.get("limit"), a.get("start"), a.get("end"), a.get("app"))
-    if tool == "find_workflows":
-        return gate.find_workflows(token, purpose, a.get("q"), a.get("limit"))
-    if tool == "get_workflow":
-        return gate.get_workflow(token, purpose, a.get("workflow_id", ""))
-    if tool == "my_access":
-        return gate.my_access(token)
-    return {"ok": False, "error": f"unknown tool {tool}"}
+    if tool in REGISTRY.tools and any(x.name == "purpose" for x in REGISTRY.get(tool).args):
+        a.setdefault("purpose", "workflow_mapping")
+    try:
+        return dispatch(gate, token, tool, a, listed=True)
+    except KeyError:
+        return {"ok": False, "error": f"unknown tool {tool}"}
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
 
 
 # ---------------------------------------------------------------------------------------------- the runner

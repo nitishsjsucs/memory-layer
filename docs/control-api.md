@@ -1,7 +1,9 @@
 # Control API v1 (console ↔ memoryd)
 
 The console (Tauri menu-bar app, or the browser during development) talks to `memoryd` over HTTP on loopback.
-Agents never use this API; they use MCP at `/mcp`.
+Agents never use this API; they use MCP at `/mcp`, which lists each agent the tools its token may call (Memory
+Layer's own workflow agents also see `workflow_workspace`; no other agent does). The tools are declared once, in
+`memoryd/tools/`.
 
 - **Base URL:** `http://127.0.0.1:7341` (`MEMORYLAYER_PORT` changes the port).
 - **Auth:** `Authorization: Bearer <console token>`. The token is rewritten to `~/.memorylayer/run/console.token`
@@ -125,8 +127,24 @@ A receipt:
 - `grant` is `policy` (a standing grant) or `consent:<id>` (a temporary grant the user approved).
 - `reason` on an `allow` is `granted` (standing grant) or `consented` (approved consent).
 - `pending` receipts carry `consent_id`.
-- Only `allow` receipts carry `grant`, `retrieval`, `scope`, `masked`, `withheld` and `budget`. On `deny`, `pending`, `error` and `my_access` receipts these fields are absent: treat them as empty.
-- `released[].ref` is the same `ref` that `/v1/search` returns for that moment (e.g. `frame:12`, `ax:3`, `audio:7`).
+- Every MCP call leaves exactly one receipt, and every one carries `tool`, `client_id`, `policy_version`,
+  `policy_sha256`, `decision`, `reason`, `released` and `latency_ms` (plus `purpose` and `query_sha256` when the tool
+  takes them).
+- Only `allow` receipts of the reading tools carry `retrieval`, `scope`, `masked`, `withheld` and `budget`; `grant` is
+  on every receipt written after access was granted (an `allow`, or an `error` such as `memory_unavailable`). On
+  `deny`, `pending` and `my_access` receipts these fields are absent: treat them as empty.
+- `released` lists every moment the answer drew on: `ref` is the same `ref` that `/v1/search` returns (e.g. `frame:12`,
+  `ax:3`, `audio:7`), `chars` is every character released from that moment (its text and any app, window title, URL
+  or speaker the grant releases, all masked), 0 for a moment cited without any of its text. `budget.chars` is their sum
+  plus anything derived (a workflow title, a summary's app names), against the grant's `max_chars`.
+- `masked` counts each kind masked in what was released (in any field), not in what was read and left out.
+- `withheld.at_least: true` means counting stopped at a cap, so the count is a lower bound. It is absent otherwise.
+- `cut_short: {"kept": "newest" | "oldest", "cutoff": "…Z"}` means the time window held more moments than one read
+  covers (20,000; the lens classifies 5,000), so nothing before (`newest`) or after (`oldest`) `cutoff` was read. The
+  agent's answer carries the same field with a `note` to narrow the window. Absent when the whole window was read.
+- `workflow_workspace` receipts carry `action` (and `draft_id` or `workflow_id` when the call named one), `grant`,
+  `masked`, and in `released` every moment the answer cites (a draft's or workflow's evidence), with the size of the
+  quote released from it. The workspace is the agents' own working state, so it is not charged to a budget.
 - `my_access` calls leave receipts too: `tool` is `my_access` and `released` is empty.
 - Receipts never contain the query text or the released text.
 
@@ -338,8 +356,11 @@ ingest pass, in the main file, every saved version, the backup and the agents' w
  "moments": [{"id": 1, "visible": false, "reason": "app_not_allowed"}, {"id": 3, "visible": true, "reason": null}]}
 ```
 
-- `items` and `note` are exactly what the agent would receive for `q`. Both are empty or `null` without `q`.
-- `moments` covers every stored moment in the view window. Each is marked visible or hidden, with the reason, for the timeline overlay.
+- `items` and `note` are exactly what the agent would receive for `q` (the same search and the same release: fields,
+  masking and budget). Both are empty or `null` without `q`.
+- `moments` covers every stored moment in the view window (the newest 5,000). Each is marked visible or hidden, with
+  the reason, for the timeline overlay. When the window holds more, `cut_short: {"kept": "newest", "cutoff": "…Z"}`
+  says where the overlay stops; it is absent otherwise.
 - `decision` is `allow`, `would_ask` or `deny`. With `would_ask` (reason `consent_required`, `grant_source` `consent_template`), the agent has no grant but could request one; the preview then uses the scope it would be asked for.
 - `deny` returns `{"decision": "deny", "reason": "...", "message": "..."}` only.
 
@@ -364,10 +385,12 @@ never uses the real data folder). `GET /v1/status` reports `"demo": true` there,
 "Guided demo" button.
 
 `POST /v1/demo/agent` body `{"agent": "cursor" | "claude_desktop" | any other id for an unregistered agent,
-"tool": "search_memory" | "recent_activity" | "find_workflows" | "get_workflow" | "reconstruct_day" | "activity_summary" | "workflow_workspace" | "request_access" | "my_access",
+"tool": any tool that agent's MCP server lists ("search_memory" | "recent_activity" | "activity_summary" | "reconstruct_day" | "find_workflows" | "get_workflow" | "my_access" | "request_access"),
 "args": {…the tool's arguments…}}` →
 `{"agent", "tool", "args", "result": <exactly what the MCP tool returns>, "receipt": <the receipt it left>}`. It runs the
-same gate code as the MCP tools, with the sandbox agent's own token.
+same gate code as the MCP tools, with the sandbox agent's own token, and every argument reaches the tool. A tool the
+agent's server does not list (`workflow_workspace` is listed only to Memory Layer's own workflow agents) or an argument
+the server would reject (a wrong type, a `limit` out of bounds) returns `400` with the reason.
 
 `POST /v1/demo/reset` restores the full sample day and week in the sample capture service, empties memory.sqlite and the
 ledger (receipts, consent, pause), and ingests again. It returns the ingest report.

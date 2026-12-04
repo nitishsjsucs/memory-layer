@@ -73,7 +73,7 @@ def release_workflow(w: dict, g: Grant, visible: dict, put, cite, *, detail: boo
         if "text" in f:
             st["does"] = put(s.get("description"), 400)
         if "app" in f and s.get("apps"):
-            st["apps"] = s["apps"]
+            st["apps"] = [x for x in (put(a, 80, "app") for a in s["apps"]) if x]
         if detail:
             proc = []
             for p in s.get("procedure") or []:
@@ -87,7 +87,7 @@ def release_workflow(w: dict, g: Grant, visible: dict, put, cite, *, detail: boo
                 if "time" in f:
                     item["time"] = p.get("timestamp")
                 if "app" in f:
-                    item["app"] = p.get("app")
+                    item["app"] = put(p.get("app"), 80, "app")
                 if item.get("detail"):
                     proc.append({k: v for k, v in item.items() if v})
             st["procedure"] = proc
@@ -110,7 +110,7 @@ def release_workflow(w: dict, g: Grant, visible: dict, put, cite, *, detail: boo
             item["handoffs"] = [x for x in (put(v, 300) for v in w.get("handoffs") or []) if x]
             item["open_questions"] = [x for x in (put(v, 300) for v in w.get("openQuestions") or []) if x]
             item["limitations"] = [x for x in (put(v, 300) for v in w.get("limitations") or []) if x]
-            item["bottlenecks"] = [{"label": put(b.get("label"), 120), "type": b.get("type"), "step": b.get("stage"),
+            item["bottlenecks"] = [{"label": put(b.get("label"), 120), "type": b.get("type"), "step": put(b.get("stage"), 120),
                                     "detail": put(b.get("detail"), 300)} for b in w.get("bottlenecks") or []]
             if timing.get("runs") and "time" in f:
                 item["timing"] = {"basis": "elapsed time between two verified moments, including pauses",

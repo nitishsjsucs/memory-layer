@@ -6,7 +6,7 @@ came out of memory (text, window titles, queries, draft titles) may be put in an
 
 Kinds in use (add new ones here, in one place):
   ingest      new moments were added                      {added}
-  receipt     a receipt was written                       {seq, client_id, tool, decision}
+  receipt     a receipt was written                       {receipt_seq, client_id, tool, decision}
   consent     a consent request was created or decided    {id, status}
   pause       the pause switch changed                    {paused}
   forget      a range was forgotten                       {}
