@@ -218,6 +218,8 @@ def forget_preview(rt, start: datetime, end: datetime) -> dict:
         "first": iso(from_us(lo)) if lo is not None else None, "last": iso(from_us(hi)) if hi is not None else None,
         "workflows": workflows, "agent_drafts": sum(1 for d in drafts if _cites_range(d.get("payload"), start, end)),
         "stars": len(stars), "agents_running": bool(rt.agents is not None and rt.agents.running()),
+        # skill learning: the learned skill drafts this Forget deletes, by name, so the owner is told which
+        "skills": rt.skills.forget_preview(start, end) if getattr(rt, "skills", None) is not None else [],
     }
 
 

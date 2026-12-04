@@ -4,6 +4,7 @@
   POST /v1/skills/{id}/edit       the owner's words replace the learner's (it can no longer change that draft)
   POST /v1/skills/{id}/install    into the folders GET /v1/workflows/skill-targets lists (the owner confirmed them)
   POST /v1/skills/{id}/dismiss    the draft goes, and its name is never saved again
+  POST /v1/skills/learner         the learner's schedule (its switch, start and stop are the /v1/routines routes)
   POST /v1/demo/skills/replay     sandbox only: the recorded learner run on the sample week, no model
 """
 
@@ -67,6 +68,15 @@ def register_skills(mcp, rt, console_token: str) -> None:
     @route("/v1/skills/{sid}/dismiss", ["POST"])
     def dismiss(request, body):
         return skills.dismiss(request.path_params["sid"])
+
+    @route("/v1/skills/learner", ["POST"])
+    def learner(request, body):
+        schedule = body.get("schedule")
+        if not isinstance(schedule, str) or not schedule.strip():
+            raise ValueError('schedule must be one such as "every 6h", "daily" or "manual"')
+        board = rt.routines
+        board.configure(board.get(ROUTINE).switch, schedule=schedule.strip())  # validated there
+        return skills.learner_view()
 
     if getattr(rt.settings, "demo", False):  # sandbox only: memoryd dev never uses the real data folder
         @route("/v1/demo/skills/replay", ["POST"])

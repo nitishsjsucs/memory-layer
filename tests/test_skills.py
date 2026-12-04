@@ -13,6 +13,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from memoryd.config import Settings
+from memoryd.console_views import forget_preview
 from memoryd.fixture_capture import WEEK_FIXTURE
 from memoryd.routines import Outcome
 from memoryd.runtime import build_runtime
@@ -85,6 +86,26 @@ def test_the_learner_is_a_routine_off_by_default_on_haiku_every_6h_with_180s():
         CLIENT, "skill_learning", "haiku", 180, "every 6h", False)
     assert r.tools == ("skill_inventory", "activity_summary", "search_memory", "recent_activity", "skill_save")
     assert "chat" not in " ".join(r.tools) and "skill_save once" in r.prompt
+
+
+def test_the_learners_grant_leaves_out_ai_chats(rt):
+    from datetime import datetime, timezone
+
+    from memoryd.capture import Moment
+    from memoryd.scope import in_scope
+
+    g = rt.policy().grants[CLIENT]["skill_learning"]
+    assert set(g.sources) == {"screen", "input"}  # never audio
+    t = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+    span = (t.replace(day=1, hour=0), t.replace(day=2))
+    for app, window, url in (("Code", "refunds.md — Orbit", None), ("Google Chrome", "Refunds · Stripe", "https://dashboard.stripe.com/x")):
+        assert in_scope(Moment("frame:1", t, "screen", "x", app, window, url), g, *span) == (True, "")
+    for app, window, url, why in (("Cursor", "Claude Code — refunds", None, "window_denied"),
+                                  ("Terminal", "✳ Claude Code", None, "window_denied"),
+                                  ("Google Chrome", "ChatGPT", "https://chatgpt.com/c/1", "site_not_allowed"),
+                                  ("ChatGPT", "Refunds", None, "app_not_allowed"),
+                                  ("Claude", "Refunds", None, "app_not_allowed")):
+        assert in_scope(Moment("frame:1", t, "screen", "x", app, window, url), g, *span) == (False, why), (app, window)
 
 
 def test_it_does_not_run_on_schedule_until_switched_on(rt):
@@ -355,6 +376,9 @@ def test_the_skills_screen_over_the_control_api(rt, tmp_path):
     lv = out["learner"]
     assert lv["available"] and lv["id"] == LEARNER and lv["on"] is False and lv["schedule"] == "every 6h" and lv["model"] == "haiku"
     assert lv["last_run"]["state"] == "finished" and lv["client_id"] == CLIENT
+    assert c.post("/v1/skills/learner", json={"schedule": "every 12h"}).json()["schedule"] == "every 12h"
+    assert c.post("/v1/skills/learner", json={"schedule": "sometimes"}).status_code == 400
+    assert c.get("/v1/skills").json()["learner"]["on"] is False  # a schedule never switches it on
     assert out["installed"] == [] and out["dismissed"] == [] and out["removals"] == []
     assert c.post("/v1/skills/nope/install").status_code == 404
     assert c.post(f"/v1/skills/{d['id']}/edit", json={"name": "Bad Name"}).status_code == 400
@@ -382,6 +406,7 @@ def test_forget_of_a_day_a_quote_came_from_deletes_the_draft_down_to_the_bytes(r
     assert rt.forget(at(-2, "00:00:00"), at(-2, "23:59:59")).get("stores", {}).get("skills") is None
     assert rt.skills.forget_preview(at(-2, "00:00:00"), at(-2, "23:59:59")) == []
     assert rt.skills.forget_preview(at(-3, "00:00:00"), at(-3, "23:59:59")) == [{"id": d["id"], "name": NAME}]
+    assert forget_preview(rt, at(-3, "00:00:00"), at(-3, "23:59:59"))["skills"] == [{"id": d["id"], "name": NAME}]
     out = rt.forget(at(-3, "00:00:00"), at(-3, "23:59:59"))  # the Notion quote's day only
     assert out["stores"]["skills"] == {"learned_drafts_deleted": 1}
     assert rt.skills.store.drafts() == [] and holding(skills, *PHRASES) == {}

@@ -769,3 +769,82 @@ ledger (receipts, consent, pause), and ingests again. It returns the ingest repo
 
 `POST /v1/demo/tamper` copies the ledger, flips one receipt's decision in the copy (the first refusal, else the first
 pending request), and verifies both: `{"edited_seq", "edited": "deny → allow", "copy": {"ok": false, "first_bad_seq", "detail"}, "original": {"ok": true, "count"}}`.
+
+## Skills (skill learning)
+
+The skill learner is a routine (`memoryd/routines/builtin/skill-learner/routine.md`): client `ml_skill_learner`,
+purpose `skill_learning`, Haiku, a 180 s limit, `every 6h`, **off by default**. It reads the owner's activity with the
+ordinary read tools (`activity_summary`, `search_memory`, `recent_activity`) inside its own grant in
+`policy/policy.yaml` (screen and typed text, the workflow agents' apps and sites, 7 days back, 20 moments and 8,000
+characters a read). It does not read other AI tools' chat histories: it has no tool that could, its grant lists no AI
+chat app or site, and it hides windows titled like one (`*claude*`, `*chatgpt*`, `*copilot*`, `*gemini*`,
+`*perplexity*`). When it sees the same method on two different days it may save one skill per
+run as a draft under `<home>/skills/learned.json`. It never writes into an agent's folder; only the owner's Install does.
+
+### The learner's two tools (`memoryd/tools/skills.py`)
+
+Listed to `ml_skill_learner` alone; any other caller gets `unknown tool` over MCP and a deny receipt (`unknown_tool`),
+and the tools themselves refuse anyone else (`not_the_skill_learner`).
+
+- `skill_inventory(query?, name?)` → `{"ok", "skills": [{"name", "description", "kind": "learned" | "from_workflow" |
+  "dismissed", "yours", "installed"}], "saved_this_run", "receipt_id", "note"?}`. A skill made from moments outside the
+  learner's grant is not listed (counted in the receipt's `withheld`, and `note` says some exist). With `name`: one of its
+  own unedited drafts in full, `{"ok", "skill": {"name", "description", "instructions"}}`.
+- `skill_save(name, description, instructions, evidence: [{timestamp, app, quote}], scenarios: [3 strings])` →
+  `{"ok": true, "saved", "id", "status": "draft", "updated", "receipt_id", "note"}` or `{"ok": false, "error",
+  "refused": <code>, "receipt_id"}`. memoryd checks, in this order, and refuses with the first that fails:
+  `already_saved` (one save per run), `inventory_first`, `too_many_attempts` (3 per run), the form (`form`, `size`:
+  name 3–64 lowercase-hyphen characters, description 20–300, instructions 100–250 words and under 3,000 characters,
+  2–6 quotes of 12–300 characters, `scenarios`: exactly three), `private` (emails, URLs, home paths, credentials,
+  masked values), `code`, `dismissed`, `owner_edited` (the owner changed the learner's draft: the hash of what the
+  learner last wrote no longer matches), `name_taken` (a workflow skill or any folder in the agents' skill folders),
+  `duplicate`, `too_many_drafts` (30), `quote_not_found` (each quote word for word in a screen or input moment the
+  learner could read at that second and app: the catalog's own verifier, `evidence.Resolver.quoted`), `evidence_form`
+  (two quotes from one moment), `one_day` (all quotes from one local day), `specifics` (an identifier with a digit from
+  the quotes or from memory). The receipt's reason is the code; it never holds the proposal's text.
+
+### Routes
+
+`GET /v1/skills` → everything the Skills screen shows, in one read:
+
+```json
+{"learned": [{"id", "name", "description", "instructions", "scenarios": ["…", "…", "…"], "createdAt", "updatedAt",
+              "revision", "editedAt": null, "installed": {"at", "paths"} | null, "by": "skill-learner", "yours": true,
+              "evidence": [{"timestamp", "app", "source", "ref", "quote", "detail", "window"} | {"timestamp", "app", "ref",
+                            "sourceUnavailable": true}],
+              "installState": [{"path", "state": "matches" | "differs" | "missing"}]}],
+ "fromWorkflows": [{"name", "description", "instructions", "workflowId", "workflowTitle", "workflowExists", "installed",
+                    "installState", …}],
+ "installed": [{"name", "source": "learned" | "workflow", "skillId" | "workflowId",
+                "locations": [{"root", "path", "state": "matches" | "differs" | "missing" | "draft_deleted", "installedAt"}]}],
+ "dismissed": [{"name", "at"}], "targets": ["…/.claude/skills", …],
+ "learner": <the routine's entry as in GET /v1/routines, plus "available" and "client_id">,
+ "removals": [{"at", "reason": "forget" | "excluded" | "expired", "count"}]}
+```
+
+Quotes are rendered from memory as it is now (`detail`, `window`); a moment memory no longer holds shows
+`sourceUnavailable` and no quote. The screen follows `routine`, `forget` and `catalog` events.
+
+- `POST /v1/skills/{id}/edit` `{"expected_revision"?, "name"?, "description"?, "instructions"?}` → the draft. The
+  owner's words replace the learner's, and the learner can no longer change it. 400 for a stale revision or a name
+  already used by another skill, a dismissed name or a folder in the agents' skill folders.
+- `POST /v1/skills/{id}/install` → the draft with `installed`. Writes `SKILL.md` and `.memorylayer-skill.json` into
+  `<target>/<name>/` for exactly the `targets` listed (the console shows them before asking), through the same writer as
+  workflow skills; never replaces a folder holding another skill (400). One owner receipt (tool `install_skill`) names
+  the draft and the moments its quotes came from, with `quotes_written: 0`: SKILL.md holds no quotes.
+- `POST /v1/skills/{id}/dismiss` → `{"dismissed": <name>, "id"}`. The draft goes; the learner is refused that name
+  (`dismissed`) from then on. Installed copies are left alone.
+- `POST /v1/skills/learner` `{"schedule": "every 6h" | "daily" | "manual" | …}` → the learner's view. The switch, start
+  and stop are the routine routes (`/v1/routines/skill-learner/switch|start|stop`).
+- `POST /v1/demo/skills/replay` `{"pace"?: 0–5 s}` (sandbox only) → the routine's view. Replays the recorded learner run
+  on the sample week (`fixtures/skill_run/sample_week.json`) through the routine with the learner's own token, tools and
+  checks; no model runs. It clears learned drafts first. 400 while another routine holds the slot.
+
+### Forget, exclusions and retention
+
+`<home>/skills/` is a registered store (`skills`, after the index). Forget of a range, a new exclusion and retention
+delete every learned draft that quotes a moment that is gone (or one in the forgotten range), and drop a dismissed name
+whose evidence went with it. `GET /v1/forget/preview` lists them by name under `skills: [{"id", "name"}]` before the
+owner confirms; afterwards Forget's result has `stores.skills: {"learned_drafts_deleted", "dismissed_names_dropped"}`
+and the Skills screen shows a content-free notice (`removals`). Installed copies are the owner's files and are not
+touched. `learner-state.json` holds only hashes of what the learner wrote and the removal counts, no content.
