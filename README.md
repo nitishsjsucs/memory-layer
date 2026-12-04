@@ -144,7 +144,8 @@ MCP tools (declared once, in `memoryd/tools/`; the server, the stdio bridge, rep
 - `request_access(purpose, reason?)`: ask the user up front; the reason appears on the consent card as the agent's words.
 - `workflow_workspace(action, …)`: only for Memory Layer's own workflow agents (drafts, handoffs, publish, finish).
   Other agents never see it: `/mcp` serves each caller the tool list for its token (a call to an unlisted tool is
-  refused and receipted as `unknown_tool`). Which ids are Memory Layer's own is one rule, `memoryd/own_agents.py`;
+  refused and receipted as `unknown_tool`). A routine's run token is minted for the routine's tools and lists and runs
+  only those. Which ids are Memory Layer's own is one rule, `memoryd/own_agents.py`;
   a tool can be restricted only to ids that rule accepts.
 
 To add a tool, write a module in `memoryd/tools/` that declares it in a `TOOLS` tuple (name, description, one-line

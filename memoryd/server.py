@@ -4,8 +4,9 @@ Agents authenticate with their own bearer token (minted by `memoryd connect` or 
 uses a per-start token written to ~/.memorylayer/run/console.token (mode 0600).
 
 The MCP tools are declared once, in memoryd/tools/. /mcp serves each caller the tool list it may call: every agent
-gets the agents' tools; Memory Layer's own workflow agents also get their workspace. Which list a request gets is
-decided from its bearer token, and the gate still checks every call (and writes its receipt) as before.
+gets the agents' tools; Memory Layer's own workflow agents also get their workspace; a routine's run token, minted for
+the routine's tools, gets only those. Which list a request gets is decided from its bearer token, and the gate still
+checks every call (and writes its receipt) as before.
 """
 
 from __future__ import annotations
@@ -54,7 +55,12 @@ def build_app(rt, console_token: str, host: str = "127.0.0.1"):
         token = bearer(ctx.headers) if ctx is not None else None
         await anyio.to_thread.run_sync(lambda: refuse_unlisted(gate, token, name))
 
-    servers = [(build_server(tools, forward, with_context=True, on_unlisted=unlisted), clients) for tools, clients in views()]
+    async def only(ctx: Context) -> frozenset[str] | None:  # a token minted for a tool list sees only those
+        token = bearer(ctx.headers)
+        return await anyio.to_thread.run_sync(rt.clients.tools_of, token) if token else None
+
+    servers = [(build_server(tools, forward, with_context=True, on_unlisted=unlisted, only=only), clients)
+               for tools, clients in views()]
     public = servers[0][0]  # every other agent's list; it also carries /health and the Control API
 
     @public.custom_route("/health", methods=["GET"])

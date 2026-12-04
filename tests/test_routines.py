@@ -47,6 +47,9 @@ def emit(ev):
 
 note("argv.json", json.dumps(sys.argv[1:]))
 note("env.json", json.dumps(dict(os.environ)))
+note("stdin", sys.stdin.read())
+if "--system-prompt-file" in sys.argv:
+    note("system", open(sys.argv[sys.argv.index("--system-prompt-file") + 1]).read())
 note("cwd", os.getcwd())
 if "--mcp-config" in sys.argv:
     cfg = json.load(open(sys.argv[sys.argv.index("--mcp-config") + 1]))
@@ -91,7 +94,8 @@ else:  # hang, stubborn, child: silent until killed
 
 @pytest.fixture
 def fake(tmp_path, monkeypatch):
-    """The fake binary, and a folder where it writes what it saw (argv, env, cwd, token, pids)."""
+    """The fake binary, and a folder where it writes what it saw (argv, env, stdin, system prompt file, cwd, token,
+    pids)."""
     out = tmp_path / "fake-out"
     out.mkdir()
     script = tmp_path / "claude"
@@ -164,15 +168,15 @@ def test_a_normal_run_reports_its_calls_text_and_cost_and_leaves_nothing(fake, c
     assert res.cost == {"duration_ms": 1234, "duration_api_ms": 1000, "turns": 3, "input_tokens": 10, "output_tokens": 20,
                         "cache_read_tokens": 30, "cache_write_tokens": 40, "usd": 0.0421}
     argv = json.loads(fake.read("argv.json"))
-    # every isolation flag, the routine's prompt unchanged, and exactly its tools: the others are removed from context
+    # every isolation flag, the routine's prompt unchanged (in a file), the kickoff on stdin, and exactly its tools
     flag = lambda name: argv[argv.index(name) + 1]  # noqa: E731
-    assert argv[:2] == ["-p", "Go."] and flag("--system-prompt") == system_prompt("discover") and flag("--model") == "sonnet"
+    assert argv[0] == "-p" and fake.read("stdin") == "Go." and fake.read("system") == system_prompt("discover")
+    assert Path(flag("--system-prompt-file")).resolve().parent == Path(fake.read("cwd")).resolve() and flag("--model") == "sonnet"
     assert flag("--tools") == "" and "--strict-mcp-config" in argv and flag("--permission-mode") == "dontAsk"
     assert flag("--setting-sources") == "" and "--no-session-persistence" in argv and flag("--output-format") == "stream-json"
+    assert "--disable-slash-commands" in argv and "--system-prompt" not in argv and "--disallowedTools" not in argv
     allowed = flag("--allowedTools").split(",")
     assert allowed == [f"mcp__memory__{t}" for t in ("activity_summary", "recent_activity", "search_memory", "workflow_workspace")]
-    removed = set(flag("--disallowedTools").split(","))
-    assert removed == {f"mcp__memory__{t.name}" for t in REGISTRY.visible_to("workflow_discover")} - set(allowed)
     env = json.loads(fake.read("env.json"))
     assert not [k for k in env if k.startswith("MEMORYLAYER_")] and env["ENABLE_CLAUDEAI_MCP_SERVERS"] == "false"
     assert Path(fake.read("cwd")).name.startswith(TEMP_PREFIX)
@@ -186,8 +190,9 @@ def test_the_token_works_during_the_run_and_never_after(fake, clients):
     t.start()
     token = fake.read("token")
     assert clients.authenticate(token) == "workflow_review"
-    cfg = Path(fake.read("cwd")) / "mcp.json"
-    assert cfg.stat().st_mode & 0o777 == 0o600 and Path(fake.read("cwd")).stat().st_mode & 0o777 == 0o700
+    folder = Path(fake.read("cwd"))
+    assert folder.stat().st_mode & 0o777 == 0o700
+    assert {f.name: f.stat().st_mode & 0o777 for f in folder.iterdir()} == {"mcp.json": 0o600, "system.md": 0o600, "kickoff.md": 0o600}
     stop.set()
     t.join(10)
     assert not t.is_alive()
@@ -297,13 +302,87 @@ def test_ask_runs_claude_with_no_tools_in_its_own_group(fake, clients):
     out = ClaudeAsk()("sys", "Draft this.", {"type": "object"}, "sonnet")
     assert out == {"name": "refunds"}
     argv = json.loads(fake.read("argv.json"))
-    assert argv[:2] == ["-p", "Draft this."] and argv[argv.index("--tools") + 1] == "" and "--strict-mcp-config" in argv
+    assert argv[0] == "-p" and fake.read("stdin") == "Draft this." and fake.read("system") == "sys"
+    assert argv[argv.index("--tools") + 1] == "" and "--strict-mcp-config" in argv and "--disable-slash-commands" in argv
     assert "--mcp-config" not in argv and argv[argv.index("--output-format") + 1] == "json"
+    assert json.loads(argv[argv.index("--json-schema") + 1]) == {"type": "object"}  # the answer's shape, not content
     assert gone(fake.pid()) and not Path(fake.read("cwd")).exists() and not live()
     fake.mode("hang")
     with pytest.raises(RuntimeError, match="within 1 s"):
         ClaudeAsk(timeout_s=1, grace_s=0.3)("sys", "Draft this.", {}, "sonnet")
     assert gone(fake.pid()) and not live()
+
+
+def test_nothing_memory_derived_is_on_a_command_line_or_in_the_environment(fake, clients):
+    """Any process on the machine can read another's command line. A marker in a run's kickoff and system prompt, and
+    in ask's user text and system prompt, never appears in argv or the environment: it arrives on stdin or in a file."""
+    kick, system, user, ask_system = "MARK-KICKOFF-7f3a", "MARK-SYSTEM-91c2", "MARK-ASK-USER-4d8e", "MARK-ASK-SYSTEM-2b6f"
+    fake.mode("normal")
+    go(discover(prompt=f"You map workflows. {system}"), clients, kickoff=f"Quoted from memory: {kick}")
+    run_seen = {n: fake.read(n) for n in ("argv.json", "env.json", "stdin", "system")}
+    fake.mode("json")
+    ClaudeAsk()(f"Draft a workflow. {ask_system}", f"The owner's correction: {user}", {"type": "object"}, "sonnet")
+    ask_seen = {n: fake.read(n) for n in ("argv.json", "env.json", "stdin", "system")}
+    for seen in (run_seen, ask_seen):
+        for marker in (kick, system, user, ask_system):
+            assert marker not in seen["argv.json"] and marker not in seen["env.json"]
+    assert kick in run_seen["stdin"] and system in run_seen["system"]
+    assert user in ask_seen["stdin"] and ask_system in ask_seen["system"]
+    assert not live()
+
+
+def test_a_run_token_lists_and_runs_only_the_routines_tools(tmp_path, monkeypatch):
+    """memoryd holds a run to its routine's tools, not only the CLI: the run's token is minted for exactly those, its
+    /mcp list has only those, and a tool its client id could otherwise call is refused with a receipt, on every path."""
+    from memoryd.workflows.agents import call_tool
+
+    from .test_registry import rpc
+
+    monkeypatch.delenv("MEMORYLAYER_POLICY", raising=False)
+    rt = make_rt(tmp_path)
+    two = discover(tools=("search_memory", "workflow_workspace"))
+    seen = {}
+
+    def last():
+        return rt.ledger.receipts.read(1, newest_first=True)[0]
+
+    class Probe:
+        name = "probe"
+
+        def available(self):
+            return None
+
+        def run(self, s):
+            seen["scope"] = rt.clients.tools_of(s.token)
+            with TestClient(build_app(rt, "mlc_t"), base_url="http://127.0.0.1:7341") as c:
+                seen["listed"] = [t["name"] for t in rpc(c, s.token, "tools/list")["tools"]]
+                before = rt.ledger.receipts.count()
+                seen["third"] = rpc(c, s.token, "tools/call", {"name": "recent_activity",
+                                                              "arguments": {"purpose": "workflow_mapping"}})
+                seen["third_receipts"], seen["third_receipt"] = rt.ledger.receipts.count() - before, last()
+                seen["ok"] = rpc(c, s.token, "tools/call", {"name": "workflow_workspace", "arguments": {"action": "context"}})
+            seen["replay"] = call_tool(rt.gate, s.token, "activity_summary", {})
+            seen["replay_receipt"] = last()
+            with pytest.raises(KeyError):  # the gate's own entry (no `listed`) holds the token to its list too
+                rt.gate.call_tool("recent_activity", s.token, {"purpose": "workflow_mapping"})
+            seen["gate_receipt"] = last()
+            return Outcome("finished", "done")
+
+    assert run(two, "Go.", clients=rt.clients, mcp_url="http://127.0.0.1:9/mcp", driver=Probe()).ended == "finished"
+    assert seen["scope"] == {"search_memory", "workflow_workspace"}
+    assert seen["listed"] == ["search_memory", "workflow_workspace"]
+    assert seen["third"]["isError"] and "Unknown tool" in seen["third"]["content"][0]["text"] and seen["third_receipts"] == 1
+    for rec, tool in ((seen["third_receipt"], "recent_activity"), (seen["replay_receipt"], "activity_summary"),
+                      (seen["gate_receipt"], "recent_activity")):
+        assert (rec["tool"], rec["client_id"], rec["decision"], rec["reason"], rec["released"]) == (
+            tool, "workflow_discover", "deny", "unknown_tool", [])
+    assert json.loads(seen["ok"]["content"][0]["text"])["ok"] is True
+    assert seen["replay"] == {"ok": False, "error": "unknown tool activity_summary"}
+    # an ordinary token for the same client id is unchanged: every tool its id may call
+    ordinary = rt.clients.mint("workflow_discover", "Discover")
+    assert rt.clients.tools_of(ordinary) is None
+    with TestClient(build_app(rt, "mlc_t"), base_url="http://127.0.0.1:7341") as c:
+        assert [t["name"] for t in rpc(c, ordinary, "tools/list")["tools"]] == [t.name for t in REGISTRY.visible_to("workflow_discover")]
 
 
 # ---------------------------------------------------------------------------------------------- declarations

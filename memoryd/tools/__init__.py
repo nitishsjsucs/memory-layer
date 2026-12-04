@@ -18,24 +18,33 @@ REGISTRY = Registry.collect(
 )
 
 
+def _listed(client_id: str | None, only: frozenset[str] | None) -> tuple[Tool, ...]:
+    tools = REGISTRY.visible_to(client_id)
+    return tools if only is None else tuple(t for t in tools if t.name in only)
+
+
 def listed_for(gate, token: str | None) -> tuple[Tool, ...]:
-    """The tools the agent holding `token` sees on its MCP server (an unknown token sees the agents' list)."""
-    return REGISTRY.visible_to(gate.clients.authenticate(token))
+    """The tools the agent holding `token` sees on its MCP server (an unknown token sees the agents' list). A token
+    minted for a tool list (a routine's run token) sees only those of its client's tools."""
+    return _listed(*gate.clients.identify(token))
 
 
 def dispatch(gate, token: str | None, name: str, args: dict | None, *, strict: bool = False, listed: bool = False) -> dict:
     """Run one registered tool for the agent holding `token`, through the gate's admission path.
 
     Raises KeyError for an unknown tool (`listed`: also for one the caller's MCP server does not list, as MCP does,
-    after recording the attempt with `refuse_unlisted`) and
+    after recording the attempt with `refuse_unlisted`; a token minted for a tool list is always held to that list,
+    `listed` or not) and
     ValueError for arguments it does not accept (`strict`: validated exactly as the MCP server validates them). Every
     call leaves exactly one receipt; a tool that wrote none is a bug, and its answer is never returned.
     """
     from ..gate import Call
 
     tool = REGISTRY.tools.get(name)
-    if tool is None or (listed and tool not in listed_for(gate, token)):
-        if listed:
+    client_id, only = gate.clients.identify(token)
+    held = listed or only is not None
+    if tool is None or (held and tool not in _listed(client_id, only)):
+        if held:
             refuse_unlisted(gate, token, name)
         raise KeyError(name)
     values = tool.parse(args, strict=strict)

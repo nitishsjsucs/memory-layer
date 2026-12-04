@@ -35,19 +35,26 @@ class ClientRegistry:
         tmp.chmod(0o600)
         tmp.replace(self.path)
 
-    def mint(self, client_id: str, display_name: str | None = None) -> str:
-        """Create or rotate an agent's token. Returns the plaintext token once; only its hash is stored."""
+    def mint(self, client_id: str, display_name: str | None = None, tools=None) -> str:
+        """Create or rotate an agent's token. Returns the plaintext token once; only its hash is stored.
+
+        `tools` scopes the token to those tool names: memoryd lists and runs only those for it, and refuses anything
+        else as a tool it does not list (a routine's run token). Without `tools` the token gets every tool its client
+        id may call, as an agent's token always has."""
         if not _ID.match(client_id):
             raise ValueError("client id must be lowercase letters, digits and underscores, starting with a letter")
         token = "ml_" + secrets.token_urlsafe(32)
+        entry = {
+            "display_name": display_name or client_id,
+            "token_sha256": _sha(token),
+            "status": "active",
+            "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+        if tools is not None:
+            entry["tools"] = sorted(set(tools))
         with self._lock:
             data = self._load()
-            data["clients"][client_id] = {
-                "display_name": display_name or client_id,
-                "token_sha256": _sha(token),
-                "status": "active",
-                "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            }
+            data["clients"][client_id] = entry
             self._save(data)
         return token
 
@@ -61,16 +68,26 @@ class ClientRegistry:
             self._save(data)
             return True
 
-    def authenticate(self, token: str | None) -> str | None:
-        """Return the agent id for a valid, active token, else None. Compares hashes in constant time."""
+    def identify(self, token: str | None) -> tuple[str | None, frozenset[str] | None]:
+        """The agent id for a valid, active token and the tools it was minted for (None: not scoped), else
+        (None, None). Compares hashes in constant time."""
         if not token:
-            return None
+            return None, None
         digest = _sha(token)
-        match = None
+        match: tuple[str | None, frozenset[str] | None] = (None, None)
         for client_id, c in self._load()["clients"].items():
             if hmac.compare_digest(digest, c.get("token_sha256", "")) and c.get("status") == "active":
-                match = client_id
+                tools = c.get("tools")
+                match = (client_id, None if tools is None else frozenset(tools))
         return match
+
+    def authenticate(self, token: str | None) -> str | None:
+        """Return the agent id for a valid, active token, else None."""
+        return self.identify(token)[0]
+
+    def tools_of(self, token: str | None) -> frozenset[str] | None:
+        """The tools a scoped token was minted for; None for an agent's ordinary token (or no valid token)."""
+        return self.identify(token)[1]
 
     def list(self) -> dict:
         return {cid: {k: v for k, v in c.items() if k != "token_sha256"} for cid, c in self._load()["clients"].items()}

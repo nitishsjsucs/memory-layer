@@ -34,15 +34,23 @@ _LIVE_LOCK = threading.Lock()
 
 
 class Process:
-    def __init__(self, cmd: list[str], *, cwd: Path | str, env: dict | None = None, grace_s: float = GRACE_S):
+    def __init__(self, cmd: list[str], *, cwd: Path | str, env: dict | None = None, grace_s: float = GRACE_S,
+                 stdin: Path | None = None):
+        """`stdin`: a file the child reads as its standard input (content never goes on a command line, where any
+        process on the machine can read it); without it the child's stdin is empty."""
         self.grace_s = grace_s
         self.lines: queue.Queue = queue.Queue(maxsize=1000)
         self._tail = bytearray()
         self._tail_lock = threading.Lock()
         self._closed = threading.Event()
         self._quiet_since: float | None = None
-        self.proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                     stderr=subprocess.PIPE, start_new_session=True)
+        src = open(stdin, "rb") if stdin is not None else subprocess.DEVNULL
+        try:
+            self.proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=src, stdout=subprocess.PIPE,
+                                         stderr=subprocess.PIPE, start_new_session=True)
+        finally:
+            if stdin is not None:
+                src.close()  # the child holds its own copy
         self.pgid = self.proc.pid  # a new session leader's group id is its pid
         with _LIVE_LOCK:
             _LIVE.add(self)

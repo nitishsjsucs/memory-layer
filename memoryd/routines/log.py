@@ -4,6 +4,8 @@ A run's record keeps its state, start and end, how many tool calls it made, its 
 what it cost. Labels may quote a search query or a draft title (in curly quotes), and the closing note is the model's
 own words, so the log holds memory-derived content: it is registered as a store, and Forget keeps every record's
 shape but replaces each label with its content-free form from the tool registry and drops closing notes and details.
+Forget scrubs every routine's whole log, not only runs inside the forgotten range: a label does not say which moments
+it came from.
 
 The workflow agents' old `workflows/last-run.json` is moved in as the `workflows` cycle the first time this log opens,
 and the old file is deleted.

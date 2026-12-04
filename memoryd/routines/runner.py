@@ -4,12 +4,14 @@ question with no tools.
 `run(routine, kickoff, …)` starts one Claude Code process for one routine and returns a RunResult: how it ended
 (finished, failed, timed_out, stopped), its closing text, every tool call with its outcome (also reported as it
 happens), and what the run cost when the CLI says so. What it guarantees, however the run ends:
-  - a token minted for this run alone, revoked when it ends; the MCP config holding it lives in a private temp folder
-    that is removed;
+  - a token minted for this run alone and for the routine's tools alone (memoryd lists and runs nothing else for it),
+    revoked when it ends; the MCP config holding it lives in a private temp folder that is removed;
+  - nothing memory-derived on the command line, where any process on the machine can read it: the kickoff goes in on
+    standard input and the system prompt in a file in that private folder;
   - a wall-clock timeout that fires even when the process is silent; stderr always drained;
   - the process in its own group, ended as a group (process.py), so nothing it started is left running;
-  - the model may call exactly the routine's tools: every other tool memoryd would list for its client is removed from
-    its context, built-in tools are off, and anything not allowed is denied without asking.
+  - the model may call exactly the routine's tools: memoryd's server lists only those for the run's token, built-in
+    tools and slash commands are off, and anything not allowed is denied without asking.
 
 `ask(system, user, schema=…, model=…, receipt=…, receipts=…)` sends memory-derived text to a model, so it cannot be
 called without the receipt: the caller says what is sent (the source, the references and sizes), and ask writes that
@@ -149,7 +151,7 @@ def run(routine: Routine, kickoff: str, *, clients, mcp_url: str, model: str | N
         if on_result:
             on_result(tool, ok, err, ids or {})
 
-    token = clients.mint(routine.client_id, routine.name)
+    token = clients.mint(routine.client_id, routine.name, tools=routine.tools)  # memoryd serves this token only these
     try:
         out = driver.run(Session(routine, kickoff, token, model or routine.model, mcp_url, stop, _call, _result,
                                  on_text or (lambda text: None)))
@@ -165,28 +167,25 @@ def allowed_tools(routine: Routine) -> list[str]:
     return [f"mcp__{SERVER}__{t}" for t in routine.tools]
 
 
-def removed_tools(routine: Routine, registry=None) -> list[str]:
-    """Every other tool memoryd's server lists for the routine's client: named so Claude Code removes it from the
-    model's context (a bare name in --disallowedTools), not merely refuses it."""
-    from ..tools import REGISTRY
-
-    reg = registry or REGISTRY
-    return [f"mcp__{SERVER}__{t.name}" for t in reg.visible_to(routine.client_id) if t.name not in routine.tools]
-
-
-def command(binary: str, session: Session, config: Path) -> list[str]:
-    """Claude Code's command line for one run. Every isolation flag stays: no built-in tools (`--tools ""`), only the MCP
-    server in `config` (`--strict-mcp-config`), no settings files, no session saved, anything not allowed denied."""
-    r = session.routine
-    cmd = [binary, "-p", session.kickoff, "--system-prompt", r.prompt, "--model", session.model,
-           "--tools", "", "--mcp-config", str(config), "--strict-mcp-config",
-           "--allowedTools", ",".join(allowed_tools(r))]
-    removed = removed_tools(r)
-    if removed:
-        cmd += ["--disallowedTools", ",".join(removed)]
-    cmd += ["--permission-mode", "dontAsk", "--setting-sources", "", "--no-session-persistence",
+def command(binary: str, session: Session, config: Path, system_file: Path) -> list[str]:
+    """Claude Code's command line for one run: flags and paths only. The kickoff goes in on standard input and the system
+    prompt in `system_file`, so no memory-derived text is on a command line. Every isolation flag stays: no built-in
+    tools (`--tools ""`), only the MCP server in `config` (`--strict-mcp-config`), no slash commands, no settings files,
+    no session saved, anything not allowed denied."""
+    return [binary, "-p", "--system-prompt-file", str(system_file), "--model", session.model,
+            "--tools", "", "--mcp-config", str(config), "--strict-mcp-config",
+            "--allowedTools", ",".join(allowed_tools(session.routine)),
+            "--permission-mode", "dontAsk", "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands",
             "--output-format", "stream-json", "--verbose"]
-    return cmd
+
+
+def private_file(folder: Path, name: str, text: str) -> Path:
+    """A file in the run's private folder that only this account can read, created fresh (never an existing one)."""
+    path = folder / name
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    return path
 
 
 def private_dir() -> Path:
@@ -251,12 +250,11 @@ class ClaudeCode:
         tmp = private_dir()
         proc = None
         try:
-            cfg = tmp / "mcp.json"
-            fd = os.open(cfg, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w") as f:
-                json.dump({"mcpServers": {SERVER: {"type": "http", "url": s.mcp_url,
-                                                   "headers": {"Authorization": f"Bearer {s.token}"}}}}, f)
-            proc = Process(command(self.binary, s, cfg), cwd=tmp, env=child_env(),
+            cfg = private_file(tmp, "mcp.json", json.dumps({"mcpServers": {SERVER: {
+                "type": "http", "url": s.mcp_url, "headers": {"Authorization": f"Bearer {s.token}"}}}}))
+            system = private_file(tmp, "system.md", s.routine.prompt)
+            kickoff = private_file(tmp, "kickoff.md", s.kickoff)
+            proc = Process(command(self.binary, s, cfg, system), cwd=tmp, env=child_env(), stdin=kickoff,
                            **({"grace_s": self.grace_s} if self.grace_s is not None else {}))
             return self._follow(proc, s)
         finally:
@@ -359,15 +357,19 @@ class ClaudeAsk:
     def __init__(self, binary: str | None = None, timeout_s: int = ASK_TIMEOUT_S, grace_s: float | None = None):
         self.binary, self.timeout_s, self.grace_s = binary or claude_binary(), timeout_s, grace_s
 
-    def command(self, system: str, user: str, schema: dict, model: str) -> list[str]:
-        return [self.binary, "-p", user, "--system-prompt", system, "--model", model, "--tools", "", "--strict-mcp-config",
-                "--setting-sources", "", "--no-session-persistence", "--output-format", "json", "--json-schema", json.dumps(schema)]
+    def command(self, system_file: Path, schema: dict, model: str) -> list[str]:
+        """Flags and paths only: the user text goes in on standard input and the system prompt in `system_file`. The
+        schema is the answer's shape, not content, so it stays an argument."""
+        return [self.binary, "-p", "--system-prompt-file", str(system_file), "--model", model, "--tools", "",
+                "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--disable-slash-commands",
+                "--output-format", "json", "--json-schema", json.dumps(schema)]
 
     def __call__(self, system: str, user: str, schema: dict, model: str) -> dict:
         tmp = private_dir()
         proc = None
         try:
-            proc = Process(self.command(system, user, schema, model), cwd=tmp, env=child_env(),
+            system_file, user_file = private_file(tmp, "system.md", system), private_file(tmp, "user.md", user)
+            proc = Process(self.command(system_file, schema, model), cwd=tmp, env=child_env(), stdin=user_file,
                            **({"grace_s": self.grace_s} if self.grace_s is not None else {}))
             deadline = time.monotonic() + self.timeout_s
             lines = []

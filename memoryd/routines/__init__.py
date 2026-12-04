@@ -3,7 +3,7 @@
 - declaration.py  one markdown file per routine (front matter + prompt), loaded from several roots and validated
 - runner.py       run(routine, kickoff, …) as headless Claude Code, and ask(…) for one structured question; drivers
 - process.py      the child process in its own group: always drained, always ended with everything it started
-- log.py          each routine's last runs (and a group's last cycle), one store, scrubbed by Forget
+- log.py          each routine's last runs (and a group's last cycle), one store; Forget scrubs all of it, any range
 - board.py        the switchboard (on/off, model, schedule), the scheduler, the one model-using slot, the views
 
 To add a routine: see the steps in docs/control-api.md ("Routines") and the format in declaration.py.

@@ -97,7 +97,9 @@ restarts the recording it stopped itself. Audio devices can take a couple of sec
   - the agents' notes and research notes that could cover the range are replaced or dropped (`notes`);
   - skill drafts and guides built from a changed workflow are deleted (`skill_drafts`); skills already installed into an agent's folder are left alone;
   - search queries, draft titles and closing notes are scrubbed from the routines' log, every routine's runs and the
-    workflow cycle (`agent_log`; when only the routines store found something, `stores.routines`).
+    workflow cycle (`agent_log`; when only the routines store found something, `stores.routines`). This covers every
+    routine's whole log, not only runs inside the forgotten range: a label or a note does not say which moments it came
+    from.
   - Every running routine is stopped first (a running agent update can be resumed).
 
 `GET /v1/forget/preview?from=…Z&to=…Z` (or `?last_minutes=60`) → what that Forget would remove, without removing
@@ -597,8 +599,11 @@ What the switch means, and how runs are queued:
 - **On** means the routine may run by itself on its schedule. A routine that is off runs only when the owner starts it.
   A routine that is off by default stays off until the owner turns it on. **Off** stops what runs under the switch now
   and revokes its clients' tokens.
-- **Tokens.** Every run mints its client's token for that run and revokes it when the run ends, however it ends. When
-  memoryd starts, every routine's client is revoked, so a run memoryd did not see to its end leaves no working token.
+- **Tokens.** Every run mints its client's token for that run and for the routine's `tools` alone, and revokes it when
+  the run ends, however it ends. memoryd enforces the list itself: `/mcp` lists only those tools for that token, and a
+  call to any other (even one the client id could otherwise call) is refused as a tool the server does not list, with a
+  deny receipt (reason `unknown_tool`), on every path into the tools. When memoryd starts, every routine's client is
+  revoked, so a run memoryd did not see to its end leaves no working token.
 - **One at a time.** A run that may use a model holds the one slot for its whole length (a group for its whole cycle).
   There is no stored queue: once a minute the scheduler starts, among the switched-on routines and groups that are due,
   the one started least recently, if the slot is free and memory is not paused. The others are still due a minute later.
@@ -606,22 +611,31 @@ What the switch means, and how runs are queued:
 - **Events.** `routine` events signal every change: `{routine: <id>, state: running|finished|failed|timed_out|stopped}`
   for a run, `{routine: <switch>, state: on|off}` for a switch, and `{routine: "workflows", state: <cycle state>}` when
   the workflow cycle starts and ends. Read the details here.
-- **Forget.** The routines' log (`routines/runs.json`) is a registered store. Forget, and a new exclusion, keep every
-  record's shape but replace each label with its content-free form and drop closing notes and details; a new exclusion
-  also stops every running routine.
+- **Forget.** The routines' log (`routines/runs.json`) is a registered store. Forget, and a new exclusion, scrub every
+  routine's whole log, not only the runs inside the forgotten range (a label or a closing note does not say which
+  moments it came from): every record keeps its shape, each label becomes its content-free form, and closing notes and
+  details are dropped. Forget and a new exclusion also stop every running routine.
 - **Shutdown.** memoryd's shutdown stops every running routine and returns only once their processes are gone.
 
 ### How a routine runs
 
-Claude Code (`claude`, or `MEMORYLAYER_CLAUDE`), headless, in its own process group and a private temp folder that is
-removed afterwards, with this command line:
+Claude Code (`claude`, or `MEMORYLAYER_CLAUDE`), headless, in its own process group and a private temp folder (0700)
+that is removed afterwards, with this command line:
 
 ```
-claude -p <kickoff> --system-prompt <prompt> --model <model> --tools "" --mcp-config <temp>/mcp.json --strict-mcp-config
-  --allowedTools mcp__memory__<each of the routine's tools, comma-separated>
-  --disallowedTools mcp__memory__<every other tool memoryd lists for its client>
-  --permission-mode dontAsk --setting-sources "" --no-session-persistence --output-format stream-json --verbose
+claude -p --system-prompt-file <temp>/system.md --model <model> --tools "" --mcp-config <temp>/mcp.json
+  --strict-mcp-config --allowedTools mcp__memory__<each of the routine's tools, comma-separated>
+  --permission-mode dontAsk --setting-sources "" --no-session-persistence --disable-slash-commands
+  --output-format stream-json --verbose            < <temp>/kickoff.md
 ```
+
+Nothing memory-derived is on the command line, where any process on the machine can read it: the kickoff goes in on
+standard input, and the system prompt, the MCP config (which holds the run's token) and the kickoff are files (0600) in
+the private folder. The model sees only the routine's tools because memoryd lists only those for the run's token (see
+Tokens above); `--allowedTools` lets them run without asking. `ask` (one structured question, no tools) runs the same
+way: `claude -p --system-prompt-file <temp>/system.md --model <model> --tools "" --strict-mcp-config --setting-sources ""
+--no-session-persistence --disable-slash-commands --output-format json --json-schema <schema>`, with the user text on
+standard input; only the schema, the answer's shape, is an argument.
 
 The environment drops every `MEMORYLAYER_*` variable and sets `ENABLE_CLAUDEAI_MCP_SERVERS=false` and
 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. The run has a wall-clock limit (the routine's `timeout`) that fires
