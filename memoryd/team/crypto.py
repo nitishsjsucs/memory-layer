@@ -2,16 +2,20 @@
 
     {"format": 1,
      "header": {"space", "id", "version", "kind", "author", "created"},
-     "body":   {"alg": "chacha20poly1305", "nonce", "ciphertext"},
+     "body":   {"alg": "chacha20poly1305", "nonce", "ciphertext", "commit"},
      "keys":   {"<member_id>": {"epk", "nonce", "wrapped"}, ...},
      "sig":    Ed25519 over canonical({"header", "body"})}
 
 - The body is ChaCha20-Poly1305 under a random 32-byte content key, with the canonical header as associated data, so
   a body cannot be moved under another header.
+- `commit` commits the signed body to its content key: HMAC-SHA256 keyed by the content key over
+  `memory-layer team key commitment` followed by the canonical header. ChaCha20-Poly1305 alone is not key-committing:
+  an author could find two keys that both decrypt one ciphertext and wrap a different one for each reader. A reader
+  checks the commitment after unwrapping and before decrypting, so one item opens to the same bytes for every reader.
 - The content key is wrapped once per recipient: X25519 between a fresh ephemeral key and the recipient's seal key,
-  HKDF-SHA256 (info `memory-layer team item key`, salt = SHA-256 of the canonical header), then ChaCha20-Poly1305
-  (no associated data: the key-encryption key is already bound to the header by the salt and to the recipient by
-  the exchange).
+  HKDF-SHA256 (salt = SHA-256 of the canonical header; info = `memory-layer team item key` followed by the raw
+  ephemeral public key and the raw recipient seal key, so a wrap is bound to both ends), then ChaCha20-Poly1305 (no
+  associated data: the key-encryption key is already bound to the header and to both keys).
 - `keys` is outside the signature, so the author can re-wrap an item for a new roster without re-signing it.
 - A withdrawal is a signed header (`kind: "withdrawal"`) with no body: Ed25519 over canonical({"header"}).
 
@@ -24,6 +28,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import hmac
 import json
 import os
 
@@ -37,6 +42,8 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 FORMAT = 1
 ALG = "chacha20poly1305"
 HKDF_INFO = b"memory-layer team item key"
+COMMIT_LABEL = b"memory-layer team key commitment"
+BODY_FIELDS = ("alg", "nonce", "ciphertext", "commit")
 KEY_BYTES, NONCE_BYTES, SIG_BYTES = 32, 12, 64
 MAX_PLAINTEXT = 256 * 1024  # one item's sealed body, before encryption (the brief's 256 KB)
 
@@ -47,6 +54,10 @@ _RAW_PUB = serialization.PublicFormat.Raw
 
 class CryptoError(ValueError):
     """A signature, key or ciphertext did not check out. The message says which, never what the content was."""
+
+
+class KeyCommitmentError(CryptoError):
+    """The unwrapped content key is not the one the signed body commits to."""
 
 
 def canonical(obj) -> bytes:
@@ -130,18 +141,25 @@ def signed_bytes(header: dict, body: dict | None) -> bytes:
     return canonical({"header": header} if body is None else {"header": header, "body": body})
 
 
-def _kek(shared: bytes, header: dict) -> bytes:
+def _kek(shared: bytes, header: dict, epk: bytes, recipient: bytes) -> bytes:
+    """The key-encryption key of one wrap: bound to the header (salt) and to both ends of the exchange (info)."""
     salt = hashlib.sha256(canonical(header)).digest()
-    return HKDF(algorithm=hashes.SHA256(), length=KEY_BYTES, salt=salt, info=HKDF_INFO).derive(shared)
+    return HKDF(algorithm=hashes.SHA256(), length=KEY_BYTES, salt=salt, info=HKDF_INFO + epk + recipient).derive(shared)
+
+
+def key_commitment(content_key: bytes, header: dict) -> bytes:
+    """What the signed body commits to: HMAC-SHA256 keyed by the content key over the label and the canonical header."""
+    return hmac.new(content_key, COMMIT_LABEL + canonical(header), hashlib.sha256).digest()
 
 
 def wrap_key(content_key: bytes, header: dict, seal_pub: bytes) -> dict:
     """The content key, sealed for one recipient with a fresh ephemeral X25519 key."""
     eph = X25519PrivateKey.generate()
+    epk = eph.public_key().public_bytes(_RAW, _RAW_PUB)
     shared = eph.exchange(X25519PublicKey.from_public_bytes(seal_pub))
     nonce = os.urandom(NONCE_BYTES)
-    wrapped = ChaCha20Poly1305(_kek(shared, header)).encrypt(nonce, content_key, None)
-    return {"epk": b64e(eph.public_key().public_bytes(_RAW, _RAW_PUB)), "nonce": b64e(nonce), "wrapped": b64e(wrapped)}
+    wrapped = ChaCha20Poly1305(_kek(shared, header, epk, seal_pub)).encrypt(nonce, content_key, None)
+    return {"epk": b64e(epk), "nonce": b64e(nonce), "wrapped": b64e(wrapped)}
 
 
 def wrap_keys(content_key: bytes, header: dict, recipients: dict[str, bytes]) -> dict:
@@ -158,9 +176,10 @@ def unwrap_key(item: dict, member_id: str, seal_key: X25519PrivateKey) -> bytes:
     epk = b64d(w.get("epk"), KEY_BYTES, "ephemeral key")
     nonce = b64d(w.get("nonce"), NONCE_BYTES, "wrap nonce")
     wrapped = b64d(w.get("wrapped"), KEY_BYTES + 16, "wrapped key")
+    recipient = seal_key.public_key().public_bytes(_RAW, _RAW_PUB)
     try:
         shared = seal_key.exchange(X25519PublicKey.from_public_bytes(epk))
-        return ChaCha20Poly1305(_kek(shared, item["header"])).decrypt(nonce, wrapped, None)
+        return ChaCha20Poly1305(_kek(shared, item["header"], epk, recipient)).decrypt(nonce, wrapped, None)
     except (InvalidTag, ValueError) as e:  # ValueError: a low-order ephemeral key gives an all-zero secret
         raise CryptoError("this member's key wrap does not open") from e
 
@@ -172,16 +191,26 @@ def seal(header: dict, plaintext: bytes, recipients: dict[str, bytes], keys: Key
     content_key = ChaCha20Poly1305.generate_key()
     nonce = os.urandom(NONCE_BYTES)
     ciphertext = ChaCha20Poly1305(content_key).encrypt(nonce, plaintext, canonical(header))
-    body = {"alg": ALG, "nonce": b64e(nonce), "ciphertext": b64e(ciphertext)}
+    body = {"alg": ALG, "nonce": b64e(nonce), "ciphertext": b64e(ciphertext), "commit": b64e(key_commitment(content_key, header))}
     return {"format": FORMAT, "header": header, "body": body, "keys": wrap_keys(content_key, header, recipients),
             "sig": keys.sign(signed_bytes(header, body))}
 
 
-def open_body(item: dict, content_key: bytes) -> bytes:
-    """Decrypt the body under its own header. A body moved under another header fails here."""
+def check_commitment(item: dict, content_key: bytes) -> None:
+    """Raise KeyCommitmentError unless `content_key` is the key the signed body commits to."""
     body = item.get("body")
-    if not isinstance(body, dict) or body.get("alg") != ALG:
-        raise CryptoError("the body is not chacha20poly1305")
+    commit = b64d(body.get("commit") if isinstance(body, dict) else None, 32, "key commitment")
+    if not hmac.compare_digest(commit, key_commitment(content_key, item["header"])):
+        raise KeyCommitmentError("this member's content key is not the one the signed body commits to")
+
+
+def open_body(item: dict, content_key: bytes) -> bytes:
+    """Check the key commitment, then decrypt the body under its own header. A body moved under another header fails
+    here, and so does a key other than the committed one, even one that would decrypt."""
+    body = item.get("body")
+    if not isinstance(body, dict) or set(body) != set(BODY_FIELDS) or body.get("alg") != ALG:
+        raise CryptoError("the body is not a chacha20poly1305 body in this format")
+    check_commitment(item, content_key)
     nonce = b64d(body.get("nonce"), NONCE_BYTES, "body nonce")
     ciphertext = b64d(body.get("ciphertext"), None, "ciphertext")
     if len(ciphertext) > MAX_PLAINTEXT + 16:

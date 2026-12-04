@@ -5,8 +5,10 @@ It is assembled from an allow-list of prose fields, block by block, so memory it
 never reads a workflow's evidence, moment text, excerpts, window titles, URLs, speakers, screenshot or frame
 references, timestamps, people, teams, bottlenecks, limitations or the owner's private corrections, under any
 combination of options. Verified quotes are the one piece of captured text that can leave, and only when the sharer
-turns that block on. Every string, including the sharer's own edits, is masked with every kind `memoryd/redact.py`
-knows, and the counts are shown in the preview.
+turns that block on, and only while the moment they came from still exists (the service projects the catalog's owner
+record, which drops a quote whose moment is gone). Every string, including the sharer's own edits, is masked with every
+kind `memoryd/redact.py` knows, and every URL in it loses its credentials, query values and fragment through the same
+function ingest stores URLs with (`ingest.clean_url`). The counts are shown in the preview.
 
 From the workflow record this reads only: title, description, trigger, outcome, apps, variations, handoffs,
 openQuestions, variables (when the catalog has them), stages (name, description, apps, openQuestions, timing runs'
@@ -16,10 +18,12 @@ citation (kept on the owner's machine for Forget, never put in the projection).
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from ..ingest import clean_url
 from ..redact import ALL_TYPES, redact
 
 VERIFIED_NOTE = "Verified against the author's memory by text match, not execution-tested."
@@ -73,8 +77,31 @@ class Projection:
     source_key: str | None = None  # the same source shared again to the same space updates the same item
 
 
+# A URL inside free text: with a scheme, starting with www., or a bare host followed by a path, query or fragment.
+_URL = re.compile(r"(?i)(?:\b[a-z][a-z0-9+.\-]*://|\bwww\.)[^\s<>\"'`]+"
+                  r"|(?<![\w@.\-])(?:[a-z0-9\-]+\.)+[a-z]{2,}(?::\d{1,5})?[/?#][^\s<>\"'`]*")
+_URL_TAIL = ".,;:!?)]}"
+
+
+def strip_urls(text: str, counts: Counter | None = None) -> str:
+    """Every URL in `text` as ingest stores URLs (`ingest.clean_url`): no user:password@, query values or fragment.
+    Counted as URL when something was dropped. Masking the rest of the string is the caller's job."""
+    def repl(m: re.Match) -> str:
+        url, tail = m.group(0), ""
+        while url and url[-1] in _URL_TAIL:  # sentence punctuation after a URL is not part of it
+            url, tail = url[:-1], url[-1] + tail
+        if not any(c in url for c in "?#@"):
+            return m.group(0)
+        clean = clean_url(url, ())
+        if clean != url and counts is not None:
+            counts["URL"] += 1
+        return clean + tail
+
+    return _URL.sub(repl, text)
+
+
 class Masker:
-    """Masks every string with every kind redact.py knows and keeps count."""
+    """Masks every string with every kind redact.py knows, strips URL query values and fragments, and keeps count."""
 
     def __init__(self):
         self.counts: Counter = Counter()
@@ -82,7 +109,7 @@ class Masker:
     def text(self, v, limit: int = MAX_TEXT) -> str | None:
         if not isinstance(v, str):
             return None
-        out = redact(v.strip()[:limit], ALL_TYPES)
+        out = redact(strip_urls(v.strip()[:limit], self.counts), ALL_TYPES)
         self.counts.update(out.counts)
         return out.text.strip() or None
 

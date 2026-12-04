@@ -7,6 +7,8 @@ What it keeps under `<home>/team/` (folder 0700, files 0600):
   shared.json     every item the owner shared: space, source ids, hash, size, and the timestamps and references of the
                   evidence its source cited, so Forget can withdraw it          (memory-derived: registered for Forget)
   library/        accepted copies, the owner's own included                     (memory-derived: registered for Forget)
+  .lock           an exclusive lock (fcntl) held by every operation that writes any of the above, so a running memoryd
+                  and the `memoryd team` command on the same home never interleave         (empty)
 
 The promises, as they apply here:
 - Only the owner sends. `share` takes the `confirm` token of a `preview`, and the bytes it seals must hash to what the
@@ -15,15 +17,25 @@ The promises, as they apply here:
 - Receipted. Share, withdraw and a pin that re-wraps items each write one owner-action receipt: ids, space, kind,
   size, recipients, and the references of any quotes included, never text.
 - Forgettable. Forget of a range withdraws every shared item whose source cited it (folder file, library copy and
-  record), and a new exclusion does the same for items citing a purged moment. A withdrawal that cannot reach an
-  unmounted folder is kept as a content-free pending entry and retried on the next scan or share.
+  record), and a new exclusion does the same for items citing a purged moment. Both also withdraw an item whose source
+  workflow the catalog took evidence or text out of after it was shared: the agents' prose can repeat a removed moment
+  without citing it, and the catalog scrubs that prose (workflows/catalog.py), so the shared copy may hold it. A
+  withdrawal that cannot reach an unmounted folder is kept as a content-free pending entry and retried on the next
+  scan or share.
+- A shared item whose source changes (an agent rewrote the workflow, the owner edited it or marked it not reviewed)
+  stays shared at the version the owner reviewed and shared; `shared()` marks it "changed since you shared it", and
+  nothing new is published until the owner reviews it and shares it again.
 """
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
+import os
 import re
 import threading
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -34,9 +46,20 @@ from . import compare as _compare
 from .crypto import FORMAT, MAX_PLAINTEXT, CryptoError, canonical, rewrap, seal, seal_withdrawal
 from .identity import Identity, IdentityError, card_keys, clean_name, public_view
 from .library import Library, item_title, summary
-from .projection import ProjectionError, Projection, content_problem, project_note, project_skill, project_workflow, render
+from .projection import ProjectionError, Projection, cited, content_problem, project_note, project_skill, project_workflow, render
 from .space import (HEX32, MAX_SMALL, Rejection, SpaceError, SpaceFolder, RejectedFile, check_withdrawal, new_id, open_item,
                     read_untrusted, verify_item)
+
+LOCK_WAIT = 30.0  # seconds to wait for another process on this home to finish writing the team state
+CHANGED = {  # why a shared item's source is no longer what was shared (see `shared`)
+    "changed": "the workflow agents rewrote the workflow, so it is no longer reviewed",
+    "evidence_deleted": "some of the workflow's evidence was deleted, so it is no longer reviewed",
+    "not_reviewed": "the workflow is no longer marked as reviewed",
+    "edited": "the workflow was edited or reviewed again",
+    "archived": "the workflow was archived",
+    "gone": "the workflow no longer exists",
+}
+CHANGED_NOTE = "Changed since you shared it: teammates keep the version you shared. Review it and share it again to update them."
 
 NOTICE = ("Withdrawing an item makes every Memory Layer delete its copy. It cannot erase a copy a teammate made outside "
           "Memory Layer, and a member you unpin keeps what they already read.")
@@ -66,7 +89,8 @@ class TeamService:
     def __init__(self, directory: Path, *, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  receipts=None, events=None, workflow: Callable[[str], dict | None] | None = None,
                  workflows: Callable[[], list[dict]] | None = None, skill: Callable[[str], dict | None] | None = None,
-                 resolve_refs: Callable[[set[str]], set[str]] | None = None):
+                 resolve_refs: Callable[[set[str]], set[str]] | None = None, owner_record: Callable[[dict], dict] | None = None,
+                 lock_wait: float = LOCK_WAIT):
         self.dir = Path(directory)
         self.identity_path = self.dir / "identity.json"
         self.spaces_path = self.dir / "spaces.json"
@@ -76,7 +100,11 @@ class TeamService:
         self.receipts, self.events = receipts, events
         self._workflow_get, self._workflows, self._skill = workflow, workflows, skill
         self.resolve_refs = resolve_refs
+        self._owner_record = owner_record
         self.lock = threading.RLock()
+        self.lock_path = self.dir / ".lock"
+        self.lock_wait = lock_wait
+        self._held, self._fd = 0, None
 
     @classmethod
     def for_runtime(cls, rt) -> "TeamService":
@@ -84,7 +112,38 @@ class TeamService:
         return cls(rt.settings.home / "team", clock=lambda: rt.clock(), receipts=rt.ledger.receipts, events=rt.events,
                    workflow=lambda wid: rt.catalog.get(wid), workflows=lambda: rt.catalog.workflows(),
                    skill=lambda wid: rt.drafts.skill(wid) if rt.drafts is not None else None,
-                   resolve_refs=lambda refs: set(rt.index.moments_by_refs(refs)))
+                   resolve_refs=lambda refs: set(rt.index.moments_by_refs(refs)),
+                   owner_record=lambda w: rt.catalog.owner_record(w))
+
+    @contextmanager
+    def _writing(self):
+        """Held by every operation that writes the team state: this process's lock, then an exclusive lock on
+        `<home>/team/.lock` shared with every other process on the same home (a running memoryd and the command).
+        Re-entrant within a thread. Gives up after `lock_wait` seconds with a 409 rather than hang on a stuck writer."""
+        with self.lock:
+            if self._held == 0:
+                secure_dir(self.dir)
+                fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+                deadline = time.monotonic() + self.lock_wait
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            os.close(fd)
+                            raise TeamError("Another Memory Layer process is changing your team state. Try again in a moment.", 409) from None
+                        time.sleep(0.02)
+                self._fd = fd
+            self._held += 1
+            try:
+                yield
+            finally:
+                self._held -= 1
+                if self._held == 0:
+                    fd, self._fd = self._fd, None
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                    os.close(fd)
 
     # ================================================================== identity
     def identity(self) -> dict | None:
@@ -94,7 +153,7 @@ class TeamService:
 
     def create_identity(self, name: str) -> dict:
         """Create the member's keys and card. Once only: the member id is the signing key, so it never changes."""
-        with self.lock:
+        with self._writing():
             if self.identity_path.exists():
                 raise TeamError("You already have a team identity.", 409)
             try:
@@ -156,7 +215,7 @@ class TeamService:
 
     def create_space(self, path: str | Path, name: str) -> dict:
         """Make a folder a new team space (team.json and this member's card)."""
-        with self.lock:
+        with self._writing():
             ident = self._ident()
             try:
                 name = clean_name(name)[:120]
@@ -167,7 +226,7 @@ class TeamService:
 
     def join_space(self, path: str | Path) -> dict:
         """Join the space in a folder: write this member's card there. Nobody can read your items until you pin them."""
-        with self.lock:
+        with self._writing():
             ident = self._ident()
             folder = SpaceFolder(path)
             try:
@@ -219,7 +278,7 @@ class TeamService:
     def pin(self, space_id: str | None, member_id: str) -> dict:
         """Accept a member (after the owner compared their fingerprint): read their items, and seal yours for them.
         Your existing items in the space are re-wrapped so they can open them; the receipt lists those items."""
-        with self.lock:
+        with self._writing():
             ident = self._ident()
             data = self._state()
             sid = self._space_id(space_id, data)
@@ -244,7 +303,7 @@ class TeamService:
     def unpin(self, space_id: str | None, member_id: str) -> dict:
         """Stop trusting a member: their items leave your library, and your items stop being sealed for them (existing
         items are re-wrapped without them; what they already read cannot be taken back)."""
-        with self.lock:
+        with self._writing():
             ident = self._ident()
             data = self._state()
             sid = self._space_id(space_id, data)
@@ -322,14 +381,19 @@ class TeamService:
         if not isinstance(source, dict) or source.get("kind") not in ("workflow", "skill", "note"):
             raise TeamError("Share a workflow, a skill or a note: {kind, id} or {kind: 'note', type, project, text}.")
         try:
+            if source["kind"] == "note":
+                return project_note({k: v for k, v in source.items() if k != "kind"}, options)
+            w = self._resolve_workflow(source.get("id") or "")
+            # The owner's rendering of the record: a quote whose moment is gone from the index is not there to share.
+            shown = self._owner_record(w) if self._owner_record is not None else w
             if source["kind"] == "workflow":
-                return project_workflow(self._resolve_workflow(source.get("id") or ""), options)
-            if source["kind"] == "skill":
-                w = self._resolve_workflow(source.get("id") or "")
-                return project_skill(self._skill(w["id"]) if self._skill else None, w, options)
-            return project_note({k: v for k, v in source.items() if k != "kind"}, options)
+                proj = project_workflow(shown, options)
+            else:
+                proj = project_skill(self._skill(w["id"]) if self._skill else None, shown, options)
         except ProjectionError as e:
             raise TeamError(str(e)) from e
+        proj.timestamps, proj.refs = cited(w)  # every citation of the stored record, for Forget and exclusions
+        return proj
 
     def _content(self, proj: Projection, item_id: str, version: int, ident: Identity) -> dict:
         return {"format": FORMAT, "kind": proj.kind, "id": item_id, "author": ident.member_id, "version": version, **proj.content}
@@ -362,7 +426,7 @@ class TeamService:
 
     def share(self, space_id: str | None, source: dict, options: dict | None = None, *, confirm: str) -> dict:
         """Seal and publish the previewed item. Refused unless the bytes are exactly the ones the preview showed."""
-        with self.lock:
+        with self._writing():
             ident = self._ident()
             self._retry_pending()
             data = self._state()
@@ -436,15 +500,51 @@ class TeamService:
             if space_id and r["space"] != space_id:
                 continue
             entry = self.library.get(r["space"], ident.member_id, iid) if ident else None
+            why = self._source_change(r)
             out.append({"id": iid, "space": r["space"], "kind": r["kind"], "version": r["version"], "size": r["size"],
                         "shared_at": r.get("shared_at"), "updated_at": r.get("updated_at"), "source": r.get("source"),
-                        "title": item_title(entry["content"]) if entry else None})
+                        "title": item_title(entry["content"]) if entry else None, "changed_since_shared": why is not None,
+                        "change": {"reason": why, "detail": CHANGED[why], "note": CHANGED_NOTE} if why else None})
         return sorted(out, key=lambda x: (x["updated_at"] or "", x["id"]), reverse=True)
+
+    def _source(self, rec: dict) -> tuple[bool, dict | None]:
+        """(has a workflow source, that workflow now or None)."""
+        src = rec.get("source") or {}
+        if src.get("kind") not in ("workflow", "skill") or self._workflow_get is None:
+            return False, None
+        return True, self._workflow_get(src.get("id") or "")
+
+    def _source_change(self, rec: dict) -> str | None:
+        """Why the source of a shared item is no longer what was shared, or None. The shared copy is not touched: it stays
+        at the version the owner reviewed and shared, and share refuses a source that is not reviewed."""
+        has, w = self._source(rec)
+        if not has:
+            return None
+        if w is None:
+            return "gone"
+        if w.get("archived"):
+            return "archived"
+        if w.get("reviewStatus") != "reviewed":
+            reason = (w.get("reviewReset") or {}).get("reason")
+            return reason if reason in ("changed", "evidence_deleted") else "not_reviewed"
+        if w.get("revision") != (rec.get("source") or {}).get("revision"):
+            return "edited"
+        return None
+
+    def _lost_since_shared(self, rec: dict) -> bool:
+        """The catalog took evidence or text out of this item's source workflow after the item was last shared: a Forget
+        or an exclusion reached it, and the agents' prose (which the shared copy repeats) may have held what was removed
+        even where it cited nothing in the range. The catalog's own marks say so (evidenceDeleted, textRemoved)."""
+        has, w = self._source(rec)
+        last = _parse(rec.get("updated_at"))
+        if not has or w is None or last is None:
+            return False
+        return any((at := _parse((w.get(k) or {}).get("at"))) is not None and at >= last for k in ("evidenceDeleted", "textRemoved"))
 
     def withdraw(self, item_id: str) -> dict:
         """Withdraw one of the owner's items: a signed withdrawal in the space, the item file and every library copy go
         (each teammate's Memory Layer deletes its copy on its next scan)."""
-        with self.lock:
+        with self._writing():
             items = self._shared()["items"]
             hits = [i for i in items if i == item_id or (len(item_id or "") >= 6 and i.startswith(item_id))]
             if len(hits) != 1:
@@ -521,7 +621,7 @@ class TeamService:
         """Verify and open new items from every joined space (or one), apply withdrawals, and report new unpinned
         members and every file that was rejected, with its reason. Writes nothing in the folder except the owner's own card
         (put back if missing) and pending withdrawals or re-wraps the owner already asked for while it was away."""
-        with self.lock:
+        with self._writing():
             data = self._state()
             sids = [self._space_id(space_id, data)] if space_id else sorted(data["spaces"])
             reports = [self._scan_one(sid) for sid in sids]
@@ -705,10 +805,15 @@ class TeamService:
         return ([self.shared_path] if self.shared_path.exists() else []) + self.library.paths()
 
     def forget_range(self, start: datetime, end: datetime) -> dict | None:
-        """Forget: withdraw every shared item whose source cited a moment in [start, end], and drop its record."""
-        with self.lock:
+        """Forget: withdraw every shared item whose source cited a moment in [start, end], or whose source workflow this
+        Forget took evidence or text out of (the workflows store runs first), and drop its record."""
+        if not self.shared_path.exists():
+            return None
+        with self._writing():
             items = self._shared()["items"]
-            hits = [(i, r) for i, r in items.items() if any((t := _parse(ts)) is not None and start <= t <= end for ts in r.get("timestamps") or [])]
+            hits = [(i, r) for i, r in items.items()
+                    if any((t := _parse(ts)) is not None and start <= t <= end for ts in r.get("timestamps") or [])
+                    or self._lost_since_shared(r)]
             if not hits:
                 return None
             outs = [self._withdraw(i, r, "owner_forget", pending_ok=True) for i, r in hits]
@@ -716,13 +821,18 @@ class TeamService:
 
     def reconcile(self, reason: str) -> dict | None:
         """The index lost moments. "excluded": withdraw every shared item citing one (the owner said it should never have
-        been stored). "expired": retention only ends verbatim memory, so the item stays and stops tracking those refs."""
-        if self.resolve_refs is None:
+        been stored). "expired": retention only ends verbatim memory, so the item stays and stops tracking those refs.
+        Either way, an item whose source workflow the catalog took evidence or text out of after it was shared is
+        withdrawn (after expiry the catalog does that only for a moment that vanished before its retention ran out)."""
+        if self.resolve_refs is None or not self.shared_path.exists():
             return None
-        with self.lock:
+        with self._writing():
             shared = self._shared()
             gone, changed = [], False
             for iid, r in list(shared["items"].items()):
+                if self._lost_since_shared(r):
+                    gone.append((iid, r, "excluded" if reason == "excluded" else "evidence_deleted"))
+                    continue
                 refs = r.get("refs") or []
                 if not refs:
                     continue
@@ -730,13 +840,13 @@ class TeamService:
                 if all(x in alive for x in refs):
                     continue
                 if reason == "excluded":
-                    gone.append((iid, r))
+                    gone.append((iid, r, "excluded"))
                 else:
                     r["refs"] = [x for x in refs if x in alive]
                     changed = True
             if changed:
                 self._save_shared(shared)
-            outs = [self._withdraw(i, r, "excluded", pending_ok=True) for i, r in gone]
+            outs = [self._withdraw(i, r, why, pending_ok=True) for i, r, why in gone]
             return {"withdrawn": len(outs)} if outs else None
 
     # ================================================================== receipts and events

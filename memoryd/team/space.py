@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..files import write_atomic
-from .crypto import FORMAT, MAX_PLAINTEXT, CryptoError, Keys, canonical, open_body, signed_bytes, unwrap_key, verify
+from .crypto import FORMAT, MAX_PLAINTEXT, CryptoError, KeyCommitmentError, Keys, canonical, open_body, signed_bytes, unwrap_key, verify
 from .identity import card_keys, card_problem
 
 HEX32 = re.compile(r"^[0-9a-f]{32}$")
@@ -43,7 +43,7 @@ class SpaceError(ValueError):
 
 @dataclass
 class Rejection:
-    code: str  # unreadable | malformed | wrong_place | unpinned | bad_signature | rollback | conflict | no_key | bad_body | mismatch | withdrawn
+    code: str  # unreadable | malformed | wrong_place | unpinned | bad_signature | rollback | conflict | no_key | bad_key | bad_body | mismatch | withdrawn
     reason: str
 
     def as_dict(self, file: str) -> dict:
@@ -282,8 +282,9 @@ def verify_item(raw, *, space_id: str, author: str, item_id: str, card: dict) ->
 
 
 def open_item(raw: dict, keys: Keys) -> Opened | Rejection:
-    """Open an item whose signature already verified: this member's wrap, the body under its header, and the body's
-    own id, author, version and kind must match the header."""
+    """Open an item whose signature already verified: this member's wrap, the key the signed body commits to (checked
+    before decrypting, so every reader opens the same bytes), the body under its header, and the body's own id,
+    author, version and kind must match the header."""
     h = raw["header"]
     try:
         content_key = unwrap_key(raw, keys.member_id, keys.seal_key)
@@ -291,6 +292,8 @@ def open_item(raw: dict, keys: Keys) -> Opened | Rejection:
         return Rejection("no_key", f"cannot open the item: {e}")
     try:
         plaintext = open_body(raw, content_key)
+    except KeyCommitmentError as e:
+        return Rejection("bad_key", str(e))
     except CryptoError as e:
         return Rejection("bad_body", str(e))
     if len(plaintext) > MAX_PLAINTEXT:

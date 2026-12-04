@@ -548,9 +548,14 @@ def _team_options(args) -> dict:
 
 
 def _ask(question: str, yes: bool) -> bool:
+    """A yes/no confirmation. No answer (end of input, or Ctrl-C) is a no."""
     if yes:
         return True
-    return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+    try:
+        return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        print("\nNo answer: taken as no.", file=sys.stderr)
+        return False
 
 
 def cmd_team(args) -> int:
@@ -669,6 +674,9 @@ def cmd_team(args) -> int:
             if not args.json:
                 for s in out:
                     print(f"{s['id'][:8]}  v{s['version']:<3} {s['kind']:<9} {s['size']:>7} B  {s['updated_at']}  {s['title'] or ''}")
+                    if s["changed_since_shared"]:
+                        print(f"          changed since you shared it ({s['change']['detail']}): teammates keep the version you "
+                              "shared; review it and share it again to update them")
         elif a == "scan":
             out = t.scan(args.space)
             if not args.json:

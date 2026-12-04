@@ -7,19 +7,30 @@ A has the sample week mapped by the scripted workflow agents (tests/test_workflo
 
 import base64
 import copy
+import hashlib
 import itertools
 import json
+import os
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from memoryd.team import TeamError
+from memoryd.team import TeamError, TeamService
 from memoryd.team import crypto
 from memoryd.team.compare import align
 from memoryd.team.identity import card_problem
 from memoryd.team.projection import WORKFLOW_BLOCKS, ProjectionError, project_workflow
 
-from .test_workflows import at, make_rt, refund_payload, release_payload, run_cycle
+from .test_workflows import at, make_rt, refund_payload, release_payload, republish, run_cycle
+
+ROOT = Path(__file__).resolve().parents[1]
 
 REFUND_PROSE = ["Handle a refund request", "Check the order against the charge", "Compare the order total with the card charge",
                 "Confirm the card charge matches", "ask #finance which amount"]
@@ -269,6 +280,43 @@ def test_edits_are_masked_mark_the_item_and_detach_quotes(team):
     assert same["body"]["edited"] is False
 
 
+def test_urls_in_shared_text_lose_their_query_values_and_fragment(team):
+    """Every projected string goes through ingest's own URL cleaning (ingest.clean_url), not a second one."""
+    a = team.a
+    w = a.catalog.get(wf_id(a))
+    real = a.team._workflow_get
+
+    def with_link(wid):
+        x = copy.deepcopy(real(wid))
+        x["description"] = ("Open https://admin.orbit.example/refunds/4801?session=QZX81TOKEN&order=4801#reply and check "
+                            "the order (orbit.example/reset?code=771166).")
+        return x
+
+    a.team._workflow_get = with_link
+    pv = a.team.preview(None, {"kind": "workflow", "id": w["id"]},
+                        {"edits": {"handoffs": ["Send it on: https://u:pw@orbit.example/hand?to=TOKEN2X#now"]}})
+    text = pv["plaintext"]
+    for secret in ("QZX81TOKEN", "771166", "#reply", "TOKEN2X", "#now", "u:pw@"):
+        assert secret not in text, secret
+    assert "https://admin.orbit.example/refunds/4801?session&order and check" in text
+    assert "(orbit.example/reset?code)." in text and "https://orbit.example/hand?to" in text
+    assert pv["mask_counts"] == {"URL": 3}
+    _, n = share(a, note("Runbook at https://wiki.orbit.example/refunds?share=ABCSECRET9#top."))
+    assert "ABCSECRET9" not in json.dumps(a.team.item(n["item_id"])["content"])
+
+
+def test_a_quote_whose_moment_is_gone_is_not_shared(team):
+    """Quotes are projected from the catalog's owner record, which drops a quote whose moment left the index."""
+    a = team.a
+    w = a.catalog.get(wf_id(a))
+    gone = w["stages"][0]["procedure"][0]["ref"]
+    real = a.catalog.live
+    a.catalog.live = lambda rec: {k: v for k, v in (real(rec) or {}).items() if k != gone}
+    pv = a.team.preview(None, {"kind": "workflow", "id": w["id"]}, {"blocks": {"quotes": True}})
+    assert "arrived damaged" not in pv["plaintext"] and "Charge for ORD-20911" in pv["plaintext"]
+    assert gone not in {q["ref"] for q in pv["quotes"]} and len(pv["quotes"]) == 5
+
+
 def test_the_folder_holds_no_title_project_or_step_text_in_the_clear(team):
     a, b = team.a, team.b
     share(a, {"kind": "workflow", "id": wf_id(a)}, {"project": "Refunds revamp"})
@@ -389,11 +437,13 @@ def test_tampered_items_are_rejected_each_with_a_reason(team):
     # 4. another item's body under this header, with this header's signature
     write(path[i3], {**items[i3], "body": items[donor]["body"]})
     # 5. the same swap signed by the author's own key (a buggy or stolen signer), with a wrap of the moved body's
-    #    content key made for this header: the header is the body's associated data, so it still does not open
+    #    content key and its key commitment made for this header: the header is the body's associated data, so it
+    #    still does not open
     k = crypto.unwrap_key(items[donor], mid(b), bkeys.seal_key)
     h4 = items[i4]["header"]
-    write(path[i4], {**items[i4], "body": items[donor]["body"], "keys": crypto.wrap_keys(k, h4, {mid(b): bkeys.seal_pub}),
-                     "sig": keys.sign(crypto.signed_bytes(h4, items[donor]["body"]))})
+    moved = {**items[donor]["body"], "commit": crypto.b64e(crypto.key_commitment(k, h4))}
+    write(path[i4], {**items[i4], "body": moved, "keys": crypto.wrap_keys(k, h4, {mid(b): bkeys.seal_pub}),
+                     "sig": keys.sign(crypto.signed_bytes(h4, moved))})
     # 6. a body whose own id is not its header's, sealed and signed by the author
     plaintext = crypto.canonical({"format": 1, "kind": "note", "id": donor, "author": mid(a), "version": 1, "blocks": ["note"],
                                   "edited": False, "note": {"type": "decision", "project": "x", "text": "y"}})
@@ -413,6 +463,64 @@ def test_tampered_items_are_rejected_each_with_a_reason(team):
     write(team.space / "items" / mid(a) / ("e" * 32 + ".json"), items[donor])
     got = {r["file"].split("/")[-1]: r["code"] for r in b.team.scan()["spaces"][0]["rejected"]}
     assert got["notes.json"] == "malformed" and got["f" * 32 + ".json"] == "unreadable" and got["e" * 32 + ".json"] == "wrong_place"
+
+
+def test_a_pinned_author_cannot_make_one_item_open_differently_for_different_readers(team):
+    """The signed body commits to its content key (HMAC-SHA256 keyed by it over the canonical header). A reader checks
+    that after unwrapping and before decrypting, so a wrap of any other key is refused, even one that decrypts the body:
+    every reader who opens an item opens the same bytes."""
+    a, b = team.a, team.b
+    keys, bkeys = a.team._ident().keys, b.team._ident().keys
+    _, out = share(a, note("Commitment target"))
+    p = team.space / "items" / mid(a) / f"{out['item_id']}.json"
+    raw = read(p)
+    h = raw["header"]
+    assert set(raw["body"]) == {"alg", "nonce", "ciphertext", "commit"}
+    plaintext = crypto.open_body(raw, crypto.unwrap_key(raw, mid(a), keys.seal_key))
+    committed, other = os.urandom(32), os.urandom(32)
+    nonce = os.urandom(12)
+    body = {"alg": crypto.ALG, "nonce": crypto.b64e(nonce),
+            "ciphertext": crypto.b64e(ChaCha20Poly1305(other).encrypt(nonce, plaintext, crypto.canonical(h))),
+            "commit": crypto.b64e(crypto.key_commitment(committed, h))}
+    # signed by the pinned author; Blair's wrap holds a key that really decrypts the body, but not the committed one
+    write(p, {**raw, "body": body, "keys": crypto.wrap_keys(other, h, {mid(b): bkeys.seal_pub}),
+              "sig": keys.sign(crypto.signed_bytes(h, body))})
+    assert ChaCha20Poly1305(other).decrypt(nonce, base64.b64decode(body["ciphertext"]), crypto.canonical(h)) == plaintext
+    [r] = b.team.scan()["spaces"][0]["rejected"]
+    assert r["code"] == "bad_key" and "commits to" in r["reason"] and b.team.library_items() == []
+    # the author's own re-wrap refuses it too: the author's key must be the committed one before it is passed on
+    with pytest.raises(crypto.CryptoError):
+        crypto.rewrap(read(p), keys, {mid(a): keys.seal_pub})
+    # a body without its commitment is not a body in this format
+    write(p, {**raw, "body": {k: v for k, v in raw["body"].items() if k != "commit"},
+              "sig": keys.sign(crypto.signed_bytes(h, {k: v for k, v in raw["body"].items() if k != "commit"}))})
+    assert b.team.scan()["spaces"][0]["rejected"][0]["code"] == "bad_body"
+    write(p, raw)
+    assert b.team.scan()["added"] == 1
+
+
+def test_a_key_wrap_is_bound_to_its_ephemeral_key_and_its_recipient():
+    """HKDF info is the constant label, then the raw ephemeral public key, then the raw recipient seal key."""
+    reader = crypto.Keys.generate()
+    header = {"space": "a" * 32, "id": "b" * 32, "version": 1, "kind": "note", "author": "c" * 32, "created": "2026-12-03T10:00:00Z"}
+    content_key = os.urandom(32)
+
+    def wrap_with(info):
+        eph = X25519PrivateKey.generate()
+        epk = eph.public_key().public_bytes(crypto._RAW, crypto._RAW_PUB)
+        shared = eph.exchange(X25519PublicKey.from_public_bytes(reader.seal_pub))
+        kek = HKDF(algorithm=hashes.SHA256(), length=32, salt=hashlib.sha256(crypto.canonical(header)).digest(),
+                   info=info(epk)).derive(shared)
+        nonce = os.urandom(12)
+        w = {"epk": crypto.b64e(epk), "nonce": crypto.b64e(nonce), "wrapped": crypto.b64e(ChaCha20Poly1305(kek).encrypt(nonce, content_key, None))}
+        return {"header": header, "keys": {reader.member_id: w}}
+
+    opened = lambda item: crypto.unwrap_key(item, reader.member_id, reader.seal_key)  # noqa: E731
+    assert opened({"header": header, "keys": crypto.wrap_keys(content_key, header, {reader.member_id: reader.seal_pub})}) == content_key
+    assert opened(wrap_with(lambda epk: crypto.HKDF_INFO + epk + reader.seal_pub)) == content_key
+    for unbound in (lambda epk: crypto.HKDF_INFO, lambda epk: crypto.HKDF_INFO + epk, lambda epk: crypto.HKDF_INFO + reader.seal_pub + epk):
+        with pytest.raises(crypto.CryptoError, match="does not open"):
+            opened(wrap_with(unbound))
 
 
 def test_a_rollback_is_ignored_and_a_withdrawal_is_permanent(team):
@@ -487,6 +595,71 @@ def test_a_new_exclusion_withdraws_items_citing_purged_moments(team):
     a.team.resolve_refs = lambda refs: set(real(refs)) - {"ax:21"}
     assert a.team.reconcile("excluded") == {"withdrawn": 1} and a.team.shared() == []
     assert a.ledger.receipts.read()[-1]["reason"] == "excluded"
+
+
+def test_forget_withdraws_a_shared_workflow_whose_prose_it_scrubbed_without_a_citation(team):
+    """The agents' prose can repeat a moment it does not cite. The catalog's Forget scrubs that prose; the copy already
+    shared holds it too, so the team store withdraws it even though its citations miss the range."""
+    a, b = team.a, team.b
+    wid = wf_id(a)
+
+    def aside(p):
+        p["variations"] = [*(p.get("variations") or []), "Merchants onboarded that week, like MER-1203, refund through the same queue."]
+
+    republish(a, wid, aside)
+    reviewed(a)
+    _, wf = share(a, {"kind": "workflow", "id": wid})
+    b.team.scan()
+    assert "MER-1203" in json.dumps(b.team.item(wf["item_id"])["content"])
+    start, end = at(-3, "00:00:00"), at(-3, "23:59:59")
+    rec = json.loads((team.tmp / "a" / "team" / "shared.json").read_text())["items"][wf["item_id"]]
+    assert not any(start.isoformat()[:10] in t for t in rec["timestamps"])  # the workflow cites nothing that day
+    out = a.forget(start, end)
+    w = a.catalog.get(wid)
+    assert w["textRemoved"]["reason"] == "forget" and not any("MER-1203" in v for v in w["variations"])
+    assert out["stores"]["team"] == {"withdrawn": 1, "pending": 0} and a.team.shared() == []
+    assert b.team.scan()["removed"] == 1 and b.team.library_items() == []
+    assert files_with(team.tmp / "b" / "team", ["MER-1203"]) == {} and files_with(team.space, ["MER-1203"]) == {}
+
+
+def test_a_shared_item_whose_source_loses_its_review_stays_at_the_version_that_was_reviewed(team):
+    """An agent rewrite resets the workflow to not reviewed. The shared copy stays as it was reviewed and shared, the
+    sharer's list marks it changed, and nothing new is published until the owner reviews it and shares it again."""
+    from memoryd.cli import main
+
+    a, b = team.a, team.b
+    wid = wf_id(a)
+    _, v1 = share(a, {"kind": "workflow", "id": wid})
+    b.team.scan()
+    [s] = a.team.shared()
+    assert s["changed_since_shared"] is False and s["change"] is None
+    path = team.space / "items" / mid(a) / f"{v1['item_id']}.json"
+    before = path.read_bytes()
+
+    def reword(p):
+        p["stages"][2]["procedure"][0]["text"] = "Refund the full order total to the card, shipping included"
+
+    w = republish(a, wid, reword)
+    assert w["reviewStatus"] == "unreviewed" and w["reviewReset"]["reason"] == "changed"
+    [s] = a.team.shared()
+    assert s["changed_since_shared"] and s["change"]["reason"] == "changed" and s["version"] == 1
+    assert "teammates keep the version you shared" in s["change"]["note"]
+    assert main(["team", "shared", "--home", str(team.tmp / "a")]) == 0
+    with pytest.raises(TeamError, match="reviewed"):
+        a.team.preview(None, {"kind": "workflow", "id": wid})
+    a.team.scan()
+    a.team.pin(None, mid(b))
+    assert path.read_bytes() == before  # nothing re-sealed: the reviewed version stays as it was
+    assert b.team.scan()["spaces"][0]["unchanged"] == 1
+    assert "shipping included" not in json.dumps(b.team.item(v1["item_id"])["content"])
+    # reviewed again: still marked until it is shared again, then the teammate gets the new version
+    a.catalog.edit(wid, {"review_status": "reviewed", "expected_revision": w["revision"]})
+    assert a.team.shared()[0]["change"]["reason"] == "edited"
+    _, v2 = share(a, {"kind": "workflow", "id": wid})
+    assert (v2["item_id"], v2["version"]) == (v1["item_id"], 2) and a.team.shared()[0]["changed_since_shared"] is False
+    assert b.team.scan()["updated"] == 1 and "shipping included" in json.dumps(b.team.item(v1["item_id"])["content"])
+    # Forget still withdraws it
+    assert a.forget(at(-4, "00:00:00"), at(-4, "23:59:59"))["stores"]["team"]["withdrawn"] == 1
 
 
 def test_share_and_withdraw_each_leave_one_receipt_without_content(team):
@@ -649,3 +822,84 @@ def test_the_team_command_drives_two_homes(team, capsys, monkeypatch):
     assert "removed 1" in run(b_home, "scan")[1].out
     code, out = run(b_home, "share", "workflow", "nope", "--yes")
     assert code == 1 and "not found" in out.err.lower()
+
+
+CHILD = r"""
+import sys, time
+from pathlib import Path
+from memoryd.team import TeamService
+home, tag, n = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+t = TeamService(home / "team")
+(home / f"ready-{tag}").touch()
+while not (home / "go").exists():
+    time.sleep(0.002)
+for i in range(n):
+    src = {"kind": "note", "type": "decision", "project": "Refund queue", "text": f"{tag} decision {i}"}
+    t.share(None, src, confirm=t.preview(None, src)["confirm"])
+    t.scan()
+"""
+
+
+def test_two_processes_on_one_home_never_lose_each_others_writes(tmp_path):
+    """A running memoryd and the command on the same home: every write of the team state holds one file lock."""
+    home, space, n = tmp_path / "home", tmp_path / "space", 12
+    t = TeamService(home / "team")
+    t.create_identity("Alex")
+    t.create_space(space, "Orbit support")
+    procs = [subprocess.Popen([sys.executable, "-c", CHILD, str(home), tag, str(n)], cwd=ROOT, stderr=subprocess.PIPE, text=True)
+             for tag in ("memoryd", "command")]
+    deadline = time.monotonic() + 60
+    while not all((home / f"ready-{tag}").exists() for tag in ("memoryd", "command")):
+        assert time.monotonic() < deadline and all(p.poll() is None for p in procs), [p.stderr.read() for p in procs if p.poll() is not None]
+        time.sleep(0.01)
+    (home / "go").touch()
+    for p in procs:
+        assert p.wait(timeout=120) == 0, p.stderr.read()
+    shared = read(home / "team" / "shared.json")["items"]
+    state = read(home / "team" / "spaces.json")["spaces"]
+    [st] = state.values()
+    files = item_files(space, t.identity()["member_id"])
+    assert len(shared) == len(files) == len(st["accepted"]) == len(st["seen"]) == 2 * n
+    assert {f.stem for f in files} == set(shared) and len(t.library_items(limit=None)) == 2 * n
+    assert (home / "team" / ".lock").stat().st_size == 0  # the lock file holds nothing
+
+
+def test_a_writer_waits_for_the_other_process_and_gives_up_with_a_message(tmp_path):
+    import fcntl
+
+    t = TeamService(tmp_path / "team", lock_wait=0.2)
+    t.create_identity("Alex")
+    t.create_space(tmp_path / "space", "Orbit support")
+    fd = os.open(t.lock_path, os.O_RDWR)  # another open file: flock treats it as another process
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        src = note("Blocked for a moment")
+        pv = t.preview(None, src)  # reading needs no lock
+        with pytest.raises(TeamError, match="Another Memory Layer process") as e:
+            t.share(None, src, confirm=pv["confirm"])
+        assert e.value.status == 409 and t.shared() == []
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+    assert t.share(None, src, confirm=pv["confirm"])["version"] == 1
+
+
+def test_a_confirmation_that_meets_end_of_input_is_a_no(team, capsys, monkeypatch):
+    import io
+
+    from memoryd.cli import main
+
+    a_home = str(team.tmp / "a")
+    monkeypatch.setenv("MEMORYLAYER_HOME", str(team.tmp / "nowhere"))
+    _, out = share(team.a, note("Keep this one"))
+    team.c.team.join_space(team.space)
+    capsys.readouterr()
+    for args, refused in ((["pin", mid(team.c)[:8]], "Not pinned."),
+                          (["share", "note", "--type", "decision", "--project", "Refund queue", "--text", "Ask first"], "Nothing shared."),
+                          (["withdraw", out["item_id"][:8]], "Nothing withdrawn.")):
+        monkeypatch.setattr("sys.stdin", io.StringIO(""))
+        assert main(["team", *args, "--home", a_home]) == 1
+        got = capsys.readouterr()
+        assert refused in got.out and "No answer: taken as no." in got.err and "Traceback" not in got.err + got.out
+    assert [s["id"] for s in team.a.team.shared()] == [out["item_id"]]
+    assert not any(m["pinned"] for m in team.a.team.members()["members"] if m["member_id"] == mid(team.c))
