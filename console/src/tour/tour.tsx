@@ -5,7 +5,7 @@
  * to the right screen, and spotlight the part worth pointing at. Next runs the step's action once; Back revisits a
  * step without running it again. Only available when memoryd says it is the sandbox (status.demo).
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react"
 import { ArrowLeft, ArrowRight, ChevronDown, Loader2, RotateCcw, X } from "lucide-react"
 import type { DemoAgentResult, ReleasedSession, ReleasedWorkflow } from "@/lib/api"
 import { getAppState, refreshAppData, useAgentName } from "@/lib/app-data"
@@ -337,6 +337,73 @@ const ARROW_WIDGETS =
   "input, textarea, select, [contenteditable=''], [contenteditable='true'], [role=slider], [role=tablist], [role=tab], [role=radiogroup], [role=radio], [role=menu], [role=menuitem], [role=menuitemradio], [role=listbox], [role=option], [role=grid], [role=combobox], [role=tree], [role=toolbar], [data-slot=toggle-group]"
 const TYPING = "input, textarea, select, [contenteditable=''], [contenteditable='true']"
 
+/* ------------------------------------------------------------------ where the panel goes */
+
+const EDGE = 16 // from the window's edges
+const GAP = 12 // between the panel and the spotlight's ring
+const MIN_H = 220 // shorter than this, a panel above or below the spot is not worth it
+const MIN_W = 300 // narrower than this, a panel beside the spot is not worth it
+const MAX_W = 420
+
+interface Placement {
+  v: "top" | "bottom"
+  h: "left" | "right"
+  /** Set when the panel must be shorter (above or below a wide spot) or narrower (beside a tall one) to stay clear. */
+  maxHeight?: number
+  width?: number
+}
+
+const DEFAULT_PLACEMENT: Placement = { v: "bottom", h: "right" }
+
+function placementStyle(p: Placement): CSSProperties {
+  return {
+    [p.v]: EDGE,
+    [p.h]: EDGE,
+    ...(p.maxHeight !== undefined && { maxHeight: p.maxHeight }),
+    ...(p.width !== undefined && { width: p.width }),
+  }
+}
+
+/**
+ * Where the panel can sit without covering the spotlight `spot` (its ring included), for a panel that wants
+ * `wantH` px in a `w`×`h` window. In order: a corner that is clear (bottom-right first); above or below the spot with
+ * the panel cut to the room there (its body scrolls), when the spot is wide; beside the spot, narrower, when it is
+ * tall; and only when none of those leaves enough room, bottom-right over it.
+ */
+function placePanel(spot: DOMRect, wantH: number, w: number, h: number): Placement {
+  const s = { top: spot.top - 6 - GAP, bottom: spot.bottom + 6 + GAP, left: spot.left - 6 - GAP, right: spot.right + 6 + GAP }
+  const pw = Math.min(MAX_W, w - 2 * EDGE)
+  const ph = Math.min(wantH, h * 0.78, 720)
+  const clear = (x0: number, x1: number, y0: number, y1: number) => x1 <= s.left || x0 >= s.right || y1 <= s.top || y0 >= s.bottom
+  const corners: Placement[] = [
+    { v: "bottom", h: "right" },
+    { v: "bottom", h: "left" },
+    { v: "top", h: "right" },
+    { v: "top", h: "left" },
+  ]
+  for (const c of corners) {
+    const x0 = c.h === "right" ? w - EDGE - pw : EDGE
+    const y0 = c.v === "bottom" ? h - EDGE - ph : EDGE
+    if (clear(x0, x0 + pw, y0, y0 + ph)) return c
+  }
+  const below = h - EDGE - s.bottom
+  const above = s.top - EDGE
+  if (Math.max(below, above) >= MIN_H) {
+    const cap = Math.min(h * 0.78, 720)
+    return below >= above || below >= ph
+      ? { v: "bottom", h: "right", maxHeight: Math.min(below, cap) }
+      : { v: "top", h: "right", maxHeight: Math.min(above, cap) }
+  }
+  const rightRoom = w - EDGE - s.right
+  const leftRoom = s.left - EDGE
+  if (Math.max(rightRoom, leftRoom) >= MIN_W) {
+    return rightRoom >= leftRoom
+      ? { v: "bottom", h: "right", width: Math.min(MAX_W, rightRoom) }
+      : { v: "bottom", h: "left", width: Math.min(MAX_W, leftRoom) }
+  }
+  return DEFAULT_PLACEMENT
+}
+
 /** The guided demo's panel and spotlight. Loaded on demand (console.tsx) and mounted only while the demo is open. */
 export default function TourOverlay() {
   const t = useTour()
@@ -430,15 +497,19 @@ export default function TourOverlay() {
 
   const rect = useSpotRect(step?.spot, `${t.epoch}:${index}:${running}`)
 
-  // Keep the panel off the spotlight: bottom-right by default, bottom-left when the spot sits there.
-  const [side, setSide] = useState<"right" | "left">("right")
+  // Keep the panel off the spotlight (placePanel): a free corner, else above or below a wide spot with a shorter
+  // panel, else beside a tall one. Measured again whenever the spot moves or the step's content changes.
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const [place, setPlace] = useState<Placement>(DEFAULT_PLACEMENT)
+  const result = results[index]
   useLayoutEffect(() => {
-    if (!rect) return setSide("right")
-    const w = window.innerWidth
-    const panelW = Math.min(420, w - 32)
-    const overlapsRight = rect.right > w - panelW - 24 && rect.bottom > window.innerHeight - 420
-    setSide(overlapsRight && rect.left > panelW + 24 ? "left" : "right")
-  }, [rect])
+    const panel = panelRef.current
+    if (!rect || !panel) return setPlace(DEFAULT_PLACEMENT)
+    const body = bodyRef.current
+    // the height the panel wants: what it shows now, plus what its scrolling body holds out of sight
+    const natural = panel.offsetHeight + (body ? body.scrollHeight - body.clientHeight : 0)
+    setPlace(placePanel(rect, natural, window.innerWidth, window.innerHeight))
+  }, [rect, running, result, error, index])
 
   if (!step) return null
   const chapterSteps = STEPS.filter((s) => s.chapter === step.chapter)
@@ -460,10 +531,8 @@ export default function TourOverlay() {
         aria-labelledby="tour-step-title"
         aria-describedby="tour-step-body"
         tabIndex={-1}
-        className={cn(
-          "fixed bottom-4 z-[70] flex max-h-[min(78vh,720px)] w-[min(420px,calc(100vw-32px))] flex-col rounded-xl border bg-card text-card-foreground shadow-2xl outline-none",
-          side === "right" ? "right-4" : "left-4",
-        )}
+        style={placementStyle(place)}
+        className="fixed z-[70] flex max-h-[min(78vh,720px)] w-[min(420px,calc(100vw-32px))] flex-col rounded-xl border bg-card text-card-foreground shadow-2xl outline-none"
       >
         <p className="sr-only" aria-live="polite">
           Guided demo, step {index + 1} of {STEPS.length}: {step.title}
@@ -491,7 +560,7 @@ export default function TourOverlay() {
           <div className="h-1 bg-sky-500 transition-all" style={{ width: `${((index + 1) / STEPS.length) * 100}%` }} />
         </div>
 
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">
+        <div ref={bodyRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">
           <h2 id="tour-step-title" className="text-[17px] leading-snug font-semibold text-balance">
             {step.title}
           </h2>

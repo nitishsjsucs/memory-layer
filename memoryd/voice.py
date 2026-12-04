@@ -242,8 +242,8 @@ class _Written:
 
 
 class Voice:
-    """Transcribe and fill for one runtime. `model_call` replaces ask's driver (tests); the sandbox's recorded fill
-    stands in for the model when the sample transcript is filled into the workflow it was recorded for."""
+    """Transcribe and fill for one runtime. `model_call` replaces ask's driver (tests); the sandbox's sample fill
+    (written by hand) stands in for the model when the sample transcript is filled into the workflow it was written for."""
 
     def __init__(self, rt, model_call=None):
         self.rt = rt
@@ -402,7 +402,7 @@ class Voice:
                 "receipt_id": log.receipt["seq"] if log.receipt else None}
 
     def _recorded(self, w: dict, transcript: str) -> dict | None:
-        """The sandbox's recorded fill, only for the sample transcript and the workflow it was recorded for."""
+        """The sandbox's sample fill (written by hand), only for the sample transcript and the workflow it was written for."""
         r = self.recorded
         if not r or w.get("title") != r.get("workflow_title") or normalize(transcript) != normalize(r.get("transcript")):
             return None
@@ -424,7 +424,7 @@ class Voice:
                                  "transcript_chars": len(masked.text) if sent else 0, "masked": dict(masked.counts) if sent else {},
                                  "chars": len(user) if sent else 0}}
         if not sent:
-            body.update(decision="allow", model=None, sent_to_model=False, note="A recorded fill stood in for the model; nothing was sent.")
+            body.update(decision="allow", model=None, sent_to_model=False, note="A sample fill, written by hand, stood in for the model; nothing was sent.")
         return body
 
 
@@ -510,7 +510,7 @@ def register_voice(mcp, rt, console_token: str) -> None:
     if getattr(rt.settings, "demo", False):  # sandbox only: the guided demo, with no microphone and no model
         async def demo_transcribe(request: Request):
             """A stand-in recording goes the whole way (receipt, capture service) and comes back as the sample
-            transcript; with `workflow_id`, it is also filled (the recorded fill stands in for the model)."""
+            transcript; with `workflow_id`, it is also filled (the sample fill stands in for the model)."""
             if not allowed(request):
                 return JSONResponse({"error": "unauthorized"}, status_code=401)
             body = await json_body(request)

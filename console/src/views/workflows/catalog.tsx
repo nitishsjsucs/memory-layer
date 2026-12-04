@@ -90,7 +90,7 @@ export function CatalogPanel({ agents }: { agents: WorkflowAgentsStatus | null }
           </EmptyState>
         </div>
       ) : (
-        <div className="grid gap-4 lg:grid-cols-[300px_1fr]">
+        <div className="grid gap-4 @3xl/main:grid-cols-[300px_1fr]">
           <div className="space-y-2 self-start">
             <div className="relative">
               <Search className="absolute top-2 left-2.5 size-3.5 text-muted-foreground" aria-hidden />
@@ -114,7 +114,17 @@ export function CatalogPanel({ agents }: { agents: WorkflowAgentsStatus | null }
             <WorkflowDetailPanel key={selected.id} id={selected.id} reviewing={reviewing} queue={queue} focus={query.get("focus")} />
           ) : (
             <div className="rounded-xl border border-dashed bg-card">
-              <EmptyState icon={Search} title="Nothing matches" />
+              <EmptyState
+                icon={Search}
+                title="Nothing matches"
+                action={
+                  q ? (
+                    <Button size="sm" variant="outline" onClick={() => setQ("")}>
+                      Clear the search
+                    </Button>
+                  ) : null
+                }
+              />
             </div>
           )}
         </div>
@@ -134,7 +144,7 @@ const WorkflowCard = memo(function WorkflowCard({
   archived: boolean
   reviewing: boolean
 }) {
-  const sh = sharingText(w.sharing)
+  const sh = sharingText(w.sharing, w.reviewReset)
   const marks = markerLines(w)
   return (
     <button

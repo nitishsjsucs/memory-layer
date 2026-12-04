@@ -287,6 +287,19 @@ def test_a_teammates_skill_can_be_kept_as_a_draft_and_nothing_is_installed(owner
     assert c.post(f"/v1/team/library/{skill['id']}/keep", json={"keep": False}).json()["kept"] is None
 
 
+def test_a_teammates_workflow_names_your_unreviewed_version_of_the_same_job(owner):
+    c, wid, iid = client(owner), wf_id(owner), nina_item(owner)
+    item = c.get(f"/v1/team/library/{iid}").json()
+    assert item["match"]["workflow_id"] == wid and item["unreviewed_match"] is None
+    w = owner.catalog.get(wid)
+    owner.catalog.edit(wid, {"expected_revision": w.get("revision"), "review_status": "unreviewed"})
+    item = c.get(f"/v1/team/library/{iid}").json()
+    assert item["match"] is None  # only reviewed workflows are compared
+    assert item["unreviewed_match"]["workflow_id"] == wid and item["unreviewed_match"]["reviewStatus"] == "unreviewed"
+    listed = next(i for i in c.get("/v1/team/library").json()["items"] if i["id"] == iid)
+    assert listed["unreviewed_match"] == item["unreviewed_match"]
+
+
 def test_withdrawing_or_unpinning_deletes_the_suggestions_built_on_that_item(owner):
     wid, iid = wf_id(owner), nina_item(owner)
     team_dir = owner.settings.home / "team"

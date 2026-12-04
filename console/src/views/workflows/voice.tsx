@@ -271,7 +271,7 @@ export function VoiceAnswers({
           <p className="text-[12.5px]">{st.notice}</p>
           <p className="text-[12.5px] text-muted-foreground">
             {st.sample
-              ? "Then a recorded fill stands in for the model and matches the sample transcript to the questions. "
+              ? "Then the sandbox's sample fill, written by hand, stands in for the model and matches the sample transcript to the questions. "
               : `Then memoryd sends the transcript (masked like memory) and the questions to Claude ${modelName(st.model)} to match your words to them, and leaves a receipt. `}
             memoryd keeps only answers whose words it finds in the transcript, and you review each one before anything is saved.
           </p>
@@ -378,7 +378,7 @@ export function VoiceAnswers({
           )}
           <p className="text-xs text-muted-foreground">
             {flow.fill.recorded
-              ? "The sandbox's recorded fill stood in for the model; nothing was sent to one."
+              ? "The sandbox's sample fill (written by hand) stood in for the model; nothing was sent to one."
               : `Matched by Claude ${modelName(flow.fill.model ?? "")}.`}{" "}
             {flow.fill.receipt_id != null && <>Receipt #{flow.fill.receipt_id}.</>}
           </p>

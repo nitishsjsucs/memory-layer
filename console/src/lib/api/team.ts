@@ -1,6 +1,7 @@
 // Team spaces: learning from each other (docs/control-api.md, "Team"). memoryd's own field names, unchanged.
 import { enc, qs, request } from "./transport"
 import type { ProcedureKind } from "./workflows"
+import type { Sample } from "./demo"
 
 export interface TeamIdentity {
   member_id: string
@@ -59,7 +60,8 @@ export interface TeamOverview {
   /** The limit of withdrawing, stated before the first share. */
   notice: string
   last_scan: ScanReport | null
-  suggest: { routine: string; model: string; running: boolean; busy: string | null }
+  /** `sample`: sandbox only, how the replayable suggestion run was made. */
+  suggest: { routine: string; model: string; running: boolean; busy: string | null; sample?: Sample | null }
 }
 
 export interface TeamMember {
@@ -234,6 +236,8 @@ export interface LibraryItem {
   verification: string | null
   /** The one of your reviewed workflows this is the same job as. */
   match: { workflow_id: string; title: string; overlap: number } | null
+  /** When no reviewed workflow matches: yours that would, but is not reviewed yet (only reviewed ones are compared). */
+  unreviewed_match?: { workflow_id: string; title: string; overlap: number; reviewStatus: string } | null
   /** When you kept this skill as a draft. */
   kept: string | null
 }
@@ -324,6 +328,8 @@ export interface TeamSuggestions {
   running: boolean
   model: string
   routine: string
+  /** Sandbox only: how the replayable suggestion run was made. */
+  sample?: Sample | null
 }
 
 export interface StartSuggestResult {

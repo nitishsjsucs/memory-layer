@@ -42,7 +42,16 @@ export function ChatList({ current }: { current: string | null }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       {list.length === 0 ? (
-        <EmptyState icon={MessagesSquare} title="No conversations yet" className="flex-1">
+        <EmptyState
+          icon={MessagesSquare}
+          title="No conversations yet"
+          className="flex-1"
+          action={
+            <Button size="sm" variant="outline" onClick={() => panel.show(null)}>
+              Ask a question
+            </Button>
+          }
+        >
           <p>Questions you ask your assistant are kept here, on this Mac.</p>
         </EmptyState>
       ) : (

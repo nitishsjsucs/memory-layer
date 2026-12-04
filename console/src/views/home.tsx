@@ -226,12 +226,20 @@ function NeedsYou({ n }: { n: HomeSummary["needs_you"] }) {
       </SectionLabel>
       {busy.length === 0 ? (
         <div className="rounded-xl border border-dashed bg-card">
-          <EmptyState icon={Inbox} title="Nothing needs you right now">
+          <EmptyState
+            icon={Inbox}
+            title="Nothing needs you right now"
+            action={
+              <Button size="sm" variant="outline" asChild>
+                <a href={href("/workflows")}>See your workflows</a>
+              </Button>
+            }
+          >
             No agent is waiting for a decision, and every workflow is reviewed.
           </EmptyState>
         </div>
       ) : (
-        <div className="grid gap-3 md:grid-cols-2">{busy.map((g) => <div key={g.key}>{g.node}</div>)}</div>
+        <div className="grid gap-3 @2xl/main:grid-cols-2">{busy.map((g) => <div key={g.key}>{g.node}</div>)}</div>
       )}
       {busy.length > 0 && quiet.length > 0 && (
         <p className="text-xs text-muted-foreground">Also checked: {quiet.map((g) => g.quiet).join(" · ")}.</p>
@@ -321,7 +329,15 @@ function AgentsToday({ agents, since }: { agents: AgentToday[]; since: string })
         )}
       </div>
       <p className="text-xs text-muted-foreground">
-        Memory Layer's own workflow agents are not counted here; their reads are on Workflows and in Receipts.
+        Memory Layer's own workflow agents are not counted here; their reads are on{" "}
+        <a href={href("/workflows", { tab: "agents" })} className="item-link underline">
+          Workflows
+        </a>{" "}
+        and in{" "}
+        <a href={href("/receipts")} className="item-link underline">
+          Receipts
+        </a>
+        .
       </p>
     </section>
   )
@@ -330,7 +346,7 @@ function AgentsToday({ agents, since }: { agents: AgentToday[]; since: string })
 function AgentRow({ a, now }: { a: AgentToday; now: number }) {
   const tools = Object.entries(a.tools).sort((x, y) => y[1] - x[1])
   return (
-    <li className="grid gap-x-4 gap-y-1.5 px-4 py-3 text-[12.5px] md:grid-cols-[200px_1fr_auto] md:items-center">
+    <li className="grid gap-x-4 gap-y-1.5 px-4 py-3 text-[12.5px] @2xl/main:grid-cols-[200px_1fr_auto] @2xl/main:items-center">
       <div className="flex min-w-0 items-center gap-2.5">
         <AgentAvatar name={a.name} revoked={a.status === "revoked"} />
         <div className="min-w-0">
@@ -426,7 +442,7 @@ function Working({ h }: { h: HomeSummary | null }) {
       <SectionLabel>
         <span id="home-working">Is it working?</span>
       </SectionLabel>
-      <div className="grid gap-3 md:grid-cols-3">
+      <div className="grid gap-3 @3xl/main:grid-cols-3">
         <Tile icon={CircleAlert} title="Capture" tone={capture[0]} state={capture[1]} detail={capture[2]} />
         <Tile icon={Inbox} title="Memory" tone={memory[0]} state={memory[1]} detail={memory[2]} />
         <Tile

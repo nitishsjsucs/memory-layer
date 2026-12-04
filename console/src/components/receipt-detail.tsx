@@ -1,5 +1,5 @@
 import { useCallback, type ReactNode } from "react"
-import { ArrowUpRight } from "lucide-react"
+import { ArrowUpRight, Users } from "lucide-react"
 import type { ClientKind, Receipt } from "@/lib/api"
 import { useAgentName, useClientKind } from "@/lib/app-data"
 import { dayKey, fmtTime, fmtWhen, fmtWhenDay, grantLabel, humanize, purposeLabel, reasonLabel, toolLabel } from "@/lib/format"
@@ -65,6 +65,15 @@ export function useWho(): (clientId: string) => { name: string; kind: ClientKind
 export function momentHref(r: Pick<Receipt, "client_id" | "purpose">, item: { ref: string; ts: string | null }, kind: ClientKind): string {
   const lens = kind !== "owner" && r.purpose ? { agent: r.client_id, purpose: r.purpose } : {}
   return href("/memory", { day: item.ts ? dayKey(new Date(item.ts)) : null, m: item.ref, ...lens })
+}
+
+/**
+ * A teammate's shared item a Memory Layer agent read (`team:<item id>@v<version>`), not a captured moment: it opens in
+ * Team's library. null for every other reference.
+ */
+export function teamRef(ref: string): { id: string; version: number | null } | null {
+  const m = /^team:([^@\s]+)(?:@v(\d+))?$/.exec(ref)
+  return m ? { id: m[1], version: m[2] ? Number(m[2]) : null } : null
 }
 
 /** Where a consent request is shown: on its agent's page for an outside agent, otherwise in the list of all requests. */
@@ -208,7 +217,27 @@ export function ReceiptSheet({ receipt, onOpenChange }: { receipt: Receipt | nul
                 </p>
               ) : (
                 <ul className="divide-y rounded-md border">
-                  {r.released.map((x) => (
+                  {r.released.map((x) => {
+                    const team = teamRef(x.ref)
+                    if (team)
+                      return (
+                        <li key={x.ref}>
+                          <a
+                            href={href("/team", { item: team.id })}
+                            className="flex items-center gap-3 px-2.5 py-1.5 text-xs hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+                            aria-label={`Open the teammate's shared item ${team.id} in Team. Not one of your moments.`}
+                          >
+                            <Users className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                            <span>
+                              Teammate's item{team.version != null ? `, version ${team.version}` : ""}
+                              <span className="text-muted-foreground"> · not a moment</span>
+                            </span>
+                            <span className="ml-auto text-muted-foreground tabular">{x.chars} chars</span>
+                            <ArrowUpRight className="size-3.5 text-muted-foreground" aria-hidden />
+                          </a>
+                        </li>
+                      )
+                    return (
                     <li key={x.ref}>
                       <a
                         href={momentHref(r, x, who!.kind)}
@@ -221,15 +250,18 @@ export function ReceiptSheet({ receipt, onOpenChange }: { receipt: Receipt | nul
                         <ArrowUpRight className="size-3.5 text-muted-foreground" aria-hidden />
                       </a>
                     </li>
-                  ))}
+                    )
+                  })}
                 </ul>
               )}
               <p className="text-xs text-muted-foreground">
                 References only. Receipts never store the query or the released text.
-                {r.released.length > 0 &&
+                {r.released.some((x) => !teamRef(x.ref)) &&
                   (who!.kind !== "owner" && r.purpose
-                    ? ` Each opens the moment in Memory, seen through ${who!.name}'s access for ${purposeLabel(r.purpose)} as it is now.`
-                    : " Each opens the moment in Memory.")}
+                    ? ` A moment opens in Memory, seen through ${who!.name}'s access for ${purposeLabel(r.purpose)} as it is now.`
+                    : " A moment opens in Memory.")}
+                {r.released.some((x) => teamRef(x.ref)) &&
+                  " A teammate's item is what a teammate shared with you, not something captured on this Mac; it opens in Team's library."}
               </p>
             </Section>
 

@@ -10,7 +10,8 @@ import { Textarea } from "@/components/ui/textarea"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { Pill } from "@/components/bits"
 import { GRADE, minutes, REVIEW } from "./labels"
-import { markerLines, sharingText } from "./markers"
+import { markerLines, sharingText, staleProse } from "./markers"
+import { StaleTag } from "./stale-tag"
 import { VariableText } from "./variables"
 import { ShareWithTeamButton } from "@/views/team/share-dialog" // Team (learning from each other)
 
@@ -35,6 +36,8 @@ export function Header({ w, sharing, onChanged }: { w: CatalogWorkflow; sharing?
     URL.revokeObjectURL(a.href)
   }
   const edited = w.userEdits ?? {}
+  const stale = staleProse(w) // the agents' prose may say what is no longer true: marked until they rewrite it
+  const staleTag = (f: keyof Fields) => (stale && edited[f] !== true ? <StaleTag why={stale} /> : null)
   return (
     <section data-tour="workflow-header" aria-label="Summary" className="rounded-xl border bg-card p-4 shadow-xs">
       {edit ? (
@@ -53,7 +56,7 @@ export function Header({ w, sharing, onChanged }: { w: CatalogWorkflow; sharing?
             rows={2}
             className="text-[12.5px]"
           />
-          <div className="grid gap-2 sm:grid-cols-2">
+          <div className="grid gap-2 @xl/main:grid-cols-2">
             <label className="space-y-1 text-xs text-muted-foreground">
               Starts when
               <Input value={edit.trigger} onChange={(e) => setEdit({ ...edit, trigger: e.target.value })} className="h-8 text-[12.5px] text-foreground" />
@@ -89,6 +92,7 @@ export function Header({ w, sharing, onChanged }: { w: CatalogWorkflow; sharing?
               )}
               <p className="mt-1 text-[12.5px] text-muted-foreground">
                 <VariableText text={w.description} field="description" />
+                {staleTag("description")}
               </p>
             </div>
             <Button
@@ -101,15 +105,17 @@ export function Header({ w, sharing, onChanged }: { w: CatalogWorkflow; sharing?
               <Pencil aria-hidden />
             </Button>
           </div>
-          <div className="mt-3 grid gap-2 text-[12.5px] sm:grid-cols-[1fr_auto_1fr] sm:items-center">
+          <div className="mt-3 grid gap-2 text-[12.5px] @xl/main:grid-cols-[1fr_auto_1fr] @xl/main:items-center">
             <div className="rounded-lg border bg-background/60 px-3 py-2">
               <div className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Starts when</div>
               <VariableText text={w.trigger} field="trigger" />
+              {staleTag("trigger")}
             </div>
-            <ArrowRight className="mx-auto hidden size-4 text-muted-foreground sm:block" aria-hidden />
+            <ArrowRight className="mx-auto hidden size-4 text-muted-foreground @xl/main:block" aria-hidden />
             <div className="rounded-lg border bg-background/60 px-3 py-2">
               <div className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Ends with</div>
               <VariableText text={w.outcome} field="outcome" />
+              {staleTag("outcome")}
             </div>
           </div>
         </>
@@ -172,9 +178,10 @@ export function Header({ w, sharing, onChanged }: { w: CatalogWorkflow; sharing?
 
 /** Whether agents can get it and why, what happened to its evidence, and how well the evidence supports it. */
 function Standing({ w, sharing }: { w: CatalogWorkflow; sharing?: Sharing | null }) {
-  const sh = sharingText(sharing)
+  const sh = sharingText(sharing, w.reviewReset)
   const rr = w.reviewReset
   const lines = markerLines(w)
+  const stale = staleProse(w)
   const q = w.quality
   return (
     <div className="mt-3 space-y-2.5 border-t pt-3 text-[12.5px]">
@@ -194,6 +201,12 @@ function Standing({ w, sharing }: { w: CatalogWorkflow; sharing?: Sharing | null
             {rr.reviewedRevision != null ? ` (you reviewed revision ${rr.reviewedRevision}; this is revision ${rr.revision})` : ""}. What
             to do: read it again (earlier versions are under Earlier versions below), then mark it reviewed or needs edits.
           </span>
+        </p>
+      )}
+      {stale && (
+        <p className="text-xs text-muted-foreground">
+          <StaleTag why={stale} className="ml-0 mr-1.5" />
+          marks text the workflow agents wrote earlier. {stale}
         </p>
       )}
       {lines.length > 0 && (

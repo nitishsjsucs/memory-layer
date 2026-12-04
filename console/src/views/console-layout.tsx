@@ -1,10 +1,12 @@
 import type { ReactNode } from "react"
-import { CircleAlert, Play } from "lucide-react"
+import { CircleAlert, Play, Radio, RefreshCw } from "lucide-react"
 import { useAppState, useConnection } from "@/lib/app-data"
 import { fmtAgo, fmtNumber } from "@/lib/format"
 import { navigate, useNow } from "@/lib/hooks"
+import { useLiveState } from "@/lib/live"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Separator } from "@/components/ui/separator"
 import {
   Sidebar,
@@ -23,7 +25,7 @@ import {
 } from "@/components/ui/sidebar"
 import { StatusDot } from "@/components/bits"
 import { Logo } from "@/components/logo"
-import { ConnectionBanner, ForgetControl, LiveBadge, PauseControl, statusText, statusTone } from "@/components/status"
+import { ConnectionBanner, ForgetControl, LIVE_TEXT, PauseControl, statusText, statusTone } from "@/components/status"
 import { SCREENS, type Screen } from "@/screens"
 import { tour, useTour } from "@/tour/store"
 import { AssistantButton, AssistantDock } from "@/views/assistant" // the owner's assistant: top-bar button, docked panel
@@ -80,31 +82,36 @@ export function ConsoleLayout({ screen, children }: { screen: Screen; children: 
         </SidebarFooter>
       </Sidebar>
 
-      <SidebarInset className="min-h-0 overflow-hidden">
-        <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
+      <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
+        {/* One line at every width: the top bar is its own container, and what it holds collapses in order (the
+            breadcrumb's "Memory Layer", then button labels, then the status text) as it narrows. The moments count,
+            last ingest and live state sit in the status button's popover. */}
+        <header className="@container/top flex h-12 shrink-0 items-center gap-2 border-b px-3 whitespace-nowrap">
           <SidebarTrigger className="-ml-0.5" />
-          <Separator orientation="vertical" className="mx-1 data-[orientation=vertical]:h-4" />
-          <div className="flex items-center gap-1.5 text-[13px]">
-            <span className="text-muted-foreground">Memory Layer</span>
-            <span className="text-muted-foreground/60" aria-hidden>
+          <Separator orientation="vertical" className="mx-1 hidden data-[orientation=vertical]:h-4 @md/top:block" />
+          <div className="flex min-w-0 items-center gap-1.5 text-[13px]">
+            <span className="hidden text-muted-foreground @3xl/top:inline">Memory Layer</span>
+            <span className="hidden text-muted-foreground/60 @3xl/top:inline" aria-hidden>
               /
             </span>
-            <span className="font-medium">{screen.label}</span>
+            <span className="truncate font-medium">{screen.label}</span>
           </div>
-          <div className="ml-auto flex items-center gap-3">
+          <div className="ml-auto flex shrink-0 items-center gap-1.5 @2xl/top:gap-2">
             <TopStatus />
             <StartDemoButton />
             <span data-tour="forget">
-              <ForgetControl />
+              <ForgetControl labelClassName="sr-only @3xl/top:not-sr-only" />
             </span>
             <span data-tour="pause">
-              <PauseControl />
+              <PauseControl labelClassName="sr-only @3xl/top:not-sr-only" showResume={false} />
             </span>
-            <AssistantButton />
+            <AssistantButton labelClassName="sr-only @xl/top:not-sr-only" />
           </div>
         </header>
         <TopBanner />
-        <main className="min-h-0 flex-1 overflow-hidden">{children}</main>
+        <main id="main" className="@container/main min-h-0 flex-1 overflow-hidden">
+          {children}
+        </main>
       </SidebarInset>
       <AssistantDock />
     </SidebarProvider>
@@ -122,38 +129,66 @@ function StartDemoButton() {
   const { open } = useTour()
   if (!demo || open) return null
   return (
-    <Button size="sm" onClick={tour.start} className="gap-1.5">
-      <Play className="size-3.5" /> Guided demo
+    <Button size="sm" onClick={tour.start} className="gap-1.5" title="Guided demo">
+      <Play className="size-3.5" aria-hidden /> <span className="sr-only @2xl/top:not-sr-only">Guided demo</span>
     </Button>
   )
 }
 
+/**
+ * The status, as one button: a dot and a word in the bar, the details (moments, last ingest, live updates, the
+ * capture service) in its popover, so the bar stays one line however narrow the window is.
+ */
 function TopStatus() {
   const now = useNow(10_000)
   const { error } = useConnection()
+  const live = useLiveState()
   const tone = useAppState((s) => statusTone(s.status, s.error))
   const text = useAppState((s) => statusText(s.status, s.error))
   const captureDown = useAppState((s) => (s.status && !s.status.capture.ok ? (s.status.capture.error ?? "") : null))
   const moments = useAppState((s) => s.status?.index.moments)
   const lastIngest = useAppState((s) => s.status?.index.last_ingest ?? null)
+  const LiveIcon = live === "live" ? Radio : RefreshCw
   return (
-    <div data-tour="status" className="hidden items-center gap-3 text-xs md:flex">
-      {captureDown !== null && !error && (
-        <span className="inline-flex items-center gap-1 text-warn-fg" title={captureDown}>
-          <CircleAlert className="size-3.5" aria-hidden /> Capture service unreachable
-        </span>
-      )}
-      <span className="inline-flex items-center gap-2">
-        <StatusDot tone={tone} pulse={tone === "ok"} />
-        <span className="font-medium">{text}</span>
-        {moments != null && !error && (
-          <span className="text-muted-foreground tabular">
-            {fmtNumber(moments)} moments · last ingest {fmtAgo(lastIngest, now)}
-          </span>
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button data-tour="status" variant="ghost" size="sm" className="gap-1.5 px-2 text-xs has-[>svg]:px-2">
+          <StatusDot tone={tone} pulse={tone === "ok"} />
+          <span className="sr-only font-medium @lg/top:not-sr-only">{text}</span>
+          {captureDown !== null && !error && (
+            <>
+              <CircleAlert className="size-3.5 text-warn-fg" aria-hidden />
+              <span className="sr-only">, capture service unreachable</span>
+            </>
+          )}
+          {!error && (
+            <>
+              <LiveIcon className={cn("size-3.5", live === "down" ? "text-warn-fg" : "text-muted-foreground")} aria-hidden />
+              <span className="sr-only">, {LIVE_TEXT[live].text}</span>
+            </>
+          )}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-72 space-y-2 p-3 text-xs">
+        <p className="flex items-center gap-2 text-[13px] font-medium">
+          <StatusDot tone={tone} /> {text}
+        </p>
+        {error ? (
+          <p className="text-muted-foreground">The connection banner says what is wrong; the console retries every few seconds.</p>
+        ) : (
+          <dl className="space-y-1">
+            <Row k="Moments in memory" v={moments != null ? fmtNumber(moments) : "…"} plain />
+            <Row k="Last ingest" v={fmtAgo(lastIngest, now)} plain />
+            <Row k="Updates" v={<span className={cn(live === "down" && "text-warn-fg")}>{LIVE_TEXT[live].text}</span>} plain />
+            {captureDown !== null && (
+              <Row k="Capture service" v={<span className="text-warn-fg">unreachable</span>} plain />
+            )}
+          </dl>
         )}
-      </span>
-      <LiveBadge />
-    </div>
+        {!error && <p className="text-muted-foreground">{LIVE_TEXT[live].title}.</p>}
+        {captureDown && !error && <p className="break-words text-warn-fg">{captureDown}</p>}
+      </PopoverContent>
+    </Popover>
   )
 }
 
@@ -193,11 +228,11 @@ function DaemonCard() {
   )
 }
 
-function Row({ k, v }: { k: string; v: ReactNode }) {
+function Row({ k, v, plain }: { k: string; v: ReactNode; plain?: boolean }) {
   return (
     <div className="flex items-center justify-between gap-2">
-      <dt>{k}</dt>
-      <dd className="truncate text-right font-mono text-foreground/80 tabular">{v}</dd>
+      <dt className={cn(plain && "text-muted-foreground")}>{k}</dt>
+      <dd className={cn("truncate text-right text-foreground/80 tabular", !plain && "font-mono")}>{v}</dd>
     </div>
   )
 }

@@ -2,7 +2,7 @@
 // access, a test run, edits (prompt, fewer tools, model) and Delete.
 import { useState } from "react"
 import { ChevronDown, ChevronRight, CircleAlert, Film, Loader2, Pencil, Play, ReceiptText, ShieldCheck, Trash2 } from "lucide-react"
-import { api, type Automation, type AutomationResult, type AutomationsStatus } from "@/lib/api"
+import { api, sampleRunLabel, type Automation, type AutomationResult, type AutomationsStatus } from "@/lib/api"
 import { runAction, useAppState, useConnection } from "@/lib/app-data"
 import { fmtAgo, fmtIn, fmtWhen } from "@/lib/format"
 import { href, useAsync, useNow } from "@/lib/hooks"
@@ -26,6 +26,8 @@ export function AutomationCard({ a, status }: { a: Automation; status: Automatio
   const running = a.state === "running"
   const health = HEALTH[a.health] ?? HEALTH.new
   const off = !online || !a.loaded
+  const ended = a.access_ended ?? null // the owner ended its access on Agents: memoryd switched it off and keeps it off
+  const testLabel = sampleRunLabel(status.samples?.test)
 
   const act = async (fn: () => Promise<unknown>, done?: string) => {
     await runAction(fn, done)
@@ -48,12 +50,12 @@ export function AutomationCard({ a, status }: { a: Automation; status: Automatio
         )}
         <span className="flex-1" />
         <label htmlFor={`${id}-on`} className="text-xs text-muted-foreground">
-          {a.on ? "On" : "Off"}
+          {a.on ? "On" : ended ? "Off: access ended" : "Off"}
         </label>
         <Switch
           id={`${id}-on`}
           checked={a.on}
-          disabled={off}
+          disabled={off || (!!ended && !a.on)}
           aria-label={`Run ${a.title} on its schedule`}
           onCheckedChange={(v) => void act(() => api.switchAutomation(a.id, v), v ? "Switched on" : "Switched off")}
         />
@@ -65,11 +67,29 @@ export function AutomationCard({ a, status }: { a: Automation; status: Automatio
           <CircleAlert className="mt-px size-3.5 shrink-0" aria-hidden /> memoryd could not load its file: {a.refused}
         </p>
       )}
+      {ended && (
+        <p role="status" className="mt-2 flex items-start gap-1.5 rounded-md border border-warn-bd bg-warn-bg px-2.5 py-1.5 text-xs text-warn-fg">
+          <CircleAlert className="mt-px size-3.5 shrink-0" aria-hidden />
+          <span>
+            Switched off: you ended its access on{" "}
+            <a href={href("/agents", { view: "requests", request: ended.consent_id })} className="item-link font-medium underline">
+              Agents
+            </a>{" "}
+            {fmtAgo(ended.at)}, so every read it tried would be refused. An ended access is not given back: delete it, and let the
+            automation finder propose it again if you want it back.
+          </span>
+        </p>
+      )}
       {a.text_removed && (
         <p className="mt-2 flex items-start gap-1.5 rounded-md border border-warn-bd bg-warn-bg px-2.5 py-1.5 text-xs text-warn-fg">
           <CircleAlert className="mt-px size-3.5 shrink-0" aria-hidden />
-          memoryd removed text that repeated a detail no longer in your memory and switched it off. Read its prompt under Details before
-          you switch it on again.
+          <span>
+            memoryd removed text that repeated a detail no longer in your memory and switched it off. Read its prompt under{" "}
+            <button type="button" className="item-link font-medium underline" aria-expanded={details} onClick={() => setDetails(true)}>
+              Details
+            </button>{" "}
+            before you switch it on again.
+          </span>
         </p>
       )}
 
@@ -104,18 +124,18 @@ export function AutomationCard({ a, status }: { a: Automation; status: Automatio
       <LastResult r={a.last_result} title={a.title} />
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="outline" disabled={off || running} onClick={() => void act(() => api.testRunAutomation(a.id), "Test run started")}>
+        <Button size="sm" variant="outline" disabled={off || running || !!ended} onClick={() => void act(() => api.testRunAutomation(a.id), "Test run started")}>
           {running ? <Loader2 className="animate-spin" aria-hidden /> : <Play aria-hidden />} Test run
         </Button>
         {demo && (
           <Button
             size="sm"
             variant="outline"
-            disabled={off || running}
-            title="Replays a recorded run through this automation's own token and tools: same gate and checks, no model"
-            onClick={() => void act(() => api.demoRunAutomation(a.id, 0.3), "Recorded test run started")}
+            disabled={off || running || !!ended}
+            title={`Replays a ${testLabel}${status.samples?.test?.made === "recorded" ? "" : " (written by hand)"} through this automation's own token and tools: same gate and checks, no model`}
+            onClick={() => void act(() => api.demoRunAutomation(a.id, 0.3), `Replay of the ${testLabel} started`)}
           >
-            <Film aria-hidden /> Replay recorded test run
+            <Film aria-hidden /> Replay {testLabel === "recorded run" ? "recorded" : "sample"} test run
           </Button>
         )}
         <Button size="sm" variant="outline" disabled={off} aria-expanded={editing} onClick={() => setEditing((v) => !v)}>
@@ -239,7 +259,7 @@ function EditForm({ a, status, onDone }: { a: Automation; status: AutomationsSta
   }
   return (
     <form
-      className="mt-3 grid gap-4 rounded-lg border bg-background/60 p-3 lg:grid-cols-[1fr_240px]"
+      className="mt-3 grid gap-4 rounded-lg border bg-background/60 p-3 @3xl/main:grid-cols-[1fr_240px]"
       onSubmit={(e) => {
         e.preventDefault()
         void save()

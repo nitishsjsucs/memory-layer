@@ -110,7 +110,7 @@ restarts the recording it stopped itself. Audio devices can take a couple of sec
   "field": "trigger" | "stages[1].description" | "stages[1].procedure[0]" | "userCorrection" | "reviewNote" |
   "variables[0].description" | "about" | "note" | "prompt" | …, "current": true, "versions": [3], "details": ["ORD-20911"]}]`
   (`current`: the live text holds it; `versions`: revisions of saved versions that do; `details`: at most 5, as the
-  owner wrote them). Always present, empty when nothing matches. It is in this answer only: never on the receipt.
+  owner wrote them; a star also has `at`, its start). Always present, empty when nothing matches. It is in this answer only: never on the receipt.
 
 `GET /v1/forget/preview?from=…Z&to=…Z` (or `?last_minutes=60`) → what that Forget would remove, without removing
 anything or writing a receipt:
@@ -665,9 +665,10 @@ is sent, one receipt (tool `voice_transcribe`, client `owner`) records `audio: {
   are the agents' prose, written from them) at 0 characters, since no quote is sent, and `derived_from: {"workflow_id",
   "references", "questions", "question_chars", "transcript_chars", "masked", "chars"}` gives the sizes sent. No text. A
   failed model call is a `502` with code `fill_failed`; its receipt stays, since the text had left.
-- In the sandbox, the sample transcript filled into the workflow it was recorded for uses the recorded fill
+- In the sandbox, the sample transcript filled into the workflow it was written for uses the sample fill (written by hand)
   (`fixtures/voice_sample.json`): `recorded: true`, and the receipt has `reason: "recorded_fill"`, `sent_to_model:
-  false`, an empty `released` and a `note` saying nothing was sent. The recorded fill proposes three answers; one quote
+  false`, an empty `released` and a `note` saying nothing was sent (the field and reason keep their older names; the
+  fill was not recorded from a model). The sample fill proposes three answers; one quote
   is deliberately not in the transcript, so the sandbox shows memoryd dropping it.
 
 ## Routines (Memory Layer's own agents)
@@ -843,7 +844,7 @@ pending request), and verifies both: `{"edited_seq", "edited": "deny → allow",
 
 `POST /v1/demo/voice/transcribe` `{"workflow_id"?, "questions"?}` (voice answers) sends a stand-in recording the whole
 way (receipt, sample capture service) and returns the sample transcript as `POST /v1/voice/transcribe` does; with
-`workflow_id` it is also filled (the recorded fill stands in for the model) and the answer gains `fill`. Nothing is saved.
+`workflow_id` it is also filled (the sample fill stands in for the model) and the answer gains `fill`. Nothing is saved.
 Against anything but the sample capture service it is a `400`.
 
 ## Skills (skill learning)
@@ -1198,10 +1199,12 @@ bad_body, mismatch, withdrawn).
 
 `GET /v1/team/library?kind=&author=&q=&space=` → `{"items": [{"id", "space", "author", "author_name", "own", "kind",
 "version", "created", "received", "title", "project", "edited", "size", "verification", "match": {"workflow_id",
-"title", "overlap"} | null, "kept": "<when>" | null}], "workflows": [{"id", "title"}]}`, newest first. `match` is the
+"title", "overlap"} | null, "unreviewed_match": {"workflow_id", "title", "overlap", "reviewStatus"} | null, "kept": "<when>" |
+null}], "workflows": [{"id", "title"}]}`, newest first. `match` is the
 one of your reviewed workflows (`workflows`) the item is the same job as, by overview, apps and step names (token
-overlap at least 0.3), so the screen can group "Same job as your …". Your own shared items are in the list with
-`own: true`. Notes are listed too (`kind: "note"`).
+overlap at least 0.3), so the screen can group "Same job as your …". When none matches, `unreviewed_match` is your
+current workflow that would, but that you have not reviewed yet (only reviewed workflows are compared), so the screen
+can say why none is offered. Your own shared items are in the list with `own: true`. Notes are listed too (`kind: "note"`).
 
 `GET /v1/team/library/{item_id}` → the same fields plus `"content"` (the opened item) and `"rendering"` (Markdown).
 `POST /v1/team/library/{item_id}/keep` `{"keep": true|false}` → `{"id", "kept"}`: keep a teammate's skill as a draft

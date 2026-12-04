@@ -1,6 +1,7 @@
 // Automate my work (docs/control-api.md, "Automations"): the automation finder, its proposals, and the automations the
 // owner approved, with their results. Nothing here creates an automation except approveProposal().
 import { enc, request } from "./transport"
+import type { Sample } from "./demo"
 
 /** What a run cost, when Claude Code reports it (memoryd/routines/runner.py). */
 export interface RunCost {
@@ -149,6 +150,8 @@ export interface Automation {
   evidence: Recurrence | null
   cost_total: { usd: number; runs: number }
   text_removed: { reason: string; at: string; fields?: string[] } | null
+  /** The owner ended its access on Agents: memoryd switched it off, and refuses to switch it on or test it again. */
+  access_ended?: { at: string; consent_id: string } | null
   on: boolean
   schedule: string
   model: string | null
@@ -179,6 +182,8 @@ export interface AutomationsStatus {
   /** What holds the one slot Memory Layer's own agents share, if anything. */
   running: string | null
   can_do: string
+  /** Sandbox only: how the replayable finder run and test run were made. */
+  samples?: { finder: Sample | null; test: Sample | null } | null
 }
 
 export interface WorkflowAutomationCheck extends Recurrence {
@@ -214,7 +219,7 @@ export const automationsApi = {
   switchAutomation: (id: string, on: boolean) => request<Automation>("POST", `/v1/automations/${enc(id)}/switch`, { on }),
   testRunAutomation: (id: string) => request<Automation>("POST", `/v1/automations/${enc(id)}/run`),
   deleteAutomation: (id: string) => request<{ deleted: string }>("DELETE", `/v1/automations/${enc(id)}`),
-  // Sandbox only (memoryd dev): the recorded runs.
+  // Sandbox only (memoryd dev): replays of the sample runs (`samples` says how each was made).
   demoProposeAutomation: (pace = 0.3) => request<unknown>("POST", "/v1/demo/automations/propose", { pace }),
   demoRunAutomation: (id: string, pace = 0.3) => request<unknown>("POST", `/v1/demo/automations/${enc(id)}/run`, { pace }),
 }

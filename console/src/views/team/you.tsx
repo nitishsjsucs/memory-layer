@@ -8,6 +8,7 @@ import { invalidate } from "@/lib/live"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Pill } from "@/components/bits"
+import { PathText } from "@/components/path"
 import { Fingerprint, Panel, plural } from "./bits"
 
 export function YouPanel({ o, onChanged }: { o: TeamOverview; onChanged: () => void }) {
@@ -96,7 +97,7 @@ function Spaces({ o }: { o: TeamOverview }) {
         <li key={s.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-[12.5px]">
           <FolderOpen className="size-4 shrink-0 text-muted-foreground" aria-hidden />
           <span className="font-medium">{s.name}</span>
-          <code className="min-w-0 flex-1 font-mono text-xs break-all text-muted-foreground">{s.path}</code>
+          <PathText path={s.path} className="min-w-0 flex-1 text-muted-foreground" />
           <Pill tone={s.reachable ? "ok" : "warn"} dot>
             {s.reachable ? "Folder reachable" : "Folder not reachable"}
           </Pill>

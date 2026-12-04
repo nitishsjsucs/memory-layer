@@ -4,6 +4,7 @@ import { CircleAlert, FlaskConical, Loader2, RefreshCw, UserPlus } from "lucide-
 import { api, type ScanReport, type TeamOverview } from "@/lib/api"
 import { runAction, useAppState, useConnection } from "@/lib/app-data"
 import { fmtWhenDay } from "@/lib/format"
+import { href } from "@/lib/hooks"
 import { invalidate } from "@/lib/live"
 import { Button } from "@/components/ui/button"
 import { Panel, plural } from "./bits"
@@ -73,15 +74,24 @@ function LastScan({ r }: { r: ScanReport }) {
             <p className="flex items-start gap-1.5 text-xs">
               <UserPlus className="mt-px size-3.5 shrink-0 text-muted-foreground" aria-hidden />
               <span>
-                New in the space, not pinned: {s.new_members.map((m) => m.name).join(", ")}. Compare their fingerprints under Members before
-                you pin them.
+                New in the space, not pinned: {s.new_members.map((m) => m.name).join(", ")}. Compare their fingerprints under{" "}
+                <a href={href("/team", { tab: "members" })} className="item-link underline">
+                  Members
+                </a>{" "}
+                before you pin them.
               </span>
             </p>
           )}
           {s.changed_cards.length > 0 && (
             <p className="flex items-start gap-1.5 text-xs text-warn-fg">
               <CircleAlert className="mt-px size-3.5 shrink-0" aria-hidden />
-              {plural(s.changed_cards.length, "member")} signed a new card. Compare the new fingerprint under Members and pin again.
+              <span>
+                {plural(s.changed_cards.length, "member")} signed a new card. Compare the new fingerprint under{" "}
+                <a href={href("/team", { tab: "members" })} className="item-link underline">
+                  Members
+                </a>{" "}
+                and pin again.
+              </span>
             </p>
           )}
           {s.rejected.length > 0 && (
@@ -91,7 +101,7 @@ function LastScan({ r }: { r: ScanReport }) {
               </summary>
               <ul className="mt-1.5 space-y-1">
                 {s.rejected.map((x) => (
-                  <li key={x.file} className="grid gap-0.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] sm:gap-3">
+                  <li key={x.file} className="grid gap-0.5 @xl/main:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] @xl/main:gap-3">
                     <code className="font-mono break-all text-muted-foreground">{x.file}</code>
                     <span>
                       <b className="font-medium">{CODE_LABEL[x.code] ?? x.code}:</b> {x.reason}

@@ -66,6 +66,25 @@ def _match(e: dict, mine: list[tuple[dict, dict]]) -> dict | None:
     return best
 
 
+def _unreviewed_match(e: dict, rt) -> dict | None:
+    """For a teammate's workflow none of your reviewed workflows matches: your current workflow that is the same job but
+    not reviewed yet, so the console can say why none is offered (only reviewed workflows are compared or shared).
+    Read from your own catalog on this Mac and shown only to you."""
+    if e.get("kind") != "workflow":
+        return None
+    theirs = (e.get("content") or {}).get("workflow") or {}
+    best = None
+    for w in rt.catalog.workflows():
+        if w.get("archived") or w.get("reviewStatus") == "reviewed":
+            continue
+        mine = {k: w.get(k) for k in ("title", "description", "trigger", "outcome", "apps")}
+        mine["steps"] = [{"name": s.get("name")} for s in w.get("stages") or []]
+        score = _compare.overlap(mine, theirs)
+        if score >= MATCH and (best is None or score > best["overlap"]):
+            best = {"workflow_id": w["id"], "title": w.get("title"), "overlap": score, "reviewStatus": w.get("reviewStatus")}
+    return best
+
+
 def library_view(rt, *, kind=None, author=None, q=None, space=None) -> dict:
     team = rt.team
     mine = _mine(rt)
@@ -74,8 +93,9 @@ def library_view(rt, *, kind=None, author=None, q=None, space=None) -> dict:
     items = []
     for s in team.library_items(kind=kind, author=author, q=q, space_id=space, limit=None):
         e = entries.get(s["id"]) or {}
-        items.append({**s, "verification": (e.get("content") or {}).get("verification"),
-                      "match": None if s["own"] else _match(e, mine), "kept": kept.get(s["id"])})
+        match = None if s["own"] else _match(e, mine)
+        items.append({**s, "verification": (e.get("content") or {}).get("verification"), "match": match,
+                      "unreviewed_match": None if s["own"] or match else _unreviewed_match(e, rt), "kept": kept.get(s["id"])})
     return {"items": items, "workflows": [{"id": w["id"], "title": w.get("title")} for w, _ in mine]}
 
 
@@ -84,8 +104,10 @@ def item_view(rt, item_id: str) -> dict:
     if full is None:
         raise TeamError("No item with that id in your team library.", 404)
     e = rt.team.library.find(full["id"]) or {}
-    return {**full, "verification": full["content"].get("verification"),
-            "match": None if full["own"] else _match(e, _mine(rt)), "kept": rt.team.learning.kept().get(full["id"])}
+    match = None if full["own"] else _match(e, _mine(rt))
+    return {**full, "verification": full["content"].get("verification"), "match": match,
+            "unreviewed_match": None if full["own"] or match else _unreviewed_match(e, rt),
+            "kept": rt.team.learning.kept().get(full["id"])}
 
 
 def shared_view(rt, space=None) -> dict:

@@ -235,6 +235,8 @@ export interface CatalogWorkflow extends WorkflowMarkers {
   archived?: boolean
   userEdits?: Record<string, boolean | "variables">
   userCorrection?: string | null
+  /** memoryd asked the workflow agents to rewrite it (evidence deleted, or the owner left notes); cleared when they do. */
+  needsWorkflowReview?: boolean
   userEditedAt?: string
   correctedAt?: string
   restoredFrom?: number

@@ -1,7 +1,7 @@
 // The "Workflow agents" tab: what Memory Layer's own four agents are doing, their drafts, settings and disclosure.
 import { memo, useState } from "react"
 import { ArrowRight, Bot, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Film, Loader2, ShieldCheck, X } from "lucide-react"
-import { api, type WorkflowAgentRun, type WorkflowAgentSettings, type WorkflowAgentsStatus, type WorkspaceDraft } from "@/lib/api"
+import { api, sampleRunLabel, type WorkflowAgentRun, type WorkflowAgentSettings, type WorkflowAgentsStatus, type WorkspaceDraft } from "@/lib/api"
 import { runAction, useAppState, useConnection } from "@/lib/app-data"
 import { fmtAgo, fmtTime, fmtWhenDay } from "@/lib/format"
 import { navigate, useAsync, useNow, type AsyncState } from "@/lib/hooks"
@@ -58,7 +58,7 @@ export function WorkflowAgentsPanel({ agents }: { agents: AsyncState<WorkflowAge
     )
   }
   return (
-    <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
+    <div className="grid gap-4 @3xl/main:grid-cols-[1fr_340px]">
       <div className="min-w-0 space-y-4">
         <RunCard status={status} state={agents} />
         <Drafts drafts={status.drafts} />
@@ -82,6 +82,9 @@ function RunCard({ status, state }: { status: WorkflowAgentsStatus; state: Async
     await runAction(() => api.demoReplayWorkflows(0.35))
     invalidate("routine")
   }
+  // The workflow agents' week is a real recording; the label still comes from the fixture, so it stays right if it changes.
+  const label = sampleRunLabel(status.sample ?? { made: "recorded", model: null })
+  const model = status.sample?.model
   return (
     <section data-tour="workflow-agents" aria-labelledby="wf-agents-title" className="rounded-xl border bg-card p-4 shadow-xs">
       <div className="flex flex-wrap items-center gap-2">
@@ -96,8 +99,13 @@ function RunCard({ status, state }: { status: WorkflowAgentsStatus; state: Async
         <StaleNote state={state} />
         <span className="flex-1" />
         {demo && !status.running && (
-          <Button size="sm" variant="outline" onClick={replay} title="Replays a recorded run of the real agents: same gate, checks and catalog, live">
-            <Film aria-hidden /> Replay recorded run
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={replay}
+            title={`Replays a ${label} of the real agents${label === "recorded run" && model ? ` (Claude ${model})` : ""}: same gate, checks and catalog, live`}
+          >
+            <Film aria-hidden /> Replay {label}
           </Button>
         )}
         <RunButton status={runState(status)} />
@@ -112,7 +120,7 @@ function RunCard({ status, state }: { status: WorkflowAgentsStatus; state: Async
           </>
         )}
       </p>
-      <ol className="mt-3 grid grid-cols-2 gap-2 xl:grid-cols-4">
+      <ol className="mt-3 grid grid-cols-2 gap-2 @5xl/main:grid-cols-4">
         {ROLES.map((r) => {
           const active = status.running && run?.current?.task === r.task
           const done = cycle?.status === "complete" || (r.task !== "review" && r.task !== "deepen" && cycle?.finished?.[r.task])
@@ -148,7 +156,7 @@ function RunCard({ status, state }: { status: WorkflowAgentsStatus; state: Async
       {run && !status.running && (
         <p className="mt-3 text-xs text-muted-foreground">
           Last update {fmtAgo(run.finished_at ?? run.started_at, now)}
-          {run.driver === "replay" ? " (a replay of a recorded run)" : run.model ? ` with Claude ${run.model}` : ""}
+          {run.driver === "replay" ? ` (a replay of a ${sampleRunLabel(status.sample ?? { made: "recorded", model: null })})` : run.model ? ` with Claude ${run.model}` : ""}
           {run.changes && (
             <>
               : {run.changes.created} new, {run.changes.updated} updated

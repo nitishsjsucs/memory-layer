@@ -655,7 +655,7 @@ def _owner_places(cat: dict, profile: dict, stars: list[dict], extra: list[dict]
                      "version": v.get("revision"), "text": t} for f, t in _owner_strings(v["workflow"]) if t]
     if (profile or {}).get("about"):
         out.append({"where": "profile", "id": None, "title": None, "field": "about", "version": None, "text": profile["about"]})
-    out += [{"where": "star", "id": s.get("id"), "title": None, "field": "note", "version": None, "text": s["note"]}
+    out += [{"where": "star", "id": s.get("id"), "title": None, "field": "note", "version": None, "text": s["note"], "at": s.get("start")}
             for s in stars if s.get("note")]
     out += [{"version": None, **p} for p in extra if isinstance(p.get("text"), str) and p["text"]]
     return out
@@ -687,6 +687,8 @@ def owner_words(places: list[dict], gone: set[str]) -> list[dict]:
             continue
         e = out.setdefault((p["where"], p["id"], p["field"]), {"where": p["where"], "id": p["id"], "title": p["title"],
                                                                "field": p["field"], "current": False, "versions": [], "details": []})
+        if p.get("at"):  # a star's start, so the console can open its day
+            e["at"] = p["at"]
         if p["version"] is None:
             e["current"] = True
         elif p["version"] not in e["versions"]:

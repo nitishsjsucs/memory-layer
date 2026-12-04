@@ -12,6 +12,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { Pill } from "@/components/bits"
 import { ConfirmDialog } from "@/components/confirm"
 import { ErrorBlock, LoadingBlock } from "@/components/states"
+import { PathText } from "@/components/path"
 import { ModelPicker, SchedulePicker, ScopeList, scheduleLabel, ToolsPicker } from "./shared"
 
 const CONFIDENCE_TONE = { high: "ok", medium: "muted", low: "warn" } as const
@@ -73,7 +74,7 @@ export function ProposalCard({ p, status }: { p: AutomationProposal; status: Aut
         Written by Memory Layer's automation finder from your memory. Read it as a suggestion: nothing exists until you approve it.
       </p>
 
-      <dl className="mt-3 grid gap-x-4 gap-y-2 text-[12.5px] sm:grid-cols-[130px_1fr]">
+      <dl className="mt-3 grid gap-x-4 gap-y-2 text-[12.5px] @xl/main:grid-cols-[130px_1fr]">
         <dt className="text-muted-foreground">For the workflow</dt>
         <dd>
           {wf ? (
@@ -141,7 +142,7 @@ export function ProposalCard({ p, status }: { p: AutomationProposal; status: Aut
         </p>
       )}
 
-      <div className="mt-4 grid gap-4 border-t pt-3 lg:grid-cols-[1fr_260px]">
+      <div className="mt-4 grid gap-4 border-t pt-3 @3xl/main:grid-cols-[1fr_260px]">
         <div className="min-w-0 space-y-1">
           <label htmlFor={`${id}-prompt`} className="text-xs font-medium text-muted-foreground">
             The prompt it will run with (in full; you can edit it)
@@ -194,8 +195,12 @@ export function ProposalCard({ p, status }: { p: AutomationProposal; status: Aut
             <div className="mt-2 text-xs font-medium text-muted-foreground">It could read, until you delete it:</div>
             <ScopeList lines={plan.scope} className="mt-1" />
             <p className="mt-2 text-xs text-muted-foreground">
-              Approving writes one file, <code className="font-mono">{plan.path}</code>, as {plan.automation_id}, switched off. It gets its
-              own agent id, and its access shows under Agents and on every receipt it leaves.
+              Approving writes one file, <PathText path={plan.path} />, as {plan.automation_id}, switched off. It gets its
+              own agent id, and its access shows under{" "}
+              <a href={href("/agents")} className="item-link underline">
+                Agents
+              </a>{" "}
+              and on every receipt it leaves.
             </p>
             <Button size="xs" variant="ghost" className="mt-1 -ml-1.5" aria-expanded={showFile} onClick={() => setShowFile((v) => !v)}>
               {showFile ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}

@@ -6,6 +6,7 @@ import { refreshAppData, useConnection, usePending } from "@/lib/app-data"
 import { DURATION_LABEL, fmtIn, fmtWhen, purposeLabel } from "@/lib/format"
 import { href, useAsync, useNow } from "@/lib/hooks"
 import { cn } from "@/lib/utils"
+import { Button } from "@/components/ui/button"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { AgentAvatar, ConsentStatusBadge, EmptyState, SectionLabel } from "@/components/bits"
 import { ConsentCard } from "@/components/consent-card"
@@ -48,12 +49,20 @@ export function RequestsView({ highlight }: { highlight: string | null }) {
           </div>
         ) : waiting.length === 0 ? (
           <div className="rounded-xl border border-dashed bg-card">
-            <EmptyState icon={Inbox} title="No agent is waiting for you">
+            <EmptyState
+              icon={Inbox}
+              title="No agent is waiting for you"
+              action={
+                <Button size="sm" variant="outline" asChild>
+                  <a href={href("/agents")}>See your agents</a>
+                </Button>
+              }
+            >
               When an agent asks for access it doesn't have, the request shows up here, on Home and in the menu bar.
             </EmptyState>
           </div>
         ) : (
-          <div data-tour="consent-cards" className="grid gap-3 md:grid-cols-2">
+          <div data-tour="consent-cards" className="grid gap-3 @2xl/main:grid-cols-2">
             {waiting.map((c) => (
               <ConsentCard key={c.id} consent={c} highlight={c.id === highlight} />
             ))}

@@ -3,6 +3,7 @@ import type { InstallFileState } from "@/lib/api"
 import { useAppState } from "@/lib/app-data"
 import { Pill, type Tone } from "@/components/bits"
 import { ConfirmDialog } from "@/components/confirm"
+import { PathText, tildePath } from "@/components/path"
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
@@ -19,7 +20,7 @@ export function InstallPills({ states, installed }: { states: { path: string; st
   const worst = states.find((x) => x.state !== "matches")
   const st = FILE_STATE[worst?.state ?? "matches"]
   return (
-    <Pill tone={st.tone} title={states.map((x) => `${x.path}: ${FILE_STATE[x.state].label}`).join("\n")}>
+    <Pill tone={st.tone} title={states.map((x) => `${tildePath(x.path)}: ${FILE_STATE[x.state].label}`).join("\n")}>
       Installed · {st.label.toLowerCase()}
     </Pill>
   )
@@ -49,9 +50,11 @@ export function InstallDialog({
         <code className="font-mono text-xs text-foreground">{name}</code> inside each of these
         {demo ? " (the sandbox's own agent folders, not your real ones)" : ""}, and nowhere else:
       </p>
-      <ul className="space-y-0.5 rounded-md bg-muted/60 px-2 py-1.5 font-mono text-xs break-all text-foreground">
+      <ul className="space-y-0.5 rounded-md bg-muted/60 px-2 py-1.5 text-foreground">
         {targets.map((t) => (
-          <li key={t}>{t}</li>
+          <li key={t} className="flex min-w-0">
+            <PathText path={t} max={56} />
+          </li>
         ))}
       </ul>
       <p>

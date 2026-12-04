@@ -1,10 +1,12 @@
 // Compare: one of your workflows next to a teammate's version of the same job, computed on this Mac, and the team
 // learning agent's suggestions beside the step each one quotes. Nothing changes until you adopt a suggestion.
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { Check, CircleAlert, FlaskConical, GitCompareArrows, Loader2, ReceiptText, Sparkles, X } from "lucide-react"
 import {
   api,
   type CompareRow,
+  sampleRunLabel,
+  type Sample,
   type Suggestion,
   type SuggestRun,
   type SuggestRunState,
@@ -15,7 +17,7 @@ import {
 import { hasSeen, setSeen } from "@/lib/ack"
 import { runAction, useAppState, useConnection } from "@/lib/app-data"
 import { fmtWhen, fmtWhenDay } from "@/lib/format"
-import { currentQuery, href, navigate, useAsync } from "@/lib/hooks"
+import { currentQuery, href, navigate, replaceRoute, useAsync } from "@/lib/hooks"
 import { invalidate } from "@/lib/live"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
@@ -50,6 +52,13 @@ export function ComparePanel({ o, workflowId, itemId }: { o: TeamOverview; workf
   const mine = lib.data?.workflows ?? []
   const theirs = useMemo(() => (lib.data?.items ?? []).filter((i) => !i.own && i.kind === "workflow"), [lib.data])
   const pick = (q: { workflow?: string; item?: string }) => navigate("/team", { ...currentQuery(), tab: "compare", ...q })
+  const item = itemId ? theirs.find((i) => i.id === itemId) : undefined
+  // Arriving with only a teammate's item ("Compare with yours"): preselect your workflow memoryd matched it to.
+  const best = item?.match?.workflow_id
+  useEffect(() => {
+    if (!workflowId && best && mine.some((w) => w.id === best)) replaceRoute("/team", { ...currentQuery(), tab: "compare", workflow: best })
+  }, [workflowId, best, mine])
+  const unreviewed = !workflowId && item && !item.match ? item.unreviewed_match : null
 
   return (
     <Panel
@@ -65,8 +74,19 @@ export function ComparePanel({ o, workflowId, itemId }: { o: TeamOverview; workf
           <LoadingBlock label="Loading workflows…" />
         )
       ) : mine.length === 0 ? (
-        <EmptyState icon={GitCompareArrows} title="No reviewed workflow of yours yet">
-          Mark one of your workflows reviewed under Workflows, then compare it with a teammate's.
+        <EmptyState
+          icon={GitCompareArrows}
+          title="No reviewed workflow of yours yet"
+          action={
+            <Button size="sm" variant="outline" asChild>
+              <a href={href("/workflows", unreviewed ? { wf: unreviewed.workflow_id, review: "1" } : {})}>
+                {unreviewed ? `Review “${unreviewed.title}”` : "Open your workflows"}
+              </a>
+            </Button>
+          }
+        >
+          Only a workflow you marked reviewed can be compared with a teammate's.
+          {unreviewed && ` Your “${unreviewed.title}” looks like the same job, but you have not reviewed it yet.`}
         </EmptyState>
       ) : theirs.length === 0 ? (
         <EmptyState icon={GitCompareArrows} title="No teammate workflows to compare with">
@@ -112,6 +132,23 @@ export function ComparePanel({ o, workflowId, itemId }: { o: TeamOverview; workf
               </Select>
             </label>
           </div>
+          {unreviewed && (
+            <p role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-warn-bd bg-warn-bg px-2.5 py-1.5 text-xs text-warn-fg">
+              <CircleAlert className="size-3.5 shrink-0" aria-hidden />
+              <span>
+                None of yours is offered for this one: your “{unreviewed.title}” looks like the same job, but you have not reviewed it yet,
+                and only reviewed workflows are compared.
+              </span>
+              <a href={href("/workflows", { wf: unreviewed.workflow_id, review: "1" })} className="item-link font-medium underline">
+                Review it
+              </a>
+            </p>
+          )}
+          {item && !item.match && !item.unreviewed_match && !workflowId && (
+            <p className="text-xs text-muted-foreground">
+              None of your reviewed workflows looks like the same job as “{item.title}”. Pick one of yours to compare anyway.
+            </p>
+          )}
           {workflowId && itemId ? (
             <Comparison key={`${workflowId}|${itemId}`} o={o} workflowId={workflowId} itemId={itemId} />
           ) : (
@@ -157,7 +194,14 @@ function Comparison({ o, workflowId, itemId }: { o: TeamOverview; workflowId: st
         </p>
         {c.timing && <TimingLine t={c.timing} labels={c.labels} />}
       </div>
-      <SuggestControls o={o} c={c} run={sug.data?.run ?? null} running={!!sug.data?.running} onStarted={sug.reload} />
+      <SuggestControls
+        o={o}
+        c={c}
+        run={sug.data?.run ?? null}
+        running={!!sug.data?.running}
+        sample={sug.data?.sample ?? o.suggest.sample ?? null}
+        onStarted={sug.reload}
+      />
       <div role="table" aria-label={`${c.labels.left} and ${c.labels.right}, step by step`} className="overflow-x-auto rounded-lg border">
         <div role="rowgroup">
           <div role="row" className="grid min-w-[760px] grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.15fr)] gap-3 border-b bg-muted/40 px-3 py-1.5 text-xs font-medium text-muted-foreground">
@@ -243,14 +287,18 @@ function SuggestControls({
   c,
   run,
   running,
+  sample,
   onStarted,
 }: {
   o: TeamOverview
   c: TeamCompare
   run: SuggestRun | null
   running: boolean
+  /** How the sandbox's replayable suggestion run was made (its fixture says), so it is never called recorded by mistake. */
+  sample: Sample | null
   onStarted: () => void
 }) {
+  const label = sampleRunLabel(sample)
   const { online } = useConnection()
   const demo = useAppState((s) => !!s.status?.demo)
   const [busy, setBusy] = useState(false)
@@ -281,9 +329,10 @@ function SuggestControls({
             size="sm"
             variant="outline"
             disabled={!online || busy || active}
-            onClick={() => go(() => api.demoTeamSuggest(c.workflow.id, c.item.id), "Replaying the recorded suggestions")}
+            title={`Replays the team learning agent's ${label}${sample?.made === "recorded" ? "" : ", written by hand"}: same tools and checks, no model`}
+            onClick={() => go(() => api.demoTeamSuggest(c.workflow.id, c.item.id), `Replaying the ${label}`)}
           >
-            <FlaskConical aria-hidden /> Run the recorded suggestions
+            <FlaskConical aria-hidden /> Replay the {label}
           </Button>
         )}
         <a

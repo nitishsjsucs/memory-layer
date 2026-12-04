@@ -6,6 +6,8 @@ import { href } from "@/lib/hooks"
 import { Pill, SectionLabel } from "@/components/bits"
 import { StepFrames } from "@/components/frames/step-frames"
 import { KIND, plural } from "./labels"
+import { staleProse } from "./markers"
+import { StaleTag } from "./stale-tag"
 import { VariableText } from "./variables"
 
 /** Why a step is not shared on its own, when the workflow otherwise is: its evidence is gone. */
@@ -17,6 +19,7 @@ function stepNote(s: Stage): string | null {
 
 export function StepsCard({ w, sharing }: { w: CatalogWorkflow; sharing?: Sharing | null }) {
   const why = w.textRemoved?.reason === "excluded" ? "an app or site you excluded" : "a time you forgot"
+  const stale = staleProse(w)
   return (
     <section aria-labelledby="wf-steps" className="rounded-xl border bg-card p-4 shadow-xs">
       <SectionLabel right={<span className="text-xs">{w.evidenceStatus === "supported-steps" ? "every step quotes your memory" : "some steps need confirming"}</span>}>
@@ -31,6 +34,7 @@ export function StepsCard({ w, sharing }: { w: CatalogWorkflow; sharing?: Sharin
             last={i === w.stages.length - 1}
             shared={sharing?.steps?.[i]}
             renamed={w.textRemoved?.renamed.includes(`stages[${i}].name`) ? why : null}
+            stale={stale && s.userEdited !== true ? stale : null}
             frames={<StepFrames w={w} stage={s} index={i} />}
           />
         ))}
@@ -50,6 +54,7 @@ function StageRow({
   last,
   shared,
   renamed,
+  stale,
   frames,
 }: {
   s: Stage
@@ -59,6 +64,8 @@ function StageRow({
   shared?: boolean
   /** Its name was replaced with "Step N" because the name repeated a detail found only in this. */
   renamed: string | null
+  /** Why its description may be out of date (the agents have not rewritten it yet), or null. */
+  stale: string | null
   /** The screenshots behind this step's evidence (owner only), shown while the step is open. */
   frames?: ReactNode
 }) {
@@ -93,6 +100,7 @@ function StageRow({
         </button>
         <p className="mt-0.5 pl-5 text-[12.5px] text-muted-foreground">
           <VariableText text={s.description} field={`stages[${n - 1}].description`} />
+          {stale && s.description && <StaleTag why={stale} />}
         </p>
         {stepNote(s) && <p className="mt-0.5 pl-5 text-xs text-warn-fg">{stepNote(s)}</p>}
         {renamed && (
