@@ -67,7 +67,7 @@ Without capture running, serve the sample day on the real contract: `uv run memo
 | `memoryd search "webhook"` | search your own memory (you are the owner; unscoped) |
 | `memoryd lens cursor coding_help "webhook"` | what an agent would get, as a dry run with no receipt |
 | `memoryd consent list` / `approve <id> --for 1h` / `deny <id>` / `revoke <id>` | answer agents' requests (`once`, `1h`, `today`, `7d`) |
-| `memoryd forget --last 15m` (or `--from … --to …`) | permanently delete a time range from the index and the capture service; it is never re-imported, and a receipt records the range and counts |
+| `memoryd forget --last 15m` (or `--from … --to …`) | permanently delete a time range from the index and the capture service; it is never re-imported, and a receipt records the range and counts. A running memoryd does it (the command asks it over the Control API and says so); only when none answers does the command do it itself |
 | `memoryd pause [--minutes 15]` / `memoryd resume` | deny every agent request, stop ingest, and stop the capture service's recording |
 | `memoryd receipts [--tail N] [--verify] [--export f.jsonl]` | read, verify or export the receipt chain |
 | `memoryd service install` / `uninstall` / `status` | start `memoryd` and the capture service at login (macOS LaunchAgents, logs in `~/.memorylayer/logs`); `--dry-run` shows the files |
@@ -108,7 +108,16 @@ Ingest (`memoryd/ingest.py`) pulls from the capture service's search API with on
 ocr, accessibility, audio and input. Apps, windows and sites in `ingest.exclude` (password managers, webmail, banks)
 are never recorded, because `capture/run.sh` passes them to the capture service. Ingest re-checks them anyway and drops any match.
 They are purged if a new rule matches what is already stored. Keys and card numbers (`ingest.redact`) are
-masked before storage.
+masked before storage, in the text, window title, URL and speaker alike. URLs are stored without credentials, query
+values or fragment (the parameter names stay: workflow discovery tells pages apart by them). An index written by an
+older memoryd is masked the same way once, on the first start.
+
+Forget, retention and an exclusion purge delete down to the bytes: deleted rows are zeroed in place
+(`secure_delete`), the full-text index drops their terms at once (FTS5 `secure-delete`, or one merge for a big purge),
+and the write-ahead log is truncated afterwards, so the text cannot be read back from `memory.sqlite`, `-wal` or
+`-shm`. The data folder is private: folders 0700, files 0600 (fixed on every start, also for older installs; the
+capture service's own `capture/` folder is made 0700 but its files are its own). The ledger commits with
+`synchronous=FULL`, so a receipt survives a power cut once its answer has gone out.
 
 The capture service grabs a window every few seconds, so most grabs repeat the last one. A grab that shares at least
 90% of its words (`ingest.merge_similarity`) with the same app and window's moment from the previous 10 minutes is
@@ -138,7 +147,7 @@ specified in [docs/control-api.md](docs/control-api.md); it uses a per-start tok
 memoryd/
   capture.py      capture service search client (the pinned contract)
   ingest.py       time cursors, exclusion re-check, redaction before storage
-  index.py        memory.sqlite: moments, chunks, FTS5; scoped and owner search; lens overlay
+  index.py        memory.sqlite: moments, chunks, FTS5; scoped and owner search; lens overlay; scrub and upgrade
   scope.py        grant → SQL WHERE (and the Python oracle)
   retrieval.py    IndexRetriever (Phase 1) and CapturePostFilter (Phase 0 baseline)
   gate.py         decisions, minimisation, receipts, my_access, lens, the workflow tools

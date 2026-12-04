@@ -315,13 +315,50 @@ def cmd_consent(args) -> int:
     return 0
 
 
+def _forget_via_daemon(s, start, end) -> tuple[str, dict | str | None]:
+    """Ask the memoryd that serves this data folder to forget, through its Control API.
+
+    The daemon must do it when it runs: it stops its workflow agents first, its in-memory state cannot write the range
+    back afterwards, and its locks are the ones that matter. Returns ("daemon", result) when it did, ("none", None)
+    when nothing answers on its port, and ("refused", message) when something answered but did not do it (then this
+    command must not forget on its own either, or the two would race).
+    """
+    import httpx
+
+    url = f"http://{s.host}:{s.port}/v1/forget"
+    tok = s.console_token_path
+    token = tok.read_text(encoding="utf-8").strip() if tok.exists() else ""
+    try:
+        r = httpx.post(url, json={"from": start.isoformat(), "to": end.isoformat()},
+                       headers={"Authorization": f"Bearer {token}"}, timeout=httpx.Timeout(600.0, connect=3.0))
+    except httpx.ConnectError:
+        return "none", None
+    except httpx.TimeoutException:
+        return "refused", (f"memoryd at {url} did not answer in time; it may still be forgetting. "
+                           "Check the receipts (`memoryd receipts`) before running this again.")
+    except httpx.HTTPError as e:
+        return "refused", f"could not reach memoryd at {url}: {e}"
+    if r.status_code == 200:
+        return "daemon", r.json()
+    if r.status_code == 401:
+        return "refused", (f"a memoryd answers on {s.host}:{s.port} but does not accept the console token in {tok}, so it "
+                           "serves another data folder (the sandbox?). Stop it, or set MEMORYLAYER_PORT to the port of "
+                           f"the memoryd that uses {s.home}.")
+    try:
+        err = r.json().get("error")
+    except ValueError:
+        err = r.text[:200]
+    return "refused", f"memoryd refused the forget ({r.status_code}): {err}"
+
+
 def cmd_forget(args) -> int:
-    from datetime import timedelta
+    from dataclasses import replace
+    from datetime import datetime, timedelta, timezone
 
     from .capture import parse_ts
 
-    rt = _rt()
-    now = rt.clock()
+    s = load_settings()
+    now = datetime.now(timezone.utc)
     if args.last:
         unit = args.last[-1]
         n = int(args.last[:-1])
@@ -341,9 +378,18 @@ def cmd_forget(args) -> int:
         if answer.strip().lower() not in ("y", "yes"):
             print("Nothing deleted.")
             return 1
-    out = rt.forget(start, end)
+    how, out = _forget_via_daemon(s, start, end)
+    if how == "refused":
+        print(f"Nothing deleted: {out}", file=sys.stderr)
+        return 1
+    if how == "none":  # no memoryd running: nothing else holds the data, so this process does it
+        out = _rt(replace(s, search="keyword")).forget(start, end)  # keyword: Forget needs no embedding model
     cap = out["capture"] if out["capture"] is not None else f"not deleted ({out['capture_error']}); ingest will skip this range"
     print(f"Forgot {out['index']['moments']} moments from the index; capture service: {cap}. Receipt #{out['receipt_id']}.")
+    if out["index"].get("scrubbed") is False:
+        print("The deleted text is still in the index's write-ahead log; memoryd removes it on its next ingest pass.")
+    print(f"Done by the running memoryd at {s.host}:{s.port}." if how == "daemon"
+          else "No memoryd was running, so this command did it itself.")
     return 0
 
 
@@ -594,6 +640,9 @@ def main(argv: list[str] | None = None) -> int:
     sp.set_defaults(fn=cmd_stats)
 
     args = p.parse_args(argv)
+    from .files import private_umask
+
+    private_umask()  # before any command creates a file: nothing memoryd writes is readable by other accounts
     return args.fn(args)
 
 

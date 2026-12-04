@@ -34,6 +34,7 @@ class Retrieved:
     hits: list[Candidate]  # in scope, best first, one per moment
     withheld: Counter = field(default_factory=Counter)  # matches outside the scope, by first failed rule (owner-facing)
     mode: str = ""
+    withheld_capped: bool = False  # the index stopped counting at its cap: the withheld count means "at least"
 
 
 class RetrievalError(RuntimeError):
@@ -81,7 +82,7 @@ class IndexRetriever:
                     vec = []
             if not kw and not vec and not fts:
                 kw = self.index.scoped_search(scope, None, limit=pool)  # no usable words: most recent in scope
-            withheld = self.index.withheld(scope, fts) if fts else Counter()
+            withheld = self.index.withheld(scope, fts) if fts else Counter()  # within the time window, capped
         except sqlite3.Error as e:
             raise RetrievalError("memory_unavailable", f"index error: {e}") from e
 
@@ -100,7 +101,7 @@ class IndexRetriever:
                 best.setdefault(mid, h)
         order = sorted(scores, key=lambda m: (-scores[m], -best[m].stored.moment.ts.timestamp()))
         out = [Candidate(best[m].stored.moment, best[m].text, scores[m], m) for m in order[:want]]
-        return Retrieved(out, withheld, self.mode)
+        return Retrieved(out, withheld, self.mode, bool(getattr(withheld, "capped", False)))
 
 
 class CapturePostFilter:
