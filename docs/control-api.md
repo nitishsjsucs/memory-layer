@@ -299,8 +299,9 @@ ingest pass, in the main file, every saved version, the backup and the agents' w
   - every agent-written string left in every record (title, description, trigger, outcome, step names and descriptions,
     step details, timing summaries, bottlenecks, `people`, `teams`) is checked for distinctive tokens: identifiers
     (anything with a digit, or a capitalized word of 4 or more letters) taken from the removed quotes and, for Forget,
-    from the text, window titles and URLs of every moment in the range, that the record does not still have from a
-    moment it cites or a quote it keeps. A list item or step detail holding one is removed, an optional text is
+    from the text, window titles and URLs of every moment in the range, that no moment memory still holds (outside
+    the range) and no quote that stays contains. Only what the removed moments alone held goes: a word memory still
+    holds elsewhere is not forgotten content. A list item or step detail holding one is removed, an optional text is
     blanked, and a required name is replaced: the title by `Untitled workflow`, a step name by `Step <n>`. Draft
     payloads that repeat one are emptied like drafts that cite a removed moment.
   - the record gets `textRemoved: {"at", "reason": "forget|excluded", "fields": ["description", "variations",

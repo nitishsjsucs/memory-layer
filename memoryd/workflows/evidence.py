@@ -157,9 +157,6 @@ class Sources:
     def exists(self, timestamp, app) -> bool:
         return bool(at_second(self.index, timestamp, app))
 
-    def at(self, timestamp, app) -> list[Moment]:
-        return at_second(self.index, timestamp, app)
-
     def doomed(self, start: datetime, end: datetime, wanted: set[str]) -> tuple[set[str], set[str]]:
         """What Forget of [start, end] is about to delete, read before the index deletes it: the refs (merged aliases
         included) and those of `wanted` (tokens the agents' text holds) that the moments' text, window titles and URLs
@@ -179,6 +176,36 @@ class Sources:
         refs |= {r[0] for r in conn.execute("SELECT mr.ref FROM merged_refs mr JOIN moments m ON m.id = mr.moment_id "
                                             "WHERE m.ts <= ? AND coalesce(m.last_ts, m.ts) >= ?", span)}
         return refs, tokens
+
+    HOLDS_SCAN = 2000  # full-text matches confirmed per token before it counts as not held (removing is the safe side)
+
+    def holds(self, tokens: set[str], span: tuple[datetime, datetime] | None = None) -> set[str]:
+        """Which of `tokens` (pieces, as distinctive.py makes them) some moment the index still holds contains, leaving
+        out the moments Forget of `span` is about to delete (delete_range's overlap rule). One full-text phrase lookup
+        per token, each match confirmed on the moment's own text, window title and URL; nothing else is loaded. A
+        token held only in a URL path (the full-text index has the site, not the path) counts as not held."""
+        import re
+
+        from ..db import to_us
+        from .distinctive import vocabulary
+
+        conn = self.index.db.conn()
+        sql = ("SELECT m.text, m.window, m.url FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid "
+               "JOIN moments m ON m.id = c.moment_id WHERE chunks_fts MATCH ?")
+        tail: list = []
+        if span:
+            sql += " AND NOT (m.ts <= ? AND coalesce(m.last_ts, m.ts) >= ?)"
+            tail = [to_us(span[1]), to_us(span[0])]
+        out: set[str] = set()
+        for t in tokens:
+            terms = re.findall(r"[0-9a-z]+", t)  # how the full-text index splits it: "v1.4.7" -> v1 4 7, "#4801" -> 4801
+            if not terms:
+                continue
+            for text, window, url in conn.execute(sql + " LIMIT ?", ['"' + " ".join(terms) + '"', *tail, self.HOLDS_SCAN]):
+                if t in vocabulary((text, window, url)):
+                    out.add(t)
+                    break
+        return out
 
 
 class Resolver:

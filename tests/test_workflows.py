@@ -807,9 +807,16 @@ def test_forgetting_a_day_leaves_none_of_its_specifics_in_the_agents_prose(tmp_p
     day_only = inside - outside
     assert {"#4801", "$129.00", "v1.4.7"} <= day_only
     assert {"catalog.json", "catalog.backup.json"} <= leaks(rt, *day_only).keys()  # in variations and descriptions
+    refund = next(w for w in rt.catalog.workflows() if w["title"] == "Handle a customer refund request")
+    prose = (refund["description"], [(s["name"], s["description"]) for s in refund["stages"]])
 
     rt.forget(start, end)
     assert leaks(rt, *day_only) == {}
+    # words memory still holds on other days ("Orbit Admin", "Reply") are not forgotten content: that prose stays
+    after = rt.catalog.get(refund["id"])
+    assert (after["description"], [(s["name"], s["description"]) for s in after["stages"]]) == prose
+    assert after["textRemoved"]["renamed"] == [] and not any("description" in f for f in after["textRemoved"]["fields"])
+    assert after["variations"] == [] and after["reviewStatus"] == "unreviewed"  # it lost cited moments: R1 still applies
     ship = next(w for w in rt.catalog.workflows() if w["title"] == "Ship an orbit-api release to production")
     removed = ship["textRemoved"]
     assert removed["reason"] == "forget" and {"description", "variations", "handoffs"} <= set(removed["fields"])

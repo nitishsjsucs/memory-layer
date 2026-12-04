@@ -22,8 +22,10 @@ When cited moments leave the index (memoryd/stores.py):
     questions (the workflow's and each step's) and the agents' limitations. Notes memoryd itself added stay.
   - every agent-written string left, in every record, is checked for distinctive tokens (distinctive.py): identifiers
     from the removed quotes and, for Forget, from the text, window titles and URLs of every moment in the range, that
-    the record cannot also have from a moment it still cites or a quote it keeps. A list item or step detail holding
-    one is removed, an optional text is blanked, and a required name is replaced ("Untitled workflow", "Step 2"), with
+    no moment the index still holds (outside the range) and no quote that stays contains. Forget promises that what
+    was only in the forgotten moments is gone; a word the owner's memory still holds elsewhere is not forgotten
+    content, and blanking it would protect nothing and damage the workflow. A list item or step detail holding one is
+    removed, an optional text is blanked, and a required name is replaced ("Untitled workflow", "Step 2"), with
     `textRemoved` recording which fields and why, so the console can say so.
   The owner's own words are never touched: fields the owner edited (userEdits, edited steps and details),
   userCorrection, the review note, and the profile.
@@ -444,11 +446,11 @@ def _agent_text(w: dict):
         yield from (p.get("text") for p in s.get("procedure") or [] if not p.get("userEdited"))
 
 
-def _strip(w: dict, rm: Removal, lost: bool, standing: Callable[[dict, set[str]], set[str]]) -> dict | None:
+def _strip(w: dict, rm: Removal, lost: bool, standing: Callable[[set[str]], set[str]]) -> dict | None:
     """Take what the agents' text repeats from removed moments out of one record (see the module docstring).
 
-    `lost`: the record lost a cited moment, so its uncited observations go whole. `standing(w, tokens)`: the tokens the
-    record still has from a moment it cites or a quote it keeps. Returns what changed (field paths, no content) or None.
+    `lost`: the record lost a cited moment, so its uncited observations go whole. `standing(tokens)`: the tokens memory
+    still holds after the removal. Returns what changed (field paths, no content) or None.
     """
     if not rm.scrubs_prose:
         return None
@@ -474,7 +476,7 @@ def _strip(w: dict, rm: Removal, lost: bool, standing: Callable[[dict, set[str]]
                 s["openQuestions"] = mine
                 fields.add(f"stages[{i}].openQuestions")
     hits = set().union(*(found(t, rm.tokens) for t in _agent_text(w) if isinstance(t, str))) if rm.tokens else set()
-    gone = hits - standing(w, hits) if hits else set()
+    gone = hits - standing(hits) if hits else set()
     if gone:
         owner = w.get("userEdits") or {}
 
@@ -525,17 +527,17 @@ def _strip(w: dict, rm: Removal, lost: bool, standing: Callable[[dict, set[str]]
     return {"reason": rm.reason, "fields": sorted(fields), "renamed": renamed, "prose": bool(gone)}
 
 
-def _scrub_workspace(ws: dict, rm: Removal, read: Callable[[str, str], list] | None = None) -> tuple[int, int]:
-    """Drafts citing removed moments, or repeating what they said (_repeats), lose their payload (an open one is
+def _scrub_workspace(ws: dict, rm: Removal, standing: Callable[[set[str]], set[str]] | None = None) -> tuple[int, int]:
+    """Drafts citing removed moments, or repeating what only they said (_repeats), lose their payload (an open one is
     closed), with the notes on them. Uncited notes go whenever they could hold what was removed (Removal.note_gone).
-    `read(timestamp, app)`: the moments a draft citation names. Returns (drafts, notes) changed."""
+    `standing`: as for _strip. Returns (drafts, notes) changed."""
     cycle = ws.get("cycle") or {}
     since = cycle.get("start")
     drafts = notes = 0
     for d in (ws.get("drafts") or {}).values():
         payload = d.get("payload")
         hit = (any(rm.citation_gone(c) for c in _citations(payload)) or (rm.reason == "forget" and _mentions(payload, rm))
-               or _repeats(payload, rm, read))
+               or _repeats(payload, rm, standing))
         if hit:
             if d.get("status") == "open":  # an open draft cannot continue without its evidence
                 d["status"] = "rejected"
@@ -586,23 +588,12 @@ def _prose(v):
         yield v
 
 
-def _repeats(payload, rm: Removal, read: Callable[[str, str], list] | None) -> bool:
-    """A draft's text repeats a removed specific (the same distinctive-token test as _strip, against the draft's own
-    quotes and the moments its citations still name)."""
+def _repeats(payload, rm: Removal, standing: Callable[[set[str]], set[str]] | None) -> bool:
+    """A draft's text repeats a specific only the removed moments held (the same test as _strip)."""
     if not (payload and rm.scrubs_prose and rm.tokens):
         return False
     hits = set().union(*(found(t, rm.tokens) for t in _prose(payload)))
-    if not hits:
-        return False
-    cites = list(_citations(payload))
-    kept = hits & vocabulary(c.get("quote") for c in cites)
-    for c in cites:
-        if kept >= hits or read is None:
-            break
-        for m in read(c.get("timestamp"), c.get("app")):
-            if m.ref not in rm.doomed:
-                kept |= hits & vocabulary((m.text, m.window, m.url))
-    return bool(hits - kept)
+    return bool(hits - (standing(hits) if standing is not None else set()))
 
 
 def _mentions(value, rm: Removal) -> bool:
@@ -1093,18 +1084,17 @@ class WorkflowCatalog:
                 moments = self.sources.moments(set().union(*(cited_refs(r) for r in records)))
                 rm.live, rm.sources = set(moments) - rm.doomed, self.sources
             gone = {id(r): _scrub(r, rm) for r in records}
-            seen: dict[str, set[str]] = {}
+            quoted_words = vocabulary(q for r in records for q in _quotes(r))  # every quote that stays
+            held: dict[str, bool] = {}
 
-            def standing(rec: dict, tokens: set[str]) -> set[str]:
-                kept = tokens & vocabulary(_quotes(rec))
-                for ref in cited_refs(rec):
-                    if kept >= tokens:
-                        break
-                    if ref not in seen:
-                        m = moments.get(ref)
-                        seen[ref] = vocabulary((m.text, m.window, m.url)) if m is not None else set()
-                    kept |= tokens & seen[ref]
-                return kept
+            def standing(tokens: set[str]) -> set[str]:
+                """The tokens memory still holds after this pass: in a quote that stays, or in a moment the index keeps
+                (for Forget, outside the range). Each token is looked up once per pass."""
+                ask = {t for t in tokens if t not in held and t not in quoted_words}
+                if ask:
+                    yes = self.sources.holds(ask, rm.span) if self.sources is not None else set()
+                    held.update({t: t in yes for t in ask})
+                return {t for t in tokens if t in quoted_words or held.get(t)}
 
             stripped = {id(r): _strip(r, rm, bool(gone[id(r)][REMOVED]), standing) for r in records}
 
@@ -1141,7 +1131,7 @@ class WorkflowCatalog:
                 w["rank"] = i + 1
             cat["workflows"] = kept_wfs
             ws = wsm.state(cat)
-            drafts, notes = _scrub_workspace(ws, rm, self.sources.at if self.sources is not None else None)
+            drafts, notes = _scrub_workspace(ws, rm, standing)
             changed = bool(touched or versions_changed or drafts or notes)
             if changed:
                 c = ws.get("cycle") or {}
