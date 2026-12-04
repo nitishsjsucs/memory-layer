@@ -43,7 +43,7 @@ export function Pill({
     <span
       title={title}
       className={cn(
-        "inline-flex h-5 shrink-0 items-center gap-1.5 rounded-full border px-2 text-[11px] leading-none font-medium whitespace-nowrap",
+        "inline-flex h-5 shrink-0 items-center gap-1.5 rounded-full border px-2 text-xs leading-none font-medium whitespace-nowrap",
         TONE[tone],
         className,
       )}
@@ -86,7 +86,7 @@ export function ReasonChip({ reason, count, className }: { reason: string; count
   return (
     <span
       className={cn(
-        "hatch inline-flex h-5 shrink-0 items-center gap-1 rounded-full border border-dashed border-muted-foreground/50 bg-muted/60 px-2 text-[11px] leading-none whitespace-nowrap text-muted-foreground",
+        "hatch inline-flex h-5 shrink-0 items-center gap-1 rounded-full border border-dashed border-muted-foreground/50 bg-muted/60 px-2 text-xs leading-none whitespace-nowrap text-muted-foreground",
         className,
       )}
     >
@@ -102,7 +102,7 @@ export function AgentAvatar({ name, className, revoked }: { name: string; classN
   return (
     <span
       className={cn(
-        "grid size-7 shrink-0 place-items-center rounded-md border bg-muted text-[10.5px] font-semibold tracking-tight text-foreground",
+        "grid size-7 shrink-0 place-items-center rounded-md border bg-muted text-xs font-semibold tracking-tight text-foreground",
         revoked && "text-muted-foreground line-through",
         className,
       )}
@@ -132,13 +132,8 @@ export function SourceIcon({ source, className }: { source: Source; className?: 
 
 export function StatusDot({ tone, pulse, className }: { tone: Tone; pulse?: boolean; className?: string }) {
   return (
-    <span className={cn("relative inline-flex size-2 shrink-0", className)}>
-      {pulse && (
-        <span
-          className={cn("absolute inset-0 rounded-full opacity-60", DOT[tone])}
-          style={{ animation: "ml-ping 1.8s cubic-bezier(0,0,.2,1) infinite" }}
-        />
-      )}
+    <span className={cn("relative inline-flex size-2 shrink-0", className)} aria-hidden>
+      {pulse && <span className={cn("ml-ping absolute inset-0 rounded-full opacity-60", DOT[tone])} />}
       <span className={cn("relative inline-flex size-2 rounded-full", DOT[tone])} />
     </span>
   )
@@ -150,29 +145,33 @@ export function EmptyState({
   icon: Icon,
   title,
   children,
+  action,
   className,
 }: {
   icon?: LucideIcon
   title: string
   children?: ReactNode
+  /** A button that resolves the empty state (e.g. start something). */
+  action?: ReactNode
   className?: string
 }) {
   return (
     <div className={cn("flex flex-col items-center justify-center gap-1.5 px-6 py-10 text-center", className)}>
       {Icon && (
         <span className="mb-1 grid size-9 place-items-center rounded-full border bg-muted/60">
-          <Icon className="size-4 text-muted-foreground" />
+          <Icon className="size-4 text-muted-foreground" aria-hidden />
         </span>
       )}
       <p className="text-[13px] font-medium">{title}</p>
       {children && <div className="max-w-sm text-xs text-muted-foreground">{children}</div>}
+      {action && <div className="mt-2">{action}</div>}
     </div>
   )
 }
 
 export function SectionLabel({ children, className, right }: { children: ReactNode; className?: string; right?: ReactNode }) {
   return (
-    <div className={cn("flex items-center gap-2 text-[11px] font-medium tracking-wide text-muted-foreground uppercase", className)}>
+    <div className={cn("flex items-center gap-2 text-xs font-medium tracking-wide text-muted-foreground uppercase", className)}>
       <span>{children}</span>
       {right && <span className="ml-auto normal-case tracking-normal">{right}</span>}
     </div>
@@ -191,7 +190,18 @@ export function PageHeader({ title, description, actions }: { title: string; des
   )
 }
 
-export function CopyButton({ text, label = "Copy", className }: { text: string; label?: string; className?: string }) {
+export function CopyButton({
+  text,
+  label = "Copy",
+  ariaLabel,
+  className,
+}: {
+  text: string
+  label?: string
+  /** What is copied, for screen readers when the visible label is just "Copy". */
+  ariaLabel?: string
+  className?: string
+}) {
   const [done, setDone] = useState(false)
   return (
     <Button
@@ -199,6 +209,7 @@ export function CopyButton({ text, label = "Copy", className }: { text: string; 
       variant="outline"
       size="xs"
       className={className}
+      aria-label={ariaLabel ? (done ? `Copied: ${ariaLabel.replace(/^Copy /, "")}` : ariaLabel) : undefined}
       onClick={async () => {
         try {
           await navigator.clipboard.writeText(text)

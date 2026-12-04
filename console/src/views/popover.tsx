@@ -1,13 +1,14 @@
 import { useState } from "react"
 import { ArrowUpRight, Inbox, ReceiptText } from "lucide-react"
 import { api, TRANSPORT, type Receipt } from "@/lib/api"
-import { useAppData } from "@/lib/app-data"
+import { useConnection, usePending } from "@/lib/app-data"
 import { useAsync } from "@/lib/hooks"
 import { openConsole } from "@/lib/tauri"
 import { Button } from "@/components/ui/button"
 import { EmptyState, SectionLabel } from "@/components/bits"
 import { ConsentCard } from "@/components/consent-card"
 import { CompactReceipt, ReceiptSheet } from "@/components/receipt-detail"
+import { ErrorBlock, LoadingRows, StaleNote } from "@/components/states"
 import { ConnectionBanner, PauseControl, StatusLine } from "@/components/status"
 import { Logo } from "@/components/logo"
 
@@ -29,17 +30,19 @@ export function PopoverView() {
 }
 
 function Popover() {
-  const { status, pending, error } = useAppData()
+  const { online, error } = useConnection()
+  const pending = usePending()
   const [open, setOpen] = useState<Receipt | null>(null)
-  const receipts = useAsync(() => api.receipts({ limit: 5 }), [status?.receipts], { enabled: !!status && !error })
+  const receipts = useAsync(() => api.receipts({ limit: 5 }).then((d) => d.receipts), [], { enabled: online, refreshOn: ["receipt"] })
+  const waiting = pending.data ?? []
 
   return (
     <div className="flex h-full flex-col">
       <header className="flex items-center gap-2.5 border-b px-3 py-2.5">
         <Logo className="size-7" />
         <div className="min-w-0 flex-1">
-          <p className="text-[13px] leading-tight font-semibold">Memory Layer</p>
-          <StatusLine className="text-[11.5px]" />
+          <h1 className="text-[13px] leading-tight font-semibold">Memory Layer</h1>
+          <StatusLine className="text-xs" />
         </div>
         <PauseControl size="xs" />
       </header>
@@ -47,35 +50,45 @@ function Popover() {
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
         <ConnectionBanner compact />
 
-        {pending.length > 0 && (
-          <section className="space-y-2">
-            <SectionLabel right={<span className="text-warn-fg">{pending.length} waiting</span>}>Needs you</SectionLabel>
-            {pending.map((c) => (
+        {waiting.length > 0 && (
+          <section className="space-y-2" aria-label="Needs you">
+            <SectionLabel right={<span className="text-warn-fg">{waiting.length} waiting</span>}>Needs you</SectionLabel>
+            <StaleNote state={pending} />
+            {waiting.map((c) => (
               <ConsentCard key={c.id} consent={c} compact />
             ))}
           </section>
         )}
 
-        {!error && status && pending.length === 0 && (
+        {online && pending.error && !pending.data && (
+          <ErrorBlock title="Couldn't load consent requests" error={pending.error} className="py-4" />
+        )}
+
+        {online && pending.data && waiting.length === 0 && (
           <div className="flex items-center gap-2 rounded-lg border border-dashed px-3 py-2.5 text-xs text-muted-foreground">
-            <Inbox className="size-3.5" />
+            <Inbox className="size-3.5" aria-hidden />
             No agent is waiting for you.
           </div>
         )}
 
         {!error && (
-          <section className="space-y-1">
-            <SectionLabel>Latest receipts</SectionLabel>
-            {receipts.data && receipts.data.receipts.length === 0 && (
+          <section className="space-y-1" aria-label="Latest receipts">
+            <SectionLabel right={<StaleNote state={receipts} />}>Latest receipts</SectionLabel>
+            {receipts.loading && !receipts.data ? (
+              <LoadingRows rows={3} className="p-0" label="Loading receipts" />
+            ) : receipts.error && !receipts.data ? (
+              <ErrorBlock title="Couldn't load receipts" error={receipts.error} onRetry={receipts.reload} className="py-4" />
+            ) : receipts.data?.length === 0 ? (
               <EmptyState icon={ReceiptText} title="No receipts yet" className="py-5">
                 Every agent request will leave one here.
               </EmptyState>
+            ) : (
+              <div className="-mx-1">
+                {receipts.data?.map((r) => (
+                  <CompactReceipt key={r.seq} r={r} onClick={() => setOpen(r)} />
+                ))}
+              </div>
             )}
-            <div className="-mx-1">
-              {receipts.data?.receipts.slice(0, 5).map((r) => (
-                <CompactReceipt key={r.seq} r={r} onClick={() => setOpen(r)} />
-              ))}
-            </div>
           </section>
         )}
       </div>
