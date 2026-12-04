@@ -188,6 +188,8 @@ class Routines:
         from ..tools import describe_call
 
         stop = stop or threading.Event()
+        if self._closed:  # memoryd is shutting down: the run is recorded as stopped and nothing is launched
+            stop.set()
         driver = driver or self.driver_factory()
         model = model or self.model_for(routine.switch)
         rec = self.log.begin(routine.id, trigger=trigger, driver=driver.name, model=None if driver.name == "replay" else model,

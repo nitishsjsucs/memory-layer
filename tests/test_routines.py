@@ -8,7 +8,6 @@ Each test then checks the process table, the temp folder and the run's token. Th
 import dataclasses
 import json
 import os
-import signal
 import subprocess
 import sys
 import threading
@@ -28,7 +27,6 @@ from memoryd.server import build_app
 from memoryd.tools import REGISTRY
 from memoryd.workflows.agents import system_prompt
 
-from .conftest import NOW
 from .test_workflows import ScriptedDriver, at, make_rt
 
 PURPOSES = load_policy(REPO_ROOT / "policy" / "policy.yaml").purposes

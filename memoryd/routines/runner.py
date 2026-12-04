@@ -128,6 +128,8 @@ def run(routine: Routine, kickoff: str, *, clients, mcp_url: str, model: str | N
     if problem:
         return RunResult(routine.id, "failed", error=problem)
     stop = stop or threading.Event()
+    if stop.is_set():  # stopped before it started (a shutdown, a switch turned off): nothing is launched
+        return RunResult(routine.id, "stopped")
     calls: list[dict] = []
 
     def _call(tool: str, args: dict) -> None:

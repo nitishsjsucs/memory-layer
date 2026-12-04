@@ -96,8 +96,9 @@ restarts the recording it stopped itself. Audio devices can take a couple of sec
   - stars inside the range are removed;
   - the agents' notes and research notes that could cover the range are replaced or dropped (`notes`);
   - skill drafts and guides built from a changed workflow are deleted (`skill_drafts`); skills already installed into an agent's folder are left alone;
-  - search queries, draft titles and closing notes are scrubbed from the agents' last-run log (`agent_log`).
-  - A running agent update is stopped first, and can be resumed.
+  - search queries, draft titles and closing notes are scrubbed from the routines' log, every routine's runs and the
+    workflow cycle (`agent_log`; when only the routines store found something, `stores.routines`).
+  - Every running routine is stopped first (a running agent update can be resumed).
 
 `GET /v1/forget/preview?from=…Z&to=…Z` (or `?last_minutes=60`) → what that Forget would remove, without removing
 anything or writing a receipt:
@@ -146,7 +147,8 @@ The token is returned once. Calling it again for an existing id rotates the toke
 
 memoryd registers its own agents (the four workflow agents today) as ordinary clients under reserved ids: every id
 starting with `workflow_` (`memoryd/own_agents.py` holds the rule; a new internal agent takes an id under a reserved
-prefix). They are `"kind": "memory_layer"` in `/v1/agents`, left out of `agents` in `/v1/status` and of Home, and an
+prefix). They are `"kind": "memory_layer"` in `/v1/agents` (with `"status": "revoked"` between runs: each run mints its
+own token and revokes it when it ends), left out of `agents` in `/v1/status` and of Home, and an
 outside agent cannot be connected under a reserved id or as `owner` (400). Receipts of the owner's own actions (Forget,
 drafting) have `client_id: "owner"`.
 
@@ -365,7 +367,11 @@ text, quote, timestamp, app, ref}`, `evidence[]`, `openQuestions`, `observedDays
   "ready", "drafts": [{"id", "status", "assignee", "title", "history", "rejections", "workflowId"}]}`. Activity labels
   never contain memory content.
 - `POST /v1/workflows/agents/run`, `/stop`, `/settings` `{"enabled"?, "model"?: sonnet|opus|haiku, "schedule_hours"?}`.
-  Turning updates off revokes the four agents' tokens.
+  Turning updates off stops a running cycle and revokes the four agents' tokens. `run` while another routine holds
+  the model slot is a 400 naming it (see [Routines](#routines-memory-layers-own-agents)).
+- The four agents are routines of the group `workflows`: `enabled`, `model` and `schedule_hours` are that group's
+  switch, model and schedule (`every <n>h`), stored once in `routines/settings.json`; `run` is the group's last cycle,
+  kept in the routines' log (`routines/runs.json`, which replaced `workflows/last-run.json`).
 - Sandbox only: `POST /v1/demo/workflows/replay` `{"pace"}` replays the recorded run; `POST /v1/demo/workflows/record`
   `{"model"}` runs the real agents from an empty catalog and records it (`memoryd workflows record`).
 
@@ -420,6 +426,100 @@ ingest pass, in the main file, every saved version, the backup and the agents' w
   stay. A reviewed workflow stays reviewed and released, marked `evidenceExpired`; its quality grade is recomputed. A
   step whose evidence has all expired is kept for the owner but not released, so a workflow whose every step expired
   has nothing left to release.
+
+## Routines (Memory Layer's own agents)
+
+A routine is one of Memory Layer's own agents, declared once in a markdown file and run one way (`memoryd/routines/`).
+The four workflow agents are routines today. Built-in routines ship in `memoryd/routines/builtin/<id>/routine.md`;
+routines the owner approved will live in `<home>/routines/<id>/routine.md`.
+
+`GET /v1/routines` returns everything the routines screen shows, so the screen needs no call per routine:
+
+```json
+{"routines": [
+  {"id": "workflow-discover", "name": "Workflow agent: Discover", "description": "…", "client_id": "workflow_discover",
+   "purpose": "workflow_mapping", "tools": ["activity_summary", "recent_activity", "search_memory", "workflow_workspace"],
+   "timeout_s": 900, "on_by_default": false, "group": "workflows", "origin": "builtin", "prompt_files": ["…"],
+   "switch": "workflows", "on": false, "model": "sonnet", "default_model": "sonnet",
+   "schedule": "every 24h", "default_schedule": "every 24h", "next_due": null,
+   "state": "idle", "group_running": false,
+   "last_run": {"id", "trigger", "state": "finished", "started_at", "finished_at", "calls": 13, "note": "…",
+                "cost": {"duration_ms", "duration_api_ms", "turns", "input_tokens", "output_tokens", "cache_read_tokens",
+                         "cache_write_tokens", "usd"}, "error": null, "model": "sonnet", "driver": "claude-code", "cycle": "…"},
+   "recent": [<the last 5 runs, newest first, in the same shape>]}],
+ "refused": [{"path", "id", "reason"}], "running": "workflows" | "<routine id>" | null, "paused": false, "models": {…}}
+```
+
+- `state`: `running` while a run of this routine is in progress, else `idle`. A run's `state` is `running`, then how it
+  ended: `finished`, `failed`, `timed_out` or `stopped`. `cost` holds only what Claude Code reported (none for replay
+  or scripted runs); `usd` is Claude Code's own estimate. `note` is the closing text, at most 400 characters.
+- `switch` is the key the owner's choice is stored under: the routine's id, or its group's name. A group (the four
+  workflow agents) is switched, scheduled and modelled as one; its runner decides which member goes next.
+- `refused` lists routine files that were not loaded, with the reason (an outside agent's client id, an unknown tool, a
+  tool its client may not call, an unknown purpose or field, a prompt file outside its folder). Nothing of a refused
+  file is loaded.
+- `running` is what holds the one model-using slot (see below).
+
+`GET /v1/routines/{id}` → the same, plus `prompt` (exactly what the model is sent as its system prompt) and `runs`
+(the last 10, newest first, each with `activity`: `[{"at", "label", "status": "running|error", "detail"?}]`). Labels name
+at most a search query or a draft title, in curly quotes; Forget turns them into their content-free form.
+
+`POST /v1/routines/{id}/start` → the routine's view. A grouped routine starts its group's cycle (for `workflows`, the
+same as `POST /v1/workflows/agents/run`). 400 while another run holds the slot, naming it. 404 for an unknown id.
+
+`POST /v1/routines/{id}/stop` → the view, once the run has ended (a grouped routine stops its group's cycle).
+
+`POST /v1/routines/{id}/switch` `{"on": true|false}` → the view. 400 unless `on` is a boolean.
+
+What the switch means, and how runs are queued:
+
+- **On** means the routine may run by itself on its schedule. A routine that is off runs only when the owner starts it.
+  A routine that is off by default stays off until the owner turns it on. **Off** stops what runs under the switch now
+  and revokes its clients' tokens.
+- **Tokens.** Every run mints its client's token for that run and revokes it when the run ends, however it ends. When
+  memoryd starts, every routine's client is revoked, so a run memoryd did not see to its end leaves no working token.
+- **One at a time.** A run that may use a model holds the one slot for its whole length (a group for its whole cycle).
+  There is no stored queue: once a minute the scheduler starts, among the switched-on routines and groups that are due,
+  the one started least recently, if the slot is free and memory is not paused. The others are still due a minute later.
+  An owner's start while the slot is taken is refused (400) rather than queued unseen.
+- **Events.** `routine` events signal every change: `{routine: <id>, state: running|finished|failed|timed_out|stopped}`
+  for a run, `{routine: <switch>, state: on|off}` for a switch, and `{routine: "workflows", state: <cycle state>}` when
+  the workflow cycle starts and ends. Read the details here.
+- **Forget.** The routines' log (`routines/runs.json`) is a registered store. Forget, and a new exclusion, keep every
+  record's shape but replace each label with its content-free form and drop closing notes and details; a new exclusion
+  also stops every running routine.
+- **Shutdown.** memoryd's shutdown stops every running routine and returns only once their processes are gone.
+
+### How a routine runs
+
+Claude Code (`claude`, or `MEMORYLAYER_CLAUDE`), headless, in its own process group and a private temp folder that is
+removed afterwards, with this command line:
+
+```
+claude -p <kickoff> --system-prompt <prompt> --model <model> --tools "" --mcp-config <temp>/mcp.json --strict-mcp-config
+  --allowedTools mcp__memory__<each of the routine's tools, comma-separated>
+  --disallowedTools mcp__memory__<every other tool memoryd lists for its client>
+  --permission-mode dontAsk --setting-sources "" --no-session-persistence --output-format stream-json --verbose
+```
+
+The environment drops every `MEMORYLAYER_*` variable and sets `ENABLE_CLAUDEAI_MCP_SERVERS=false` and
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. The run has a wall-clock limit (the routine's `timeout`) that fires
+even when the process is silent; stderr is always drained and its tail kept for the error. Stopping, a timeout and
+shutdown end the whole group: SIGTERM, then SIGKILL after 3 s.
+
+### Adding a routine
+
+1. Pick a client id under a reserved prefix (`own_agents.PREFIXES`; add a prefix there if none fits) and, if it must
+   read memory, give it a standing grant for its purpose in `policy/policy.yaml`. A tool restricted to some of
+   Memory Layer's own agents (`callers` in `memoryd/tools/`) must name the new client id too.
+2. Write `memoryd/routines/builtin/<id>/routine.md`: front matter `id` (the folder's name), `name`, `client_id`,
+   `purpose`, `tools`, `model` (sonnet, opus or haiku), `timeout` (seconds), `schedule` (`manual`, `daily`, `weekly`,
+   `every <n>m|h|d`), `on_by_default`, and optionally `description`, `kickoff` (`{now}` is replaced), `group`,
+   `prompt_files`. The body is the prompt. The format is documented in `memoryd/routines/declaration.py`.
+3. Start memoryd and read `GET /v1/routines`: the routine is listed, or `refused` says why.
+4. Test it with a scripted driver (`run(..., driver=...)` or `rt.routines.driver_factory`), never the real `claude`:
+   see `tests/test_routines.py`. One that sends memory-derived text to a model without tools uses `ask`, with the
+   receipt it writes before the model starts.
 
 ## Lens: see as an agent (dry run, no receipt)
 

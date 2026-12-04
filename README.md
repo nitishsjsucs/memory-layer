@@ -168,11 +168,13 @@ memoryd/
     workspace.py    shared drafts, handoffs, checkpoints and the discovery cycle (who may change what, and when)
     evidence.py     the server-side checks: citations resolved exactly, quotes matched, timing computed, quality graded
     catalog.py      catalog.json: atomic publish, stable ids, owner edits and corrections kept, history, forget
-    agents.py       runs the four agents (Claude Code headless, one MCP server: memoryd); record and replay
+    agents.py       the discovery cycle: which of the four agents runs next; record and replay
     prompts/        the agents' instructions
     release.py      what an outside agent may see of a workflow, by its own scope
     activity.py     work sessions and the activity overview the agents start from
     drafting.py     Markdown export, skill and guide drafts, skill install
+  routines/       Memory Layer's own agents: one file declares each (builtin/), one runner (Claude Code headless, its
+                  own process group), the switchboard and schedule, and their log; `ask` for one structured question
   consent.py      consent queue: pending → approved/denied, expiry, once, revoke
   receipts.py     hash-chained receipts table
   ledger.py       ledger.sqlite (receipts, consent, pause)
