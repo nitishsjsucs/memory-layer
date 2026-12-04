@@ -346,6 +346,34 @@ def register_control(mcp, rt, console_token: str) -> None:
     def workflow_agents_settings(request, body):
         return rt.agents.set_settings(**{k: body[k] for k in ("enabled", "model", "schedule_hours") if k in body})
 
+    # ---------------------------------------------------------------- routines: Memory Layer's own agents
+    @route("/v1/routines", ["GET"])
+    def routines(request, body):
+        """Every routine with its declaration, switch, schedule, state and last runs with cost: one call for the screen."""
+        return rt.routines.status()
+
+    @route("/v1/routines/{rid}", ["GET"])
+    def routine_one(request, body):
+        """One routine in full: its prompt and its last runs with their activity labels."""
+        return rt.routines.view(rt.routines.get(request.path_params["rid"]), full=True)
+
+    @route("/v1/routines/{rid}/start", ["POST"])
+    def routine_start(request, body):
+        return rt.routines.start(request.path_params["rid"], "manual")
+
+    @route("/v1/routines/{rid}/stop", ["POST"])
+    def routine_stop(request, body):
+        return rt.routines.stop(request.path_params["rid"])
+
+    @route("/v1/routines/{rid}/switch", ["POST"])
+    def routine_switch(request, body):
+        """The owner's on/off choice (a grouped routine switches its group). Off stops it and revokes its token."""
+        r = rt.routines.get(request.path_params["rid"])
+        if not isinstance(body.get("on"), bool):
+            raise ValueError("on must be true or false")
+        rt.routines.configure(r.switch, on=body["on"])
+        return rt.routines.view(r)
+
     @route("/v1/workflows/profile", ["GET", "POST"])
     def workflow_profile(request, body):
         return cat.set_profile(body.get("about", "")) if request.method == "POST" else cat.profile()
