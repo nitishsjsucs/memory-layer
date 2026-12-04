@@ -157,6 +157,29 @@ class Sources:
     def exists(self, timestamp, app) -> bool:
         return bool(at_second(self.index, timestamp, app))
 
+    def at(self, timestamp, app) -> list[Moment]:
+        return at_second(self.index, timestamp, app)
+
+    def doomed(self, start: datetime, end: datetime, wanted: set[str]) -> tuple[set[str], set[str]]:
+        """What Forget of [start, end] is about to delete, read before the index deletes it: the refs (merged aliases
+        included) and those of `wanted` (tokens the agents' text holds) that the moments' text, window titles and URLs
+        contain, so a long range costs no more memory than the catalog's own text. The workflows store runs before the
+        index for this. Same selection as MemoryIndex.delete_range: any moment whose span overlaps."""
+        from ..db import to_us
+        from .distinctive import identifiers
+
+        conn = self.index.db.conn()
+        span = (to_us(end), to_us(start))
+        refs: set[str] = set()
+        tokens: set[str] = set()
+        for ref, text, window, url in conn.execute(
+                "SELECT ref, text, window, url FROM moments WHERE ts <= ? AND coalesce(last_ts, ts) >= ?", span):
+            refs.add(ref)
+            tokens |= identifiers((text, window, url)) & wanted
+        refs |= {r[0] for r in conn.execute("SELECT mr.ref FROM merged_refs mr JOIN moments m ON m.id = mr.moment_id "
+                                            "WHERE m.ts <= ? AND coalesce(m.last_ts, m.ts) >= ?", span)}
+        return refs, tokens
+
 
 class Resolver:
     """Resolves citations against the index, inside one grant's scope and look-back. The recorder of record."""
@@ -321,6 +344,13 @@ def ordered_capture_sequence(stages: list[dict], proposed) -> list[dict]:
     return seq
 
 
+# Notes memoryd itself adds to a record (as opposed to what the agents wrote): catalog.py keeps these when it removes
+# the agents' uncited observations after a deletion.
+NOTE_NO_PROCEDURE = "This proposed step has no verified procedural detail. Confirm what actually happened."
+NOTE_NO_SEQUENCE = "No ordered capture example covers every step. These references do not establish one end-to-end occurrence."
+NOTE_ONE_DAY = "Only one captured day supports this candidate; repetition is not established."
+
+
 def normalize_workflow(item: dict, resolver: Resolver) -> dict:
     """One proposed workflow -> a verified catalog record (no id, revision or owner fields yet)."""
     if not isinstance(item, dict):
@@ -352,7 +382,7 @@ def normalize_workflow(item: dict, resolver: Resolver) -> dict:
         evidence = [e for i, e in enumerate(evidence) if i < 4 or _key(e) in cited_keys]
         questions = _strings(st.get("openQuestions"), 6)
         if not procedure:
-            questions.append("This proposed step has no verified procedural detail. Confirm what actually happened.")
+            questions.append(NOTE_NO_PROCEDURE)
         apps = _strings(st.get("apps"), 8, 80)
         for e in evidence:
             if e["app"] not in apps and e.get("source") != "audio":
@@ -367,7 +397,7 @@ def normalize_workflow(item: dict, resolver: Resolver) -> dict:
     sequence = ordered_capture_sequence(stages, item.get("captureSequence"))
     limitations = _strings(item.get("limitations"), 8)
     if not sequence:
-        limitations.append("No ordered capture example covers every step. These references do not establish one end-to-end occurrence.")
+        limitations.append(NOTE_NO_SEQUENCE)
 
     names = {s["name"].lower(): s for s in stages}
     bottlenecks = []
@@ -399,7 +429,7 @@ def normalize_workflow(item: dict, resolver: Resolver) -> dict:
                             "timestamp/app references against what the memory tools returned and retry. Recurrence is not required. "
                             "No workflow was saved.")
     if distinct_days(procedural) < 2:
-        limitations.append("Only one captured day supports this candidate; repetition is not established.")
+        limitations.append(NOTE_ONE_DAY)
 
     supported = sum(1 for s in stages if s["procedure"])
     confidence = _bounded(item.get("confidence"))

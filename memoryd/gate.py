@@ -466,20 +466,20 @@ class Gate:
         start, end = self.window(g, None)
         day_start = datetime.combine(d, datetime.min.time(), tzinfo=local_now.tzinfo).astimezone(timezone.utc)
         day_from, day_to = max(start, day_start), min(end, day_start + timedelta(days=1))
-        hidden, sessions, wfs = Counter(), [], []
+        hidden, sessions, wfs, held = Counter(), [], [], {}
         if day_from < day_to:
             scope = compile_scope(g, day_from, day_to, policy.ingest.exclude)
             hidden = Counter(m["reason"] for m in self.index.classify(scope, day_from, day_to) if not m["visible"])
             sessions = _sessions(self.index.moments_in(scope), limit=200)
             if self.catalog is not None:
-                wfs, visible, _, _, held = self._catalog_view(g, policy)
-                hidden.update(held.values())  # workflows not used as labels until the owner reviews them
+                wfs, visible, _, _, held = self._catalog_view(g, policy)  # held: not used as labels until reviewed
                 for s in sessions:
                     w = wfrel.label_session(wfs, s["start"], s["end"], visible)
                     s["workflow"], s["workflow_id"] = (w["title"], w["id"]) if w else (None, None)
         cap = min(limit or g.max_items, g.max_items)
         rel = release_sessions(sessions, g, cap)
-        derived = {"sessions": len(sessions), "workflows": len(wfs), "day": d.isoformat()}
+        derived = {"sessions": len(sessions), "workflows": len(wfs), "day": d.isoformat(),
+                   "workflows_not_reviewed": len(held)}  # here, not under withheld: withheld counts moments
         return self._allow(base, res, t0, day_from if day_from < day_to else start, day_to if day_from < day_to else end,
                            rel, g, derived, hidden, cap)
 

@@ -17,6 +17,16 @@ When cited moments leave the index (memoryd/stores.py):
   every workflow, every saved version, the backup and the drafts (with the agents' notes that could hold them). A
   workflow that lost any is reset to not reviewed, flagged for Maintain to rewrite from what remains, and noted; one
   left with no evidence at all is deleted with its versions.
+  The agents' prose can still repeat what those moments said, so two more rules apply (_strip):
+  - a record that lost a cited moment also loses the agents' uncited observations: variations, handoffs, open
+    questions (the workflow's and each step's) and the agents' limitations. Notes memoryd itself added stay.
+  - every agent-written string left, in every record, is checked for distinctive tokens (distinctive.py): identifiers
+    from the removed quotes and, for Forget, from the text, window titles and URLs of every moment in the range, that
+    the record cannot also have from a moment it still cites or a quote it keeps. A list item or step detail holding
+    one is removed, an optional text is blanked, and a required name is replaced ("Untitled workflow", "Step 2"), with
+    `textRemoved` recording which fields and why, so the console can say so.
+  The owner's own words are never touched: fields the owner edited (userEdits, edited steps and details),
+  userCorrection, the review note, and the profile.
 - retention only ends how long verbatim memory is kept: quotes and evidence from expired moments go the same way, but
   the prose, step structure and timing numbers stay, marked expired, and a reviewed workflow stays reviewed.
 """
@@ -36,8 +46,10 @@ from typing import Callable
 from ..db import iso
 from ..files import read_json, secure_dir, write_atomic, write_json
 from . import workspace as wsm
-from .evidence import (EVIDENCE_KEYS, EvidenceError, OUTPUT_CONTRACT, Resolver, Sources, cited_refs, distinct_days, frequency,
-                       live_ref, normalize_workflow, parse_ts, quality, quoted, stage_refs)
+from .distinctive import found, identifiers, vocabulary
+from .evidence import (EVIDENCE_KEYS, NOTE_NO_PROCEDURE, NOTE_NO_SEQUENCE, NOTE_ONE_DAY, EvidenceError, OUTPUT_CONTRACT, Resolver,
+                       Sources, cited_refs, distinct_days, frequency, live_ref, normalize_workflow, parse_ts, quality, quoted,
+                       stage_refs)
 
 SCHEMA = 2  # 2: evidence points are references only (no excerpt, window title or speaker)
 MAX_BYTES = 32 * 1024 * 1024
@@ -48,6 +60,12 @@ ANSWERS_HEADER = "\n\nWorkflow answers (user supplied):\n"
 REVIEW_RESET = {"changed": "Changed since your review", "evidence_deleted": "Evidence was deleted since your review"}
 REMOVED, EXPIRED = "removed", "expired"
 NOTE_REMOVED = "(removed with deleted evidence)"
+PLACEHOLDER_TITLE = "Untitled workflow"  # a workflow title that held a deleted detail (marked in textRemoved.renamed)
+NOTE_DELETED = "Some evidence was deleted on "  # + day + the rest of the note (see _settle)
+NOTE_EXPIRED = ("Some evidence has expired under your retention setting. Its quotes are gone; the steps, timings and "
+                "descriptions it supported are kept.")
+NOTE_TEXT_REMOVED = "Details from deleted evidence were removed from this workflow's text; the workflow agents will rewrite it."
+UNCITED_LISTS = ("variations", "handoffs", "openQuestions")  # agent observations with no citation (limitations: see _own_note)
 QUOTE_WITHHELD = "The moment this quote came from is gone or outside your access. Read the sources again before relying on it."
 
 
@@ -215,7 +233,14 @@ class Removal:
     span: tuple[datetime, datetime] | None = None
     expired_before: datetime | None = None
     sources: Sources | None = None
+    doomed: set[str] = field(default_factory=set)  # refs Forget is about to delete (any moment overlapping the span)
+    tokens: set[str] = field(default_factory=set)  # identifiers the removed moments and quotes held (distinctive.py)
     _exists: dict = field(default_factory=dict)  # (timestamp, app) -> bool, for one pass
+
+    @property
+    def scrubs_prose(self) -> bool:
+        """Forget and exclusions take what the prose repeats too; retention keeps the prose."""
+        return self.reason in ("forget", "excluded")
 
     def status(self, item: dict | None) -> str | None:
         """REMOVED, EXPIRED or None (still stands) for one cited item of a saved workflow."""
@@ -225,6 +250,8 @@ class Removal:
         if self.span and t is not None and self.span[0] <= t <= self.span[1]:
             return REMOVED
         ref = live_ref(item)
+        if ref is not None and ref in self.doomed:
+            return REMOVED
         if ref is None or self.live is None or ref in self.live:
             return None
         return EXPIRED if self.expired_before and t is not None and t < self.expired_before else REMOVED
@@ -270,6 +297,8 @@ def _scrub(w: dict, rm: Removal) -> dict[str, set]:
         if st:
             for t in tallies:
                 t[st].add(item.get("ref") or item.get("timestamp"))
+            if st == REMOVED and rm.scrubs_prose and item.get("quote"):
+                rm.tokens |= identifiers([item["quote"]])
         return st
 
     def expire(item: dict) -> dict:
@@ -330,16 +359,25 @@ def _scrub(w: dict, rm: Removal) -> dict[str, set]:
     return gone
 
 
-def _settle(w: dict, gone: dict[str, set], now: datetime) -> None:
-    """The workflow-level consequences of losing evidence (see the module docstring)."""
+def _settle(w: dict, gone: dict[str, set], now: datetime, stripped: dict | None = None) -> None:
+    """The workflow-level consequences of losing evidence (see the module docstring). `stripped`: what _strip took
+    out of the record's text, if anything."""
     removed, expired = gone[REMOVED], gone[EXPIRED]
-    if not (removed or expired):
+    if not (removed or expired or stripped):
         return
     stages = w.get("stages") or []
     day = iso(now)[:10]
+    if stripped:  # a memoryd note, not the agents': the text lost details, and Maintain should rewrite it
+        prev = w.get("textRemoved") or {}
+        w["textRemoved"] = {"at": iso(now), "reason": stripped["reason"],
+                            "fields": sorted({*(prev.get("fields") or []), *stripped["fields"]}),
+                            "renamed": sorted({*(prev.get("renamed") or []), *stripped["renamed"]})}
+        w["needsWorkflowReview"] = True
+        if stripped["prose"]:
+            _limit(w, NOTE_TEXT_REMOVED)
     if removed:
         _tally(w, "evidenceDeleted", len(removed), now)
-        _limit(w, f"Some evidence was deleted on {day}. The steps it supported lost their quotes, and the rest may have been "
+        _limit(w, f"{NOTE_DELETED}{day}. The steps it supported lost their quotes, and the rest may have been "
                   "written from it: the workflow agents will rewrite it from what remains.")
         if w.get("reviewStatus") == "reviewed":
             w["reviewStatus"] = "unreviewed"
@@ -353,8 +391,7 @@ def _settle(w: dict, gone: dict[str, set], now: datetime) -> None:
         w["frequency"] = frequency(w["repetitions"])
     if expired:
         _tally(w, "evidenceExpired", len(expired), now)
-        _limit(w, "Some evidence has expired under your retention setting. Its quotes are gone; the steps, timings and "
-                  "descriptions it supported are kept.")
+        _limit(w, NOTE_EXPIRED)
     w["evidenceStatus"] = "supported-steps" if stages and all(quoted(s) for s in stages) else "candidate"
     notes = tuple(f"{(w.get(k) or {}).get('count', 0)} captured references {what}" for k, what in
                   (("evidenceDeleted", "were deleted"), ("evidenceExpired", "expired under the retention setting")) if w.get(k))
@@ -370,15 +407,135 @@ def _limit(w: dict, note: str) -> None:
         w.setdefault("limitations", []).append(note)
 
 
-def _scrub_workspace(ws: dict, rm: Removal) -> tuple[int, int]:
-    """Drafts citing removed moments lose their payload (an open one is closed), with the notes on them. Uncited notes
-    go whenever they could hold what was removed (Removal.note_gone). Returns (drafts, notes) changed."""
+def _own_note(note) -> bool:
+    """A limitation memoryd wrote itself (kept when the agents' observations go), not one an agent wrote."""
+    return isinstance(note, str) and (note in (NOTE_NO_SEQUENCE, NOTE_ONE_DAY, NOTE_EXPIRED, NOTE_TEXT_REMOVED)
+                                      or note.startswith(NOTE_DELETED))
+
+
+def _quotes(v) -> list[str]:
+    """Every verified quote still in a record (procedure items, timing runs, wherever one sits)."""
+    if isinstance(v, dict):
+        own = [v["quote"]] if isinstance(v.get("quote"), str) and v.get("ref") else []
+        return own + [q for k, x in v.items() if k != "quote" for q in _quotes(x)]
+    if isinstance(v, list):
+        return [q for x in v for q in _quotes(x)]
+    return []
+
+
+def _agent_text(w: dict):
+    """Every string in a record that an agent wrote and the owner has not since made their own."""
+    owner = w.get("userEdits") or {}
+    for f in TEXT_FIELDS:
+        if not owner.get(f):
+            yield w.get(f)
+    for k in ("people", "teams", *UNCITED_LISTS):
+        yield from w.get(k) or []
+    yield from (x for x in w.get("limitations") or [] if not _own_note(x))
+    for b in w.get("bottlenecks") or []:
+        yield from (b.get(k) for k in ("label", "detail", "controlReason"))
+    for t in (w.get("timing"), *(s.get("timing") for s in w.get("stages") or [])):
+        yield from (r.get("summary") for r in (t or {}).get("runs") or [])
+    for s in w.get("stages") or []:
+        if not s.get("userEdited"):
+            yield s.get("name")
+            yield s.get("description")
+        yield from (q for q in s.get("openQuestions") or [] if q != NOTE_NO_PROCEDURE)
+        yield from (p.get("text") for p in s.get("procedure") or [] if not p.get("userEdited"))
+
+
+def _strip(w: dict, rm: Removal, lost: bool, standing: Callable[[dict, set[str]], set[str]]) -> dict | None:
+    """Take what the agents' text repeats from removed moments out of one record (see the module docstring).
+
+    `lost`: the record lost a cited moment, so its uncited observations go whole. `standing(w, tokens)`: the tokens the
+    record still has from a moment it cites or a quote it keeps. Returns what changed (field paths, no content) or None.
+    """
+    if not rm.scrubs_prose:
+        return None
+    fields: set[str] = set()
+    renamed: list[str] = []
+    stages = w.get("stages") or []
+
+    def keep(items, ok) -> list:
+        return [x for x in items or [] if ok(x)]
+
+    if lost:
+        for k in UNCITED_LISTS:
+            if w.get(k):
+                w[k] = []
+                fields.add(k)
+        mine = keep(w.get("limitations"), _own_note)
+        if mine != (w.get("limitations") or []):
+            w["limitations"] = mine
+            fields.add("limitations")
+        for i, s in enumerate(stages):
+            mine = keep(s.get("openQuestions"), lambda q: q == NOTE_NO_PROCEDURE)
+            if mine != (s.get("openQuestions") or []):
+                s["openQuestions"] = mine
+                fields.add(f"stages[{i}].openQuestions")
+    hits = set().union(*(found(t, rm.tokens) for t in _agent_text(w) if isinstance(t, str))) if rm.tokens else set()
+    gone = hits - standing(w, hits) if hits else set()
+    if gone:
+        owner = w.get("userEdits") or {}
+
+        def bad(text) -> bool:
+            return bool(found(text, gone)) if isinstance(text, str) else False
+
+        def prune(where: dict, key: str, path: str, protected=lambda x: False, text=lambda x: x) -> None:
+            items = where.get(key) or []
+            left = [x for x in items if protected(x) or not bad(text(x))]
+            if len(left) != len(items):
+                where[key] = left
+                fields.add(path)
+
+        if not owner.get("title") and bad(w.get("title")) and w.get("title") != PLACEHOLDER_TITLE:
+            w["title"] = PLACEHOLDER_TITLE
+            renamed.append("title")
+        for f in ("description", "trigger", "outcome"):
+            if not owner.get(f) and bad(w.get(f)):
+                w[f] = ""
+                fields.add(f)
+        for k in ("people", "teams", *UNCITED_LISTS):
+            prune(w, k, k)
+        prune(w, "limitations", "limitations", _own_note)
+        left = [b for b in w.get("bottlenecks") or [] if not any(bad(b.get(k)) for k in ("label", "detail", "controlReason"))]
+        if len(left) != len(w.get("bottlenecks") or []):
+            w["bottlenecks"] = left
+            fields.add("bottlenecks")
+        for path, t in (("timing", w.get("timing")), *((f"stages[{i}].timing", s.get("timing")) for i, s in enumerate(stages))):
+            for r in (t or {}).get("runs") or []:
+                if bad(r.get("summary")):
+                    r["summary"] = ""
+                    fields.add(path)
+        for i, s in enumerate(stages):
+            if not s.get("userEdited"):
+                if bad(s.get("name")) and s["name"] != f"Step {i + 1}":
+                    old, s["name"] = s["name"], f"Step {i + 1}"
+                    renamed.append(f"stages[{i}].name")
+                    for b in w.get("bottlenecks") or []:
+                        if b.get("stage") == old:
+                            b["stage"] = s["name"]
+                if bad(s.get("description")):
+                    s["description"] = ""
+                    fields.add(f"stages[{i}].description")
+            prune(s, "openQuestions", f"stages[{i}].openQuestions", lambda q: q == NOTE_NO_PROCEDURE)
+            prune(s, "procedure", f"stages[{i}].procedure", lambda d: bool(d.get("userEdited")), lambda d: d.get("text"))
+    if not (fields or renamed):
+        return None
+    return {"reason": rm.reason, "fields": sorted(fields), "renamed": renamed, "prose": bool(gone)}
+
+
+def _scrub_workspace(ws: dict, rm: Removal, read: Callable[[str, str], list] | None = None) -> tuple[int, int]:
+    """Drafts citing removed moments, or repeating what they said (_repeats), lose their payload (an open one is
+    closed), with the notes on them. Uncited notes go whenever they could hold what was removed (Removal.note_gone).
+    `read(timestamp, app)`: the moments a draft citation names. Returns (drafts, notes) changed."""
     cycle = ws.get("cycle") or {}
     since = cycle.get("start")
     drafts = notes = 0
     for d in (ws.get("drafts") or {}).values():
         payload = d.get("payload")
-        hit = any(rm.citation_gone(c) for c in _citations(payload)) or (rm.reason == "forget" and _mentions(payload, rm))
+        hit = (any(rm.citation_gone(c) for c in _citations(payload)) or (rm.reason == "forget" and _mentions(payload, rm))
+               or _repeats(payload, rm, read))
         if hit:
             if d.get("status") == "open":  # an open draft cannot continue without its evidence
                 d["status"] = "rejected"
@@ -414,6 +571,38 @@ def _scrub_workspace(ws: dict, rm: Removal) -> tuple[int, int]:
             r.pop("note")
             notes += 1
     return drafts, notes
+
+
+def _prose(v):
+    """Every string in a draft payload except its addresses and quotes (timestamp, app, ref, quote)."""
+    if isinstance(v, dict):
+        for k, x in v.items():
+            if k not in ("timestamp", "app", "ref", "quote"):
+                yield from _prose(x)
+    elif isinstance(v, list):
+        for x in v:
+            yield from _prose(x)
+    elif isinstance(v, str):
+        yield v
+
+
+def _repeats(payload, rm: Removal, read: Callable[[str, str], list] | None) -> bool:
+    """A draft's text repeats a removed specific (the same distinctive-token test as _strip, against the draft's own
+    quotes and the moments its citations still name)."""
+    if not (payload and rm.scrubs_prose and rm.tokens):
+        return False
+    hits = set().union(*(found(t, rm.tokens) for t in _prose(payload)))
+    if not hits:
+        return False
+    cites = list(_citations(payload))
+    kept = hits & vocabulary(c.get("quote") for c in cites)
+    for c in cites:
+        if kept >= hits or read is None:
+            break
+        for m in read(c.get("timestamp"), c.get("app")):
+            if m.ref not in rm.doomed:
+                kept |= hits & vocabulary((m.text, m.window, m.url))
+    return bool(hits - kept)
 
 
 def _mentions(value, rm: Removal) -> bool:
@@ -885,46 +1074,74 @@ class WorkflowCatalog:
         return self._remove(Removal(reason, expired_before=expired_before))
 
     def _remove(self, rm: Removal) -> dict:
+        """Scrub every record (current workflows and saved versions) in three passes: citations first, so every quote
+        being removed is known; then the agents' text (_strip), against the tokens of all of them; then each record's
+        status, deleting what has no evidence left. The workspace follows, then one write of main file and backup."""
         now = self.clock()
         with self.lock:
             if not (self.path.exists() or self.backup.exists()):
                 return {"workflows": 0, "deleted": 0, "drafts": 0, "notes": 0, "ids": []}
             cat = self._mutable()
+            records = [*cat["workflows"], *(v["workflow"] for vs in cat["versions"].values() for v in vs)]
+            moments: dict = {}
             if self.sources is not None:
-                refs = set().union(*(cited_refs(w) for w in cat["workflows"]),
-                                   *(cited_refs(v["workflow"]) for vs in cat["versions"].values() for v in vs))
-                rm.live, rm.sources = set(self.sources.moments(refs)), self.sources
-            touched, deleted, kept = [], [], []
+                if rm.span:  # read before the index deletes them (the workflows store runs first)
+                    drafts = ((cat.get("agentWorkspace") or {}).get("drafts") or {}).values()
+                    wanted = identifiers(t for r in records for t in _agent_text(r) if isinstance(t, str))
+                    wanted |= identifiers(_prose([d.get("payload") for d in drafts]))
+                    rm.doomed, rm.tokens = self.sources.doomed(*rm.span, wanted)
+                moments = self.sources.moments(set().union(*(cited_refs(r) for r in records)))
+                rm.live, rm.sources = set(moments) - rm.doomed, self.sources
+            gone = {id(r): _scrub(r, rm) for r in records}
+            seen: dict[str, set[str]] = {}
+
+            def standing(rec: dict, tokens: set[str]) -> set[str]:
+                kept = tokens & vocabulary(_quotes(rec))
+                for ref in cited_refs(rec):
+                    if kept >= tokens:
+                        break
+                    if ref not in seen:
+                        m = moments.get(ref)
+                        seen[ref] = vocabulary((m.text, m.window, m.url)) if m is not None else set()
+                    kept |= tokens & seen[ref]
+                return kept
+
+            stripped = {id(r): _strip(r, rm, bool(gone[id(r)][REMOVED]), standing) for r in records}
+
+            def settle(rec: dict) -> tuple[bool, bool]:
+                """(changed, delete): settle one record and say whether it still stands."""
+                g, st = gone[id(rec)], stripped[id(rec)]
+                if not (g[REMOVED] or g[EXPIRED] or st):
+                    return False, False
+                _settle(rec, g, now, st)
+                return True, bool(g[REMOVED]) and not cited_refs(rec)  # nothing left to stand on
+
+            touched, deleted, kept_wfs = [], [], []
             for w in cat["workflows"]:
-                gone = _scrub(w, rm)
-                if gone[REMOVED] or gone[EXPIRED]:
+                changed, drop = settle(w)
+                if changed:
                     touched.append(w["id"])
-                    _settle(w, gone, now)
-                    if gone[REMOVED] and not cited_refs(w):  # nothing left to stand on
-                        deleted.append(w["id"])
-                        continue
-                kept.append(w)
+                if drop:
+                    deleted.append(w["id"])
+                else:
+                    kept_wfs.append(w)
             versions_changed = 0
             for wid in list(cat["versions"]):
-                snaps = [] if wid in deleted else cat["versions"][wid]
                 keep = []
-                for v in snaps:
-                    gone = _scrub(v["workflow"], rm)
-                    if gone[REMOVED] or gone[EXPIRED]:
-                        versions_changed += 1
-                        _settle(v["workflow"], gone, now)
-                        if gone[REMOVED] and not cited_refs(v["workflow"]):
-                            continue
-                    keep.append(v)
+                for v in [] if wid in deleted else cat["versions"][wid]:
+                    changed, drop = settle(v["workflow"])
+                    versions_changed += changed
+                    if not drop:
+                        keep.append(v)
                 if keep:
                     cat["versions"][wid] = keep
                 else:
                     del cat["versions"][wid]
-            for i, w in enumerate(kept):
+            for i, w in enumerate(kept_wfs):
                 w["rank"] = i + 1
-            cat["workflows"] = kept
+            cat["workflows"] = kept_wfs
             ws = wsm.state(cat)
-            drafts, notes = _scrub_workspace(ws, rm)
+            drafts, notes = _scrub_workspace(ws, rm, self.sources.at if self.sources is not None else None)
             changed = bool(touched or versions_changed or drafts or notes)
             if changed:
                 c = ws.get("cycle") or {}

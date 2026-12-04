@@ -203,7 +203,8 @@ catalog written by an older version is converted on load (main file, versions an
    "reviewStatus": "unreviewed|needs_edits|reviewed", "archived": false, "userEdited": false, "revision": 1,
    "reviewReset": null | {"reason": "changed|evidence_deleted", "note": "Changed since your review", "at", "revision",
                           "reviewedRevision"?},
-   "evidenceDeleted": null | {"count": 3, "at"}, "evidenceExpired": null | {"count": 2, "at"}, …}]}
+   "evidenceDeleted": null | {"count": 3, "at"}, "evidenceExpired": null | {"count": 2, "at"},
+   "textRemoved": null | {"at", "reason", "fields": […], "renamed": […]}, …}]}
 ```
 
 - `reviewReset` explains why a workflow the owner reviewed is no longer `reviewed`: `changed` when an agent published a
@@ -211,6 +212,8 @@ catalog written by an older version is converted on load (main file, versions an
   workflow keeps its status but gets the note), `evidence_deleted` when Forget or a new exclusion removed moments it
   cited. The owner's own edits never reset a review. Setting `review_status` clears it.
 - `evidenceDeleted` and `evidenceExpired` count the references the workflow lost, and when.
+- `textRemoved` says which fields lost text, or were renamed, because they repeated deleted evidence (see
+  [When evidence goes](#when-evidence-goes)).
 
 `GET /v1/workflows/{id}`: `{"workflow": <the full record>, "versions": [{"revision", "savedAt", "by"}], "skill": <draft>|null,
 "guide": <draft>|null}`. A record has `stages[]` (`name`, `description`, `procedure[]` of `{kind: action|input|output|decision|check,
@@ -269,7 +272,8 @@ so a draft quote whose moment is gone or out of scope comes back without its tex
 
 Outside agents reach the catalog only through `find_workflows`, `get_workflow` and the workflow labels in
 `reconstruct_day`, and only workflows the owner has marked `reviewed`. Others are never named: the receipt counts them
-under `withheld.by_reason.not_reviewed` and `find_workflows` adds a note that some workflows are shared only after review.
+under `withheld.by_reason.not_reviewed` (on `reconstruct_day`, whose `withheld` counts moments, under
+`derived_from.workflows_not_reviewed` instead) and `find_workflows` adds a note that some workflows are shared only after review.
 The workflow agents themselves still see every workflow. Of the reviewed ones, a workflow whose cited moments are all
 inside the agent's scope is released in full; one with only some inside releases just those steps, without its title
 or summary; one with none is withheld. Steps whose evidence was deleted or expired are never released, and an expired
@@ -288,6 +292,24 @@ ingest pass, in the main file, every saved version, the backup and the agents' w
   is flagged for the Maintain agent to rewrite, and gets a limitation note. A workflow left with no evidence at all is
   deleted with its versions. Drafts citing a removed moment lose their payload and are closed; the agents' notes that
   mention or could cover the removed time are replaced or dropped. An exclusion also stops a running agent update.
+- **What the prose repeats** (Forget and new exclusions only). The agents' text can repeat what a removed moment said
+  without citing it, so:
+  - a record that lost a cited moment loses the agents' uncited observations too: `variations`, `handoffs`,
+    `openQuestions` (the workflow's and each step's) and the agents' `limitations`; memoryd's own notes stay.
+  - every agent-written string left in every record (title, description, trigger, outcome, step names and descriptions,
+    step details, timing summaries, bottlenecks, `people`, `teams`) is checked for distinctive tokens: identifiers
+    (anything with a digit, or a capitalized word of 4 or more letters) taken from the removed quotes and, for Forget,
+    from the text, window titles and URLs of every moment in the range, that the record does not still have from a
+    moment it cites or a quote it keeps. A list item or step detail holding one is removed, an optional text is
+    blanked, and a required name is replaced: the title by `Untitled workflow`, a step name by `Step <n>`. Draft
+    payloads that repeat one are emptied like drafts that cite a removed moment.
+  - the record gets `textRemoved: {"at", "reason": "forget|excluded", "fields": ["description", "variations",
+    "stages[1].procedure", …], "renamed": ["title", "stages[3].name"]}` (field paths only), `needsWorkflowReview`, and a
+    limitation note when text was blanked or renamed. Its review status is unchanged unless it also lost a cited moment.
+  - the owner's own words are never touched: fields the owner edited, `userCorrection`, the review note and the profile.
+
+  For this, the workflows store runs before the index during Forget: it reads the moments in the range before they are
+  deleted. Stores are isolated, so the index still always runs and records the range.
 - **Retention**: quotes and references to expired moments go, but the prose, the step structure and the timing numbers
   stay. A reviewed workflow stays reviewed and released, marked `evidenceExpired`; its quality grade is recomputed. A
   step whose evidence has all expired is kept for the owner but not released, so a workflow whose every step expired

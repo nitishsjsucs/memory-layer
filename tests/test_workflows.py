@@ -8,6 +8,7 @@ payloads built only from what those tools returned.
 import copy
 import json
 import os
+import re
 from datetime import timedelta
 
 import pytest
@@ -317,7 +318,9 @@ def test_unreviewed_workflows_are_withheld_and_the_reason_is_receipted(published
     r = g.receipts.read()[-2]
     assert r["tool"] == "get_workflow" and r["withheld"]["by_reason"] == {"not_reviewed": 1}
     day = g.reconstruct_day(tok, WF, "yesterday")
-    assert not any(s.get("workflow") for s in day["items"]) and g.receipts.read()[-1]["withheld"]["by_reason"]["not_reviewed"] == 2
+    r = g.receipts.read()[-1]  # withheld counts moments here, so the held-back workflows are counted apart
+    assert not any(s.get("workflow") for s in day["items"]) and r["derived_from"]["workflows_not_reviewed"] == 2
+    assert "not_reviewed" not in r["withheld"]["by_reason"]
     blob = json.dumps(g.receipts.read()[-4:])
     assert "Handle a refund request" not in blob and "Ship a hotfix release" not in blob  # never named, even on receipts
     # one reviewed, one not: only the reviewed one is shared
@@ -744,6 +747,7 @@ def test_retention_ends_the_quotes_but_keeps_the_reviewed_workflow(tmp_path, mon
     # only verbatim memory ends: the prose, the steps and the timing numbers stay, and so does the owner's review
     assert w["reviewStatus"] == "reviewed" and "reviewReset" not in w and not w.get("evidenceDeleted")
     assert [(s["name"], s["description"]) for s in w["stages"]] == [(s["name"], s["description"]) for s in before["stages"]]
+    assert "textRemoved" not in w and all(w[k] == before[k] for k in ("title", "description", "variations", "handoffs", "people"))
     assert w["timing"]["sampleCount"] == 3 and w["timing"]["averageMinutes"] == 5.0
     assert w["timing"]["runs"][0]["summary"] == before["timing"]["runs"][0]["summary"] and w["timing"]["runs"][0]["start"]["expired"]
     procedure = [p for s in w["stages"] for p in s["procedure"]]  # every quote came from the oldest run
@@ -773,6 +777,94 @@ def test_forget_removes_the_range_from_every_workflow_file(tmp_path, monkeypatch
     assert w["reviewStatus"] == "unreviewed" and w["reviewReset"]["reason"] == "evidence_deleted" and w["needsWorkflowReview"]
     assert all(s["procedure"] == [] for s in w["stages"]) and w["evidenceStatus"] == "candidate"
     assert w["timing"]["sampleCount"] == 2 and w["frequency"] == "Observed on 2 captured days"  # the forgotten day is not counted
+
+
+SPECIFIC = re.compile(r"[A-Za-z0-9#$][A-Za-z0-9#$.\-]{3,}")
+
+
+def specifics(*texts) -> set[str]:
+    """Identifier-like tokens: they contain a digit or start with an upper-case letter (order numbers, amounts, names)."""
+    return {t for x in texts for t in SPECIFIC.findall(x or "") if any(c.isdigit() for c in t) or t[0].isupper()}
+
+
+def replayed_and_reviewed(rt) -> None:
+    """The recorded agent run (what the guided demo replays), every workflow reviewed by the owner."""
+    rt.demo_replay_workflows(0.0)
+    assert rt.agents.wait(60)["state"] == "complete"
+    assert len(rt.catalog.workflows()) == 3
+    review(rt)
+
+
+def test_forgetting_a_day_leaves_none_of_its_specifics_in_the_agents_prose(tmp_path, monkeypatch):
+    """The agents wrote what they read into prose (variations, descriptions) without citing it. Forget must take that too."""
+    monkeypatch.delenv("MEMORYLAYER_POLICY", raising=False)
+    rt = make_rt(tmp_path)
+    replayed_and_reviewed(rt)
+    start, end = at(-4, "00:00:00"), at(-4, "23:59:59")
+    inside, outside = set(), set()
+    for m in rt.index.read_window(None, NOW - timedelta(days=60), NOW + timedelta(days=1)).moments:
+        (inside if start <= m.ts <= end else outside).update(specifics(m.text, m.window, m.url))
+    day_only = inside - outside
+    assert {"#4801", "$129.00", "v1.4.7"} <= day_only
+    assert {"catalog.json", "catalog.backup.json"} <= leaks(rt, *day_only).keys()  # in variations and descriptions
+
+    rt.forget(start, end)
+    assert leaks(rt, *day_only) == {}
+    ship = next(w for w in rt.catalog.workflows() if w["title"] == "Ship an orbit-api release to production")
+    removed = ship["textRemoved"]
+    assert removed["reason"] == "forget" and {"description", "variations", "handoffs"} <= set(removed["fields"])
+    assert ship["description"] == "" and ship["variations"] == [] and ship["needsWorkflowReview"]
+    assert any("removed from this workflow's text" in x for x in ship["limitations"])
+    merchant = next(w for w in rt.catalog.workflows() if w["title"] == "Approve a new merchant for payouts")
+    assert merchant["reviewStatus"] == "reviewed" and "textRemoved" not in merchant  # nothing of it came from that day
+    c = TestClient(build_app(rt, "mlc_t"), base_url="http://127.0.0.1:7341", headers={"Authorization": "Bearer mlc_t"})
+    listed = {w["id"]: w for w in c.get("/v1/workflows").json()["workflows"]}
+    assert listed[ship["id"]]["textRemoved"] == removed  # the console can say what was removed and why
+
+
+def test_a_new_exclusion_takes_the_specifics_of_its_quotes_out_of_the_prose(tmp_path, monkeypatch):
+    monkeypatch.delenv("MEMORYLAYER_POLICY", raising=False)
+    rt = local_policy_rt(tmp_path)
+    replayed_and_reviewed(rt)
+    window = rt.index.read_window(None, NOW - timedelta(days=60), NOW + timedelta(days=1)).moments
+    elsewhere = specifics(*(x for m in window if m.app != "Slack" for x in (m.text, m.window, m.url)))
+    quotes = [p["quote"] for w in rt.catalog.workflows() for s in w["stages"] for p in s["procedure"] if p["app"] == "Slack"]
+    slack_only = specifics(*quotes) - elsewhere
+    assert quotes and slack_only and leaks(rt, *slack_only)
+
+    edit_policy(rt, "apps: [1Password,", "apps: [Slack, 1Password,")
+    rep = rt.ingest_now()
+    assert rep["purged"] > 0 and not rep["errors"]
+    assert leaks(rt, *slack_only) == {}
+    assert leaks(rt, *quotes) == {}
+    touched = [w for w in rt.catalog.workflows() if w.get("textRemoved")]
+    assert touched and all(w["textRemoved"]["reason"] == "excluded" and w["variations"] == [] for w in touched)
+
+
+def test_a_name_that_held_a_forgotten_detail_is_replaced_and_marked(published):
+    rt = published
+    wid = next(w["id"] for w in rt.catalog.workflows() if w["title"] == "Handle a refund request")
+    w = rt.catalog.get(wid)
+    rt.catalog.edit(wid, {"trigger": "Dana Kim (ORD-20911) asked me", "expected_revision": w["revision"]})  # the owner's words
+    cat = rt.catalog._mutable()  # an agent named things after the one run it saw
+    rec = next(x for x in cat["workflows"] if x["id"] == wid)
+    rec["title"] = "Refund ORD-20911 for Dana Kim"
+    rec["stages"][1]["name"] = "Check charge ORD-20911"
+    rec["people"] = ["Dana Kim", "the support lead"]
+    cat["agentWorkspace"]["drafts"]["idea"] = {"id": "idea", "status": "open", "assignee": "deepen", "history": [],
+                                               "payload": {"title": "Escalations", "description": "Dana Kim escalates."}}
+    rt.catalog._write(cat)
+
+    rt.forget(at(-4, "00:00:00"), at(-4, "23:59:59"))
+    w = rt.catalog.get(wid)
+    assert w["title"] == "Untitled workflow" and w["stages"][1]["name"] == "Step 2"
+    assert w["textRemoved"]["renamed"] == ["stages[1].name", "title"] and "people" in w["textRemoved"]["fields"]
+    assert w["people"] == ["the support lead"]
+    assert w["trigger"] == "Dana Kim (ORD-20911) asked me"  # never the owner's own words
+    assert "ORD-20911" not in json.dumps([w["title"], [s["name"] for s in w["stages"]], w.get("variations")])
+    assert rt.catalog.workspace()["drafts"]["idea"]["payload"] == {}  # cited nothing from that day, but repeated it
+    hot = next(x for x in rt.catalog.workflows() if x["title"] == "Ship a hotfix release")
+    assert "textRemoved" not in hot  # its own text holds nothing from that day
 
 
 def test_a_workflow_left_with_no_evidence_is_deleted_with_its_versions(published):

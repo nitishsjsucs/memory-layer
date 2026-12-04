@@ -271,7 +271,8 @@ def register_control(mcp, rt, console_token: str) -> None:
                 "needsWorkflowReview": bool(w.get("needsWorkflowReview")), "userEdited": bool(w.get("userEdits")),
                 "lastReviewedAt": w.get("lastReviewedAt"), "createdAt": w.get("createdAt"), "revision": w.get("revision"),
                 "lastChangedBy": w.get("lastChangedBy"), "reviewReset": w.get("reviewReset"),
-                "evidenceDeleted": w.get("evidenceDeleted"), "evidenceExpired": w.get("evidenceExpired")}
+                "evidenceDeleted": w.get("evidenceDeleted"), "evidenceExpired": w.get("evidenceExpired"),
+                "textRemoved": w.get("textRemoved")}
 
     def found(wid: str) -> dict:
         w = cat.get(wid)

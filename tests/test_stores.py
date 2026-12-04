@@ -29,7 +29,8 @@ def test_forget_runs_every_store_and_reports_the_one_that_failed(tmp_path, monke
 
     rt.stores.register("broken", holds="memory", paths=lambda: [], forget=broken)
     rt.stores.register("after", holds="memory", paths=lambda: [], forget=lambda a, b: seen.append((a, b)) or {"removed": 2})
-    assert [s.name for s in rt.stores.all()][:2] == ["index", "workflows"]  # the index records the forgotten range first
+    # the workflows store reads the range before the index deletes it; the index still runs even when a store fails
+    assert [s.name for s in rt.stores.all()][:2] == ["workflows", "index"]
 
     out = rt.forget(NOW - timedelta(hours=24), NOW)
     assert out["index"]["moments"] > 0 and out["stores"] == {"after": {"removed": 2}} and len(seen) == 1
@@ -87,5 +88,4 @@ def test_after_forget_no_file_under_the_home_holds_the_marker(tmp_path, monkeypa
     index = {f: v for f, v in left.items() if Path(f).name.startswith("memory.sqlite")}
     assert index == {}
     others = {str(Path(f).relative_to(home)): v for f, v in left.items() if f not in index}
-    if others:
-        pytest.xfail(f"stores outside the index kept the marker after Forget: {others}")
+    assert others == {}, f"stores outside the index kept the marker after Forget: {others}"

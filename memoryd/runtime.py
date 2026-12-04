@@ -113,9 +113,10 @@ class Runtime:
     def forget(self, start: datetime, end: datetime) -> dict:
         """Delete [start, end] from every store in `self.stores` and from the capture service's raw data.
 
-        The index is registered first, so it runs first and records the range as forgotten: even if a later store or
-        the capture service fails, nothing from the range is ingested again. Each store is isolated; a failure is
-        reported under `errors` and on the receipt, and the rest still run. A running agent update is stopped first,
+        Stores run in registration order, each isolated: a failure is reported under `errors` and on the receipt, and
+        the rest still run. So the index always runs and records the range as forgotten, and nothing from the range is
+        ingested again even if another store or the capture service fails. The workflows store runs before it, because
+        it reads the moments in the range to scrub what the agents' prose repeats from them. A running agent update is stopped first,
         because an agent may hold evidence from the range in its context; the update can be resumed.
         Always leaves one receipt (an owner action: range, counts and errors, no content).
         """
@@ -472,10 +473,12 @@ def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capt
     rt.drafts = Drafts(settings.home / "workflows", clock, rt.catalog.profile, receipts=ledger.receipts)
     rt.agents = WorkflowAgents(rt, settings.home / "workflows", f"http://{settings.host}:{settings.port}/mcp",
                                notify=macos_banner if want_notify and sys.platform == "darwin" else None)
-    # Registration order is the order Forget runs in. The index goes first: it records the range as forgotten.
+    # Registration order is the order Forget runs in. The workflows store goes before the index: it reads the moments
+    # in the range (their text, window titles and URLs) to find what the agents' prose repeats, so it must see them
+    # before they are deleted. Each store is isolated, so the index still always runs and records the range.
     wf_dir = settings.home / "workflows"
-    rt.stores.register("index", holds="memory", forget=index.delete_range,
-                       paths=lambda: [p for p in (Path(f"{settings.index_path}{sfx}") for sfx in ("", "-wal", "-shm")) if p.exists()])
     rt.stores.register("workflows", holds="memory", forget=rt._forget_workflows, reconcile=rt._reconcile_workflows,
                        paths=lambda: sorted(p for p in wf_dir.glob("*") if p.is_file()))
+    rt.stores.register("index", holds="memory", forget=index.delete_range,
+                       paths=lambda: [p for p in (Path(f"{settings.index_path}{sfx}") for sfx in ("", "-wal", "-shm")) if p.exists()])
     return rt
