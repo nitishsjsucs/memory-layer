@@ -202,7 +202,7 @@ export function ProposalCard({ p, status }: { p: AutomationProposal; status: Aut
               <FileText aria-hidden /> {showFile ? "Hide" : "Show"} the exact file
             </Button>
             {showFile && (
-              <pre className="mt-1 max-h-[360px] overflow-auto rounded-md border bg-muted/40 p-2 font-mono text-[11.5px] whitespace-pre-wrap">
+              <pre className="mt-1 max-h-[360px] overflow-auto rounded-md border bg-muted/40 p-2 font-mono text-xs whitespace-pre-wrap">
                 {plan.file}
               </pre>
             )}

@@ -327,7 +327,7 @@ function Details({ a }: { a: Automation }) {
               {showFile ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />} Its file, as memoryd runs it
             </Button>
             {showFile && (
-              <pre className="mt-1 max-h-[360px] overflow-auto rounded-md border bg-muted/40 p-2 font-mono text-[11.5px] whitespace-pre-wrap">
+              <pre className="mt-1 max-h-[360px] overflow-auto rounded-md border bg-muted/40 p-2 font-mono text-xs whitespace-pre-wrap">
                 {d.file ?? "The file is missing."}
               </pre>
             )}
