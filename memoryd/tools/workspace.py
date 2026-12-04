@@ -13,13 +13,14 @@ from __future__ import annotations
 
 from ..db import iso
 from ..gate import Call, Release
+from ..workflows.agents import client_id
 from ..workflows.catalog import CatalogError
 from ..workflows.evidence import EvidenceError, Resolver, contains_quote
 from ..workflows.workspace import TASKS, Change
 from .registry import Arg, Label, Tool, has
 
 PURPOSE = "workflow_mapping"
-WORKFLOW_AGENTS = {f"workflow_{t}": t for t in TASKS}  # one registered client per role, so every read and write names its role
+WORKFLOW_AGENTS = {client_id(t): t for t in TASKS}  # one registered client per role, so every read and write names its role
 ACTIONS = {"discover": {"context", "checkpoint", "handoff", "finish", "start", "propose"},
            "deepen": {"context", "checkpoint", "handoff", "finish"},
            "review": {"context", "checkpoint", "handoff", "finish", "reject", "publish"},

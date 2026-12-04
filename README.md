@@ -98,9 +98,10 @@ Settings, all optional:
    same rules checks it on random grants in the tests.
 4. **Minimise.** The grant caps snippets (`max_items`) and characters (`max_chars`). Each snippet is one chunk of
    at most 600 characters. Only the grant's `fields` leave the gate. Every string that leaves (text, app, window
-   title, URL, speaker, anything a summary or a workflow quotes) goes through one function, `Release.put` in
+   title, URL, speaker, anything a summary or a workflow quotes) goes through one function, `Release.entry` in
    `gate.py`: it drops a field the grant does not release, masks with the grant's `redact` list (URLs also lose
-   credentials, query values and fragment), and charges the character budget.
+   credentials, query values and fragment), and charges the character budget one whole entry at a time, so a small
+   budget gives fewer entries, never hollow ones.
 5. **Receipt.** One hash-chained row per call in `ledger.sqlite`, written before the answer leaves. It stores
    references with the number of characters released from each, mask counts, the grant used and a hash of the query,
    never the query or the released text. A read cut short by its window limit says so on the answer and the receipt.
@@ -142,7 +143,9 @@ MCP tools (declared once, in `memoryd/tools/`; the server, the stdio bridge, rep
 - `my_access()`: what the agent holds and can request.
 - `request_access(purpose, reason?)`: ask the user up front; the reason appears on the consent card as the agent's words.
 - `workflow_workspace(action, …)`: only for Memory Layer's own workflow agents (drafts, handoffs, publish, finish).
-  Other agents never see it: `/mcp` serves each caller the tool list for its token.
+  Other agents never see it: `/mcp` serves each caller the tool list for its token (a call to an unlisted tool is
+  refused and receipted as `unknown_tool`). Which ids are Memory Layer's own is one rule, `memoryd/own_agents.py`;
+  a tool can be restricted only to ids that rule accepts.
 
 To add a tool, write a module in `memoryd/tools/` that declares it in a `TOOLS` tuple (name, description, one-line
 summary, arguments, handler, both activity-label forms; see `memoryd/tools/registry.py`) and add the module's name to

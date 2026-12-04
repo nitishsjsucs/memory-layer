@@ -32,17 +32,19 @@ def find_workflows(call: Call, purpose: str, q=None, limit=None) -> dict:
     wfs, visible, scope, held = _view(call)
     rel = Release(g)
     cap = min(limit or g.max_items, g.max_items)
-    items, withheld = [], 0
+    withheld = 0
     for w in wfs:
-        item = wfrel.release_workflow(w, g, visible, rel.put, rel.cite, detail=False)
-        if item is None:
+        if not wfrel.shown(w, visible):
             withheld += 1
             continue
-        if q and (item.get("partial") or not wfrel.matches(w, q)):
+        if q and not (wfrel.cited_refs(w) <= visible.keys() and wfrel.matches(w, q)):  # q matches whole workflows only
             continue
-        items.append(item)
-    rel.items = items[:cap]
-    rel.truncated = rel.truncated or len(items) > cap
+        if len(rel.items) >= cap:  # nothing is charged for what the cap leaves out
+            rel.truncated = True
+            continue
+        item = wfrel.release_workflow(w, g, visible, rel, detail=False)
+        if item is not None:  # None here: no room left in the budget (the release is truncated)
+            rel.items.append(item)
     hidden = Counter({"outside_scope": withheld}) if withheld else Counter()
     hidden.update(held.values())
     derived = {"catalog_revision": gate.catalog.read()["revision"], "workflows": len(wfs), "released": len(rel.items)}
@@ -59,15 +61,16 @@ def get_workflow(call: Call, purpose: str, workflow_id: str) -> dict:
     wfs, visible, scope, held = _view(call)
     w = next((w for w in wfs if w["id"] == workflow_id), None)
     rel = Release(g)
-    item = wfrel.release_workflow(w, g, visible, rel.put, rel.cite, detail=True) if w else None
+    seen = w is not None and wfrel.shown(w, visible)
+    item = wfrel.release_workflow(w, g, visible, rel, detail=True) if seen else None
     hidden = Counter()
-    if item is None:  # the answer is the same either way: a held-back workflow is never confirmed to exist
+    if not seen:  # the answer is the same either way: a held-back workflow is never confirmed to exist
         hidden["outside_scope" if w else held.get(workflow_id, "not_found")] = 1
-    else:
+    elif item is not None:
         rel.items = [item]
     derived = {"catalog_revision": gate.catalog.read()["revision"], "workflow": workflow_id}
     return call.allow(rel, scope=scope, retrieval="derived", items_max=1, withheld=hidden, derived=derived,
-                      note=NOT_IN_ACCESS if item is None else None)
+                      note=NOT_IN_ACCESS if not seen else None)
 
 
 TOOLS = (

@@ -25,7 +25,7 @@ from starlette.routing import Route
 
 from . import __version__
 from .control import bearer, register_control
-from .tools import dispatch
+from .tools import dispatch, refuse_unlisted
 from .tools.mcp import build_server, views
 
 CONSOLE_ORIGINS = r"^(https?://(localhost|127\.0\.0\.1)(:\d+)?|tauri://localhost|https?://tauri\.localhost)$"
@@ -50,7 +50,11 @@ def build_app(rt, console_token: str, host: str = "127.0.0.1"):
         token = bearer(ctx.headers) if ctx is not None else None
         return await anyio.to_thread.run_sync(lambda: dispatch(gate, token, name, args))
 
-    servers = [(build_server(tools, forward, with_context=True), clients) for tools, clients in views()]
+    async def unlisted(name: str, ctx: Context | None) -> None:  # a deny receipt, reason unknown_tool
+        token = bearer(ctx.headers) if ctx is not None else None
+        await anyio.to_thread.run_sync(lambda: refuse_unlisted(gate, token, name))
+
+    servers = [(build_server(tools, forward, with_context=True, on_unlisted=unlisted), clients) for tools, clients in views()]
     public = servers[0][0]  # every other agent's list; it also carries /health and the Control API
 
     @public.custom_route("/health", methods=["GET"])

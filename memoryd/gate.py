@@ -18,7 +18,7 @@ Order of checks for a request:
 
 Every MCP tool runs through one admission path, `Call`: who called, the policy read once, the resolution, the receipt
 base, and the refuse, fail and allow endings, so each call leaves exactly one receipt. The tools themselves are
-declared in `memoryd/tools/`. Whatever they release goes through `Release.put`, the only way a stored string leaves.
+declared in `memoryd/tools/`. Whatever they release goes through `Release.entry`, the only way a stored string leaves.
 """
 
 from __future__ import annotations
@@ -110,12 +110,14 @@ def release_url(url: str, types, counts: Counter, *, stored: bool = True) -> str
 class Release:
     """Everything one call releases, and the only way a stored string leaves the gate.
 
-    `put` is that way: it drops a moment field the grant does not release, masks with the grant's redaction (URLs also
-    lose credentials, query values and fragment, whatever ingest already did: `release_url`), shortens to a per-field
-    limit, and charges the grant's character budget, dropping (or, for a snippet's text, cutting) what does not fit. Masks are
-    counted for what is released. `cite` records which moment a released string came from and how many characters,
-    so the receipt lists references and sizes, never the text. A Release without a budget (the workflow workspace)
-    still masks, counts and records.
+    `entry` is that way: one entry of an answer (a moment, a session, a workflow step), whole or not at all. Each part
+    is masked with the grant's redaction (URLs also lose credentials, query values and fragment, whatever ingest
+    already did: `release_url`) and shortened to its limit; a part whose moment field the grant does not release is
+    absent, never null. The entry is charged to the character budget as one: if it does not fit, none of it is
+    released or charged and the answer is marked truncated. So a budget yields fewer entries, never hollow ones. Masks
+    are counted for what is released. `cite` records which moment released characters came from, so the receipt
+    lists references and sizes, never the text. A Release without a budget (the workflow workspace) still masks,
+    counts and records.
     """
 
     def __init__(self, g: Grant, *, budget: bool = True, stored: bool = True):
@@ -133,61 +135,73 @@ class Release:
     def used_chars(self) -> int:
         return self.chars
 
-    def _mask(self, value: str, field: str | None, limit: int | None) -> tuple[str, Counter]:
-        counts: Counter = Counter()
+    def _mask(self, value: str, field: str | None, limit: int | None, counts: Counter) -> str:
         if field == "url":
             text = release_url(value, self.g.redact, counts, stored=self.stored)
         else:
             r = redact(value, self.g.redact)
-            text, counts = r.text, r.counts
+            text = r.text
+            counts.update(r.counts)
         if limit and len(text) > limit:
             text = text[: limit - 1].rstrip() + "…"
-        return text, counts
-
-    def _take(self, text: str, counts: Counter, cut: bool) -> str | None:
-        if self.left is not None and len(text) > self.left:
-            self.truncated = True
-            if not cut or self.left <= 0:
-                return None
-            text = text[: max(0, self.left - 1)].rstrip() + "…"
-        if self.left is not None:
-            self.left -= len(text)
-        self.chars += len(text)
-        self.masked.update(counts)
         return text
 
-    def put(self, value: str | None, limit: int | None = None, field: str | None = None, *, cut: bool = False) -> str | None:
-        """A stored string as this grant releases it, or None. `field` names a moment field (text, app, window, url,
-        speaker) the grant must release; None is text the caller already decided to release (an agent's prose)."""
-        if not value or not isinstance(value, str) or (field is not None and field not in self.fields):
-            return None
-        return self._take(*self._mask(value, field, limit), cut)
+    def entry(self, parts: dict, *, cut: str | None = None) -> dict | None:
+        """One entry, whole or None (it did not fit what is left of the budget; the release is then truncated).
 
-    def cite(self, m: Moment, text: str | None) -> None:
-        """Record that `text` came from moment `m` (None: something derived from it, with no characters of its own)."""
+        `parts` maps each key to (value, limit, field): a string or a list of strings, the longest each may be, and the
+        moment field it is (text, app, window, url, speaker), which the grant must release; field None is text the
+        caller already decided to release (a workflow title an agent wrote). A part the grant does not release, or an
+        empty string, is left out; a granted list stays, even empty. `cut` names one string part (a snippet's text)
+        that may be shortened to fit instead, keeping at least one character."""
+        out: dict = {}
+        counts: Counter = Counter()
+        for key, (value, limit, field) in parts.items():
+            if field is not None and field not in self.fields:
+                continue
+            if isinstance(value, (list, tuple)):
+                out[key] = [self._mask(v, field, limit, counts) for v in value if v and isinstance(v, str)]
+            elif value and isinstance(value, str):
+                out[key] = self._mask(value, field, limit, counts)
+        size = _size(out)
+        if self.left is not None and size > self.left:
+            self.truncated = True
+            room = self.left - (size - len(out.get(cut) or ""))
+            if not isinstance(out.get(cut), str) or room < 1:
+                return None
+            out[cut] = out[cut][: room - 1].rstrip() + "…" if room > 1 else out[cut][:1]
+            size = _size(out)
+        if self.left is not None:
+            self.left -= size
+        self.chars += size
+        self.masked.update(counts)
+        return out
+
+    def put(self, value: str | None, limit: int | None = None, field: str | None = None, *, cut: bool = False) -> str | None:
+        """One string as an entry of its own: masked and charged whole, or None (not granted, empty, or no room)."""
+        out = self.entry({"v": (value, limit, field)}, cut="v" if cut else None)
+        return out.get("v") if out else None
+
+    def cite(self, m: Moment, text: str | None = None, chars: int = 0) -> None:
+        """Record that `text` (or `chars` characters) came from moment `m`; neither: something derived from it."""
         r = self._refs.get(m.ref)
         if r is None:
             r = self._refs[m.ref] = {"ref": m.ref, "ts": iso(m.ts), "chars": 0}
             self.released.append(r)
-        r["chars"] += len(text or "")
+        r["chars"] += len(text or "") + chars
 
     def moment(self, m: Moment, text: str, limit: int | None = None) -> dict | None:
-        """One moment as the grant releases it: the granted fields, masked, within the budget, its text cut to fit.
-        None when not even one character of its text fits next to its other fields."""
-        meta = [(f, *self._mask(getattr(m, f), f, None)) for f in MOMENT_FIELDS if f in self.fields and getattr(m, f)]
-        if self.left is not None and sum(len(t) for _, t, _ in meta) + 1 > self.left:
-            self.truncated = True
+        """One moment as the grant releases it: its text (cut to fit) and every other granted field, or None."""
+        out = self.entry({"text": (text, limit, "text"), **{f: (getattr(m, f), None, f) for f in MOMENT_FIELDS}}, cut="text")
+        if not out or not out.get("text"):
             return None
-        kept = {f: self._take(t, c, False) for f, t, c in meta}
-        body = self.put(text, limit, "text", cut=True)
-        item: dict = {"text": body} if body is not None else {}
+        item: dict = {"text": out.pop("text")}
         if "time" in self.fields:
             item["time"] = iso(m.ts)
         if "source" in self.fields:
             item["source"] = m.source
-        item.update({f: v for f, v in kept.items() if v})
-        self.cite(m, None)
-        self._refs[m.ref]["chars"] += len(body or "") + sum(len(v or "") for v in kept.values())
+        item.update(out)
+        self.cite(m, chars=_size(item) - len(item.get("time", "")) - len(item.get("source", "")))
         return item
 
     def moments(self, cands: list[Candidate], cap: int) -> "Release":
@@ -201,7 +215,15 @@ class Release:
         return self
 
     def budget(self, items_max: int) -> dict:
-        return {"items": f"{len(self.items)}/{items_max}", "chars": f"{self.chars}/{self.g.max_chars}"}
+        out = {"items": f"{len(self.items)}/{items_max}", "chars": f"{self.chars}/{self.g.max_chars}"}
+        if self.truncated:
+            out["truncated"] = True
+        return out
+
+
+def _size(entry: dict) -> int:
+    """Characters in an entry's strings (lists included)."""
+    return sum(len(v) if isinstance(v, str) else sum(len(x) for x in v) if isinstance(v, list) else 0 for v in entry.values())
 
 
 def release(cands: list[Candidate], g: Grant, cap: int) -> Release:

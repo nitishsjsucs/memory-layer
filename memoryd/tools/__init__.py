@@ -6,6 +6,8 @@ memory.py for examples) and add its name below. Nothing else lists tools.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from .registry import Registry, Tool
 
 REGISTRY = Registry.collect(
@@ -24,14 +26,17 @@ def listed_for(gate, token: str | None) -> tuple[Tool, ...]:
 def dispatch(gate, token: str | None, name: str, args: dict | None, *, strict: bool = False, listed: bool = False) -> dict:
     """Run one registered tool for the agent holding `token`, through the gate's admission path.
 
-    Raises KeyError for an unknown tool (`listed`: also for one the caller's MCP server does not list, as MCP does) and
+    Raises KeyError for an unknown tool (`listed`: also for one the caller's MCP server does not list, as MCP does,
+    after recording the attempt with `refuse_unlisted`) and
     ValueError for arguments it does not accept (`strict`: validated exactly as the MCP server validates them). Every
     call leaves exactly one receipt; a tool that wrote none is a bug, and its answer is never returned.
     """
     from ..gate import Call
 
-    tool = REGISTRY.get(name)
-    if listed and tool not in listed_for(gate, token):
+    tool = REGISTRY.tools.get(name)
+    if tool is None or (listed and tool not in listed_for(gate, token)):
+        if listed:
+            refuse_unlisted(gate, token, name)
         raise KeyError(name)
     values = tool.parse(args, strict=strict)
     call = Call(gate, tool, token)
@@ -40,6 +45,20 @@ def dispatch(gate, token: str | None, name: str, args: dict | None, *, strict: b
         call.fail("internal_error", f"{name} wrote no receipt")
         raise RuntimeError(f"tool {name} wrote no receipt; its answer was not released")
     return out
+
+
+@dataclass(frozen=True)
+class _Unlisted:
+    name: str  # the receipt's `tool`: a registered tool's name, else "unknown" (an agent's string is never stored)
+
+
+def refuse_unlisted(gate, token: str | None, name: str) -> dict:
+    """A call naming a tool the caller's MCP server does not list (an internal tool, or none at all). Nothing runs and
+    the agent gets MCP's unknown-tool error, but the attempt is on record: one receipt, decision deny, reason
+    unknown_tool, so the owner sees that the agent tried."""
+    from ..gate import Call
+
+    return Call(gate, _Unlisted(name if name in REGISTRY.tools else "unknown"), token).receipt("deny", "unknown_tool")
 
 
 def describe_call(name: str, args: dict | None) -> str:
@@ -52,4 +71,4 @@ def scrub_label(label: str) -> str:
     return REGISTRY.scrub(label)
 
 
-__all__ = ["REGISTRY", "Tool", "dispatch", "listed_for", "describe_call", "scrub_label"]
+__all__ = ["REGISTRY", "Tool", "dispatch", "listed_for", "refuse_unlisted", "describe_call", "scrub_label"]

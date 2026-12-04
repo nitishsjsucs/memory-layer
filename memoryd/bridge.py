@@ -44,7 +44,13 @@ def build_bridge(url: str, token: str) -> MCPServer:
         except Exception:
             return UNREACHABLE
 
-    return build_server(views()[0][0], forward, with_context=False)
+    async def unlisted(tool: str, ctx=None) -> None:  # memoryd records the attempt, as for an HTTP agent
+        try:
+            await call_tool(url, token, tool, {})
+        except Exception:
+            pass
+
+    return build_server(views()[0][0], forward, with_context=False, on_unlisted=unlisted)
 
 
 def run_bridge() -> int:

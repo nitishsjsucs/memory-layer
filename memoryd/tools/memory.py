@@ -76,7 +76,7 @@ def activity_summary(call: Call, purpose: str, start=None, end=None, app=None, q
     hidden = Counter(m["reason"] for m in seen.items if not m["visible"])
     rel = Release(g)
     stars = gate.catalog.stars() if gate.catalog is not None else []
-    summary = _activity_summary(read.moments, lo, hi, rel.put, rel.cite, stars, max_snippets=max(1, min(max_snippets or 8, 12)),
+    summary = _activity_summary(read.moments, lo, hi, rel, stars, max_snippets=max(1, min(max_snippets or 8, 12)),
                                 max_snippet_chars=max(160, min(max_snippet_chars or 500, 1200)), q=q)
     rel.items = [summary]
     out = call.allow(rel, scope=(lo, hi), retrieval="derived", items_max=1, withheld=hidden, at_least=seen.truncated,
@@ -86,23 +86,28 @@ def activity_summary(call: Call, purpose: str, start=None, end=None, app=None, q
 
 
 def _session_items(sessions: list[dict], rel: Release, cap: int) -> None:
-    """A day's work sessions: times, apps, the workflow each belongs to, and its first moment as evidence."""
+    """A day's work sessions: times, apps, the workflow each belongs to, and its first moment as evidence. Each session
+    is one entry, whole or left out (the answer is then truncated); only the fields the grant releases appear."""
     rel.truncated = rel.truncated or len(sessions) > cap
     f = rel.fields
     for s in sessions[:cap]:
-        item: dict = {"minutes": s["minutes"], "moments": s["moments"], "workflow": rel.put(s.get("workflow"), 160),
-                      "workflow_id": s.get("workflow_id")}
+        m = s["first"]
+        e = rel.entry({"workflow": (s.get("workflow"), 160, None), "apps": (s["apps"], 80, "app"),
+                       "window": (m.window, 100, "window"), "text": (m.text, 160, "text")})
+        if e is None:
+            continue
+        item: dict = {"minutes": s["minutes"], "moments": s["moments"]}
+        if "workflow" in e:  # only a session that belongs to a reviewed workflow has one
+            item.update(workflow=e["workflow"], workflow_id=s.get("workflow_id"))
         if "time" in f:
             item["from"], item["to"] = s["start"], s["end"]
-        if "app" in f:
-            item["apps"] = [x for x in (rel.put(a, 80, "app") for a in s["apps"]) if x]
-        m = s["first"]
-        snap = {"window": rel.put(m.window, 100, "window"), "text": rel.put(m.text, 160, "text")}
-        if snap["text"]:
-            rel.cite(m, snap["text"])
-        if any(snap.values()):
-            item["first"] = {k: v for k, v in snap.items() if v}
-        rel.items.append({k: v for k, v in item.items() if v is not None})
+        if "apps" in e:
+            item["apps"] = e["apps"]
+        first = {k: e[k] for k in ("window", "text") if k in e}
+        if first:
+            item["first"] = first
+            rel.cite(m, chars=sum(len(v) for v in first.values()))
+        rel.items.append(item)
 
 
 def _day(day: str | None, now: datetime):

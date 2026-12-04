@@ -45,9 +45,28 @@ def _function(tool: Tool, forward: Forward, with_context: bool):
     return fn
 
 
-def build_server(tools: tuple[Tool, ...], forward: Forward, *, with_context: bool) -> MCPServer:
-    """One MCP server listing exactly `tools`, with instructions that summarise exactly those tools."""
-    mcp = MCPServer(name="memory-layer", version=__version__, instructions=REGISTRY.instructions(tools))
+class ToolServer(MCPServer):
+    """An MCP server that also reports a call to a tool it does not list (MCP still answers "Unknown tool")."""
+
+    def __init__(self, *a, listed: frozenset[str], on_unlisted=None, **kw):
+        super().__init__(*a, **kw)
+        self.listed, self.on_unlisted = listed, on_unlisted
+
+    async def call_tool(self, name, arguments, context=None):
+        if name not in self.listed and self.on_unlisted is not None:
+            try:
+                await self.on_unlisted(name, context)
+            except Exception:  # recording the attempt never changes the answer
+                pass
+        return await super().call_tool(name, arguments, context)
+
+
+def build_server(tools: tuple[Tool, ...], forward: Forward, *, with_context: bool,
+                 on_unlisted: Callable[[str, Context | None], Awaitable[None]] | None = None) -> MCPServer:
+    """One MCP server listing exactly `tools`, with instructions that summarise exactly those tools. `on_unlisted` is
+    told of a call naming any other tool."""
+    mcp = ToolServer(name="memory-layer", version=__version__, instructions=REGISTRY.instructions(tools),
+                     listed=frozenset(t.name for t in tools), on_unlisted=on_unlisted)
     for t in tools:
         mcp.add_tool(_function(t, forward, with_context), name=t.name, description=t.description, annotations=annotations(t))
     return mcp

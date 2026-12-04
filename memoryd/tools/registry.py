@@ -6,8 +6,10 @@ admission path, the one-line summary the server instructions list, and its activ
 and the content-free one that stays after Forget). The MCP server, the stdio bridge, replay and the sandbox all derive
 from it; none of them lists tools by hand.
 
-Who may call a tool: `callers=None` is any connected agent. A frozenset names Memory Layer's own internal clients; such
-a tool is kept out of every other agent's tool list (see tools/mcp.py), and the gate refuses anyone else with a receipt.
+Who may call a tool: `callers=None` is any connected agent. A frozenset names Memory Layer's own agents, and only them:
+`own_agents.is_own` is the one rule for which ids those are, so a tool cannot be declared internal for any other id
+(registration fails). Such a tool is kept out of every other agent's tool list (tools/mcp.py), and the gate refuses
+anyone else with a receipt.
 
 Labels. Content (a search query, a draft title) only ever appears in a label inside curly quotes, “like this”, and a
 slot's value can never contain those quotes. So a label can be turned into its content-free form from the string alone
@@ -22,6 +24,8 @@ from functools import cached_property
 from typing import Annotated, Any, Callable
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
+
+from ..own_agents import is_own
 
 _SLOT = re.compile(r"\{([a-z_][a-z0-9_.]*)\}")
 _CONTENT_SLOT = re.compile(r"“\{([a-z_][a-z0-9_.]*)\}”")
@@ -123,6 +127,9 @@ class Tool:
             raise ValueError(f"{self.name}: duplicate argument names")
         if self.style not in ("decision", "ok"):
             raise ValueError(f"{self.name}: style must be decision or ok")
+        if self.callers is not None and (not self.callers or not all(is_own(c) for c in self.callers)):
+            outside = sorted(c for c in self.callers if not is_own(c)) or ["(none)"]
+            raise ValueError(f"{self.name}: callers must be Memory Layer's own agents (own_agents.py); not {', '.join(outside)}")
 
     @cached_property
     def model(self) -> type[BaseModel]:

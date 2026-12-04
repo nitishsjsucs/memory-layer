@@ -206,6 +206,16 @@ A receipt:
   or speaker the grant releases, all masked), 0 for a moment cited without any of its text. `budget.chars` is their sum
   plus anything derived (a workflow title, a summary's app names), against the grant's `max_chars`.
 - `masked` counts each kind masked in what was released (in any field), not in what was read and left out.
+- Answers are made of whole entries (a moment, an app, a session, a text, a workflow step): each carries every field the
+  grant releases for it, or is left out. A field the grant does not release is absent, never `null`, and a section
+  that needs one is left out (`activity_summary` has no `windows` without window titles, no `speakers` without
+  speakers). When the budget leaves entries out, the answer has `truncated: true` and the receipt
+  `budget.truncated: true` (also set when more matched than the item cap). `activity_summary` spends the budget on its
+  outline first (apps, then sessions with their apps and case ids), then windows, key texts, audio and snippets;
+  its sessions carry no text of their own (key texts do).
+- A call naming a tool the agent's MCP server does not list (an internal tool, or no tool at all) runs nothing and gets
+  MCP's unknown-tool error, but leaves a receipt: `decision: deny`, `reason: unknown_tool`, `tool` the registered
+  tool's name or `unknown` (the agent's own string is never stored).
 - `withheld.at_least: true` means counting stopped at a cap, so the count is a lower bound. It is absent otherwise.
 - `cut_short: {"kept": "newest" | "oldest", "cutoff": "…Z"}` means the time window held more moments than one read
   covers (20,000; the lens classifies 5,000), so nothing before (`newest`) or after (`oldest`) `cutoff` was read. The
@@ -466,8 +476,9 @@ never uses the real data folder). `GET /v1/status` reports `"demo": true` there,
 "args": {…the tool's arguments…}}` →
 `{"agent", "tool", "args", "result": <exactly what the MCP tool returns>, "receipt": <the receipt it left>}`. It runs the
 same gate code as the MCP tools, with the sandbox agent's own token, and every argument reaches the tool. A tool the
-agent's server does not list (`workflow_workspace` is listed only to Memory Layer's own workflow agents) or an argument
-the server would reject (a wrong type, a `limit` out of bounds) returns `400` with the reason.
+agent's server does not list (`workflow_workspace` is listed only to Memory Layer's own workflow agents) returns `400`
+and leaves an `unknown_tool` receipt, as over MCP; an argument the server would reject (a wrong type, a `limit` out of
+bounds) returns `400` with the reason.
 
 `POST /v1/demo/reset` restores the full sample day and week in the sample capture service, empties memory.sqlite and the
 ledger (receipts, consent, pause), and ingests again. It returns the ingest report.

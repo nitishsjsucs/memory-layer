@@ -18,7 +18,7 @@ from memoryd.tools.workspace import _citations
 from memoryd.workflows.agents import client_id
 
 from .conftest import NOW
-from .test_workflows import Agent, make_rt, refund_payload, release_payload, run_cycle
+from .test_workflows import Agent, make_rt, refund_payload, release_payload, review, run_cycle
 
 WF = "workflow_mapping"
 EMAIL, PHONE, KEY, SESSION, FRAG = "kai.planted@orbitpay.dev", "(415) 555-0142", "sk_live_PLANTED1234567890", "PLANTEDSESSION99", "PLANTEDFRAG"
@@ -133,7 +133,7 @@ def test_fields_the_grant_does_not_release_never_leave(planted):
         assert "deploy — [EMAIL]" not in blob and "Orbit Admin" not in blob and "orbitpay.dev/keys" not in blob
     assert all(set(i) <= {"time", "app", "text"} for i in found["items"])
     texts = summary["key_texts"] + summary["snippets"] + summary["audio_summary"]["top_transcriptions"]
-    assert all(w["window"] is None for w in summary["windows"]) and not any("window" in t or "speaker" in t for t in texts)
+    assert "windows" not in summary and not any("window" in t or "speaker" in t for t in texts)  # a section needing titles is left out
 
 
 def test_workspace_receipts_list_every_cited_moment_and_its_size(rt):
@@ -202,3 +202,78 @@ def test_receipts_consents_and_pause_signal_the_console_without_content(rt):
     rt.ledger.pause.resume()
     assert drain() == [{"kind": "pause", "paused": True}, {"kind": "pause", "paused": False}]
     assert not hasattr(rt.gate, "events") and all(v is not rt for v in vars(rt.gate).values())  # the gate holds no runtime
+
+
+def _entries(v, path="answer"):
+    """Every list of dicts in an answer, with where it sits."""
+    if isinstance(v, dict):
+        for k, x in v.items():
+            yield from _entries(x, f"{path}.{k}")
+    elif isinstance(v, list):
+        if v and all(isinstance(x, dict) for x in v):
+            yield path, v
+        for x in v:
+            yield from _entries(x, path)
+
+
+def _no_nulls(v, path="answer"):
+    if isinstance(v, dict):
+        for k, x in v.items():
+            assert x is not None, f"{path}.{k} is null"
+            _no_nulls(x, f"{path}.{k}")
+    elif isinstance(v, list):
+        for x in v:
+            _no_nulls(x, path)
+
+
+OPTIONAL = {"workflow", "workflow_id", "note"}  # only on entries that have one: a session in a workflow, a star with a note
+
+
+def test_a_small_budget_yields_whole_entries_never_hollow_ones(tmp_path, monkeypatch):
+    """A grant without window titles and a 260-character budget: fewer entries, each with every field the grant
+    releases for it, the outline (apps, sessions) before texts, and the answer and receipt say they were cut short."""
+    monkeypatch.delenv("MEMORYLAYER_POLICY", raising=False)
+    text = (REPO_ROOT / "policy" / "policy.yaml").read_text().replace("        max_chars: 1200", "        max_chars: 260", 1)  # cursor's
+    (tmp_path / "policy.yaml").write_text(text)
+    rt = make_rt(tmp_path)
+    tok = rt.clients.mint("cursor")  # coding_help: time, app and text only
+    summary = rt.gate.activity_summary(tok, "coding_help")
+    day = rt.gate.reconstruct_day(tok, "coding_help", "today")
+    for out in (summary, day):
+        assert out["truncated"] is True and receipt(rt, out)["budget"]["truncated"] is True
+        _no_nulls(out)
+        for path, entries in _entries(out):
+            keys = set().union(*entries) - OPTIONAL
+            assert all(keys <= set(e) for e in entries), (path, [keys - set(e) for e in entries])
+        assert not any(k in json.dumps(out) for k in ('"window"', '"windows"', '"source"', '"speaker'))
+    s = summary["summary"]
+    assert len(s["apps"]) == 3 and len(s["sessions"]) == 9 and all(x["apps"] for x in s["sessions"])  # the whole outline
+    assert s["key_texts"] and not s["snippets"]  # then texts, as far as the budget goes
+    assert int(receipt(rt, summary)["budget"]["chars"].split("/")[0]) <= 260
+    assert all(set(x) == {"minutes", "moments", "from", "to", "apps", "first"} and set(x["first"]) == {"text"} for x in day["items"])
+
+
+def test_released_workflows_are_whole_entries_too(tmp_path, monkeypatch):
+    """Workflow summaries, steps and procedure items, for a grant without window titles and a small budget."""
+    monkeypatch.delenv("MEMORYLAYER_POLICY", raising=False)
+    helper = HELPER.replace("allow_apps: [Google Chrome]", "allow_apps: [Google Chrome, Slack, Terminal]") \
+                   .replace("allow_url_domains: [orbitpay.dev]", "allow_url_domains: [orbitpay.dev, stripe.com, github.com]") \
+                   .replace("fields: [time, source, app, window, url, speaker, text]", "fields: [time, app, text]") \
+                   .replace("max_chars: 20000", "max_chars: 700")
+    (tmp_path / "policy.yaml").write_text((REPO_ROOT / "policy" / "policy.yaml").read_text() + helper)
+    rt = make_rt(tmp_path)
+    run_cycle(rt, [refund_payload, release_payload], tamper=False)
+    review(rt)
+    tok = rt.clients.mint("orbit_helper")
+    found = rt.gate.find_workflows(tok, WF)
+    wid = next(w["id"] for w in rt.catalog.workflows() if w["title"] == "Handle a refund request")
+    full = rt.gate.get_workflow(tok, WF, wid)
+    for out in (found, full):
+        assert out["items"] and out["truncated"] is True and receipt(rt, out)["budget"]["truncated"] is True
+        _no_nulls(out)
+        for path, entries in _entries(out):
+            keys = set().union(*entries) - OPTIONAL - {"quote_expired", "open_questions"}
+            assert all(keys <= set(e) for e in entries), (path, [keys - set(e) for e in entries])
+        assert int(receipt(rt, out)["budget"]["chars"].split("/")[0]) <= 700
+    wf = full["items"][0]
+    assert {"workflow", "trigger", "outcome", "description"} <= set(wf) and wf["steps"]  # never a step without its workflow's title

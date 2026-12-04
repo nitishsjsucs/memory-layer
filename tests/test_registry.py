@@ -56,11 +56,15 @@ def test_the_server_lists_exactly_the_registry_for_each_caller(rt):
                 assert list(t["inputSchema"]["properties"]) == [a.name for a in decl.args]
                 assert t["inputSchema"].get("required", []) == [a.name for a in decl.args if a.required]
                 assert t["annotations"]["readOnlyHint"] is decl.read_only
-        # an outside agent cannot call an internal tool it was not shown: MCP answers "unknown tool", nothing is read
-        before = rt.ledger.receipts.count()
-        out = rpc(c, outside, "tools/call", {"name": "workflow_workspace", "arguments": {"action": "context"}})
-        assert out["isError"] and "Unknown tool" in out["content"][0]["text"]
-        assert rt.ledger.receipts.count() == before
+        # an outside agent cannot call a tool it was not shown: MCP answers "unknown tool", nothing runs, and one deny
+        # receipt (reason unknown_tool) records that it tried, naming a registered tool, never the agent's own string
+        for name, recorded in (("workflow_workspace", "workflow_workspace"), ("delete_everything", "unknown")):
+            before = rt.ledger.receipts.count()
+            out = rpc(c, outside, "tools/call", {"name": name, "arguments": {"action": "context"}})
+            assert out["isError"] and "Unknown tool" in out["content"][0]["text"]
+            assert rt.ledger.receipts.count() == before + 1
+            rec = rt.ledger.receipts.read(1, newest_first=True)[0]
+            assert (rec["tool"], rec["client_id"], rec["decision"], rec["reason"], rec["released"]) == (recorded, "cursor", "deny", "unknown_tool", [])
         out = rpc(c, wf, "tools/call", {"name": "workflow_workspace", "arguments": {"action": "context"}})
         assert json.loads(out["content"][0]["text"])["ok"] is True
 
@@ -91,6 +95,7 @@ def test_replay_and_the_sandbox_call_exactly_what_the_callers_server_lists(rt, t
         assert rt.demo_agent("cursor", name, args)["receipt"]["tool"] == name
     with pytest.raises(ValueError, match="tool must be one of: " + ", ".join(PUBLIC)):
         rt.demo_agent("cursor", "workflow_workspace", {"action": "context"})
+    assert rt.ledger.receipts.read(1, newest_first=True)[0]["reason"] == "unknown_tool"  # the attempt is on record
     with pytest.raises(ValueError, match="limit"):  # validated as the MCP server validates it
         rt.demo_agent("cursor", "search_memory", {"purpose": "coding_help", "query": "x", "limit": 500})
     out = rt.demo_agent("cursor", "recent_activity", {"purpose": "coding_help", "start": "2000-01-01T00:00:00Z", "app": "Terminal"})
@@ -119,6 +124,19 @@ def test_every_valid_call_by_an_allowed_client_writes_exactly_one_receipt(rt):
     # an internal tool called through the gate's Python API by anyone else is refused, with its own receipt
     out = rt.gate.workflow_workspace(tokens[None], "context")
     assert out["ok"] is False and rt.ledger.receipts.get(out["receipt_id"])["reason"] == "not_a_workflow_agent"
+
+
+def test_only_memory_layers_own_agents_can_be_internal_callers():
+    from memoryd.own_agents import is_own
+
+    def tool(callers):
+        return Tool(name="x", description="d", summary="s", args=(), handler=lambda call: {}, labels=(Label("x", "x"),), callers=callers)
+
+    assert all(is_own(c) for t in REGISTRY if t.callers for c in t.callers)
+    assert tool(frozenset({"workflow_review"})).callable_by("workflow_review")
+    for bad in (frozenset({"cursor"}), frozenset({"workflow_review", "owner"}), frozenset()):
+        with pytest.raises(ValueError, match="own agents"):
+            tool(bad)
 
 
 def test_a_tool_cannot_register_without_both_label_forms():
