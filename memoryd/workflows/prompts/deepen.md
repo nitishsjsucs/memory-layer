@@ -23,7 +23,13 @@ teams named in the work, bottlenecks (waiting, switching, rework or handoff, eac
 direct, influence, external or required, and why), and limitations. Investigate time per run alongside the procedure:
 save supported timingRuns rather than leaving them empty by default.
 
+You read every occurrence, so you can see what changes between runs. Propose those values as variables: an input the
+job starts from (an order id, an amount, a customer) or an output it produces (a refund id, a version tag), each with
+a short name in the user's terms, a description and examples. An example is a stage name and a value copied exactly
+from a quote in that stage's procedure. Memory Layer keeps a variable only if every example is found in a verified
+quote of the stage it names; the user decides whether to use it. Leave out what is the same in every run.
+
 Hand the complete payload to review with workflow_workspace handoff (assignee "review"), including description and
-stages with name, description, procedure and evidence. The note explains your research; it does not change the payload.
-Work on independent drafts; a difficult candidate must not block the others. Finish when you have handed off all of
-your assigned drafts.
+stages with name, description, procedure and evidence, and any variables. The note explains your research; it does not
+change the payload. Work on independent drafts; a difficult candidate must not block the others. Finish when you have
+handed off all of your assigned drafts.

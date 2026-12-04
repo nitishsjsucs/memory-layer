@@ -31,6 +31,15 @@ When cited moments leave the index (memoryd/stores.py):
   userCorrection, the review note, and the profile.
 - retention only ends how long verbatim memory is kept: quotes and evidence from expired moments go the same way, but
   the prose, step structure and timing numbers stay, marked expired, and a reviewed workflow stays reviewed.
+
+Variables (variables.py) are the owner's: `variables` on a record, made and changed only through `variable()`, carried
+over untouched by every agent publish and kept in its saved versions like any owner edit. Agents' suggestions sit apart
+in `variableSuggestions` until the owner accepts or dismisses one (`dismissedVariables`: names not offered again).
+Placing references in a field marks it the owner's with the value "variables" instead of True: agents can no longer
+overwrite it, but the rest of the text is still the agents', so Forget's prose check still reads it. An example value is
+captured text: Forget, a new exclusion and retention remove an example whose source moment goes (or, for Forget and
+exclusions, whose value repeats a detail only the removed moments held), in every version and the backup; the
+variable keeps its name and description. Suggestions go the same way, whole.
 """
 
 from __future__ import annotations
@@ -47,6 +56,7 @@ from typing import Callable
 
 from ..db import iso
 from ..files import read_json, secure_dir, write_atomic, write_json
+from . import variables as vm
 from . import workspace as wsm
 from .distinctive import found, identifiers, vocabulary
 from .evidence import (EVIDENCE_KEYS, NOTE_NO_PROCEDURE, NOTE_NO_SEQUENCE, NOTE_ONE_DAY, EvidenceError, OUTPUT_CONTRACT, Resolver,
@@ -69,6 +79,12 @@ NOTE_EXPIRED = ("Some evidence has expired under your retention setting. Its quo
 NOTE_TEXT_REMOVED = "Details from deleted evidence were removed from this workflow's text; the workflow agents will rewrite it."
 UNCITED_LISTS = ("variations", "handoffs", "openQuestions")  # agent observations with no citation (limitations: see _own_note)
 QUOTE_WITHHELD = "The moment this quote came from is gone or outside your access. Read the sources again before relying on it."
+VARIABLES = "variables"  # a userEdits / userEdited value: the owner only placed variable references in this text
+
+
+def _owners(marker) -> bool:
+    """Text the owner wrote (an edit), as opposed to agents' text the owner only put variable references in."""
+    return marker is True
 
 
 class CatalogError(ValueError):
@@ -114,6 +130,7 @@ def agent_view(w: dict, resolver: Resolver | None = None) -> dict:
         "captureSequence": [{k: e.get(k) for k in ("timestamp", "app")} for e in w.get("captureSequence") or [] if seen(e)],
         "timingRuns": _timing_runs(w.get("timing"), seen), "limitations": w.get("limitations"), "openQuestions": w.get("openQuestions"),
         "quality": w.get("quality"), "apps": w.get("apps"), "evidence": refs(w.get("evidence")),
+        "variables": [{k: v.get(k) for k in ("name", "kind", "description")} for v in w.get("variables") or []],
         "stages": [{"name": s.get("name"), "description": s.get("description"), "timingRuns": _timing_runs(s.get("timing"), seen),
                     "apps": s.get("apps"), "confidence": s.get("confidence"), "userEdited": bool(s.get("userEdited")),
                     "evidenceDeleted": bool(s.get("evidenceDeleted")), "evidenceExpired": bool(s.get("evidenceExpired")),
@@ -141,8 +158,6 @@ def owner_view(w: dict, moments: dict | None) -> dict:
     its window title and speaker: the owner's own memory), and only while the moment still exists; a quote whose moment
     is gone is not returned. `moments` maps ref -> Moment for the refs the record cites (None: no index to render from)."""
     w = copy.deepcopy(w)
-    if moments is None:
-        return w
 
     def point(e: dict) -> dict | None:
         m = moments.get(e.get("ref"))
@@ -166,6 +181,9 @@ def owner_view(w: dict, moments: dict | None) -> dict:
             quote(r["start"])
             quote(r["end"])
 
+    _variables_view(w, moments)
+    if moments is None:
+        return w
     w["evidence"] = [x for x in (point(e) for e in w.get("evidence") or []) if x]
     if any(e.get("ref") not in moments for e in w.get("captureSequence") or []):
         w["captureSequence"] = []
@@ -176,6 +194,21 @@ def owner_view(w: dict, moments: dict | None) -> dict:
             quote(p)
         timing(s.get("timing"))
     return w
+
+
+def _variables_view(w: dict, moments: dict | None) -> None:
+    """The owner's variables as the console shows them: where each is used, and no example value whose source moment
+    memory no longer holds (`sourceUnavailable`). A suggestion with such an example is not offered."""
+    def live(e: dict) -> bool:
+        return moments is None or all(s.get("ref") in moments for s in e.get("sources") or [])
+
+    for v in w.get("variables") or []:
+        v["uses"] = vm.uses(w, v.get("name") or "")
+        for e in v.get("examples") or []:
+            if not live(e):
+                e.pop("value", None)
+                e["sourceUnavailable"] = True
+    w["variableSuggestions"] = [s for s in w.get("variableSuggestions") or [] if all(live(e) for e in s.get("examples") or [])]
 
 
 def workflow_index(w: dict) -> dict:
@@ -290,8 +323,9 @@ class Removal:
 def _scrub(w: dict, rm: Removal) -> dict[str, set]:
     """Take the gone references out of one workflow record. Removed: the item goes (a timing run with a removed end goes
     whole). Expired: evidence points go; procedure items, timing runs and bottlenecks keep their claim and address but
-    lose the quote, marked expired. Returns the gone refs by status."""
-    gone: dict[str, set] = {REMOVED: set(), EXPIRED: set()}
+    lose the quote, marked expired. Variable examples and suggestions go whenever a source goes, removed or expired
+    (_scrub_variables). Returns the gone refs by status, and under VARIABLES what the variables lost."""
+    gone: dict[str, set] = {REMOVED: set(), EXPIRED: set(), VARIABLES: _scrub_variables(w, rm)}
     tallies = [gone]  # the workflow's, and while a stage is scrubbed, that stage's too
 
     def mark(item: dict) -> str | None:
@@ -361,6 +395,29 @@ def _scrub(w: dict, rm: Removal) -> dict[str, set]:
     return gone
 
 
+def _scrub_variables(w: dict, rm: Removal) -> set:
+    """An example value is captured text: it goes with any moment it came from, expired ones included (it is the
+    verbatim memory retention ends). A variable keeps its name and description; a suggestion goes whole. The values of
+    removed examples join the tokens the prose check looks for, like removed quotes. Returns what went (ids)."""
+    out: set = set()
+
+    def stands(e: dict, owner: str) -> bool:
+        sts = [rm.status(x) for x in e.get("sources") or []]
+        if not any(sts):
+            return True
+        out.add(owner)
+        if REMOVED in sts and rm.scrubs_prose and isinstance(e.get("value"), str):
+            rm.tokens |= identifiers([e["value"]])
+        return False
+
+    for v in w.get("variables") or []:
+        if v.get("examples"):
+            v["examples"] = [e for e in v["examples"] if stands(e, v.get("id"))]
+    if w.get("variableSuggestions"):
+        w["variableSuggestions"] = [x for x in w["variableSuggestions"] if all([stands(e, x.get("id")) for e in x.get("examples") or []])]
+    return out
+
+
 def _settle(w: dict, gone: dict[str, set], now: datetime, stripped: dict | None = None) -> None:
     """The workflow-level consequences of losing evidence (see the module docstring). `stripped`: what _strip took
     out of the record's text, if anything."""
@@ -426,10 +483,17 @@ def _quotes(v) -> list[str]:
 
 
 def _agent_text(w: dict):
-    """Every string in a record that an agent wrote and the owner has not since made their own."""
+    """Every string in a record that an agent wrote and the owner has not since made their own (text the owner only put
+    variable references in is still the agents'; the references themselves are the owner's and are left out)."""
+    names = {v.get("name") for v in w.get("variables") or []}
+    for t in _agent_strings(w):
+        yield vm.unreferenced(t, names) if isinstance(t, str) else t
+
+
+def _agent_strings(w: dict):
     owner = w.get("userEdits") or {}
     for f in TEXT_FIELDS:
-        if not owner.get(f):
+        if not _owners(owner.get(f)):
             yield w.get(f)
     for k in ("people", "teams", *UNCITED_LISTS):
         yield from w.get(k) or []
@@ -439,11 +503,11 @@ def _agent_text(w: dict):
     for t in (w.get("timing"), *(s.get("timing") for s in w.get("stages") or [])):
         yield from (r.get("summary") for r in (t or {}).get("runs") or [])
     for s in w.get("stages") or []:
-        if not s.get("userEdited"):
+        if not _owners(s.get("userEdited")):
             yield s.get("name")
             yield s.get("description")
         yield from (q for q in s.get("openQuestions") or [] if q != NOTE_NO_PROCEDURE)
-        yield from (p.get("text") for p in s.get("procedure") or [] if not p.get("userEdited"))
+        yield from (p.get("text") for p in s.get("procedure") or [] if not _owners(p.get("userEdited")))
 
 
 def _strip(w: dict, rm: Removal, lost: bool, standing: Callable[[set[str]], set[str]]) -> dict | None:
@@ -475,13 +539,19 @@ def _strip(w: dict, rm: Removal, lost: bool, standing: Callable[[set[str]], set[
             if mine != (s.get("openQuestions") or []):
                 s["openQuestions"] = mine
                 fields.add(f"stages[{i}].openQuestions")
-    hits = set().union(*(found(t, rm.tokens) for t in _agent_text(w) if isinstance(t, str))) if rm.tokens else set()
+    names = {v.get("name") for v in w.get("variables") or []}
+
+    def holding(texts) -> set[str]:
+        return set().union(*(found(t, rm.tokens) for t in texts if isinstance(t, str))) if rm.tokens else set()
+
+    prose = holding(_agent_text(w))
+    hits = prose | holding(vm.strings(w))
     gone = hits - standing(hits) if hits else set()
     if gone:
         owner = w.get("userEdits") or {}
 
         def bad(text) -> bool:
-            return bool(found(text, gone)) if isinstance(text, str) else False
+            return bool(found(vm.unreferenced(text, names), gone)) if isinstance(text, str) else False
 
         def prune(where: dict, key: str, path: str, protected=lambda x: False, text=lambda x: x) -> None:
             items = where.get(key) or []
@@ -490,11 +560,11 @@ def _strip(w: dict, rm: Removal, lost: bool, standing: Callable[[set[str]], set[
                 where[key] = left
                 fields.add(path)
 
-        if not owner.get("title") and bad(w.get("title")) and w.get("title") != PLACEHOLDER_TITLE:
+        if not _owners(owner.get("title")) and bad(w.get("title")) and w.get("title") != PLACEHOLDER_TITLE:
             w["title"] = PLACEHOLDER_TITLE
             renamed.append("title")
         for f in ("description", "trigger", "outcome"):
-            if not owner.get(f) and bad(w.get(f)):
+            if not _owners(owner.get(f)) and bad(w.get(f)):
                 w[f] = ""
                 fields.add(f)
         for k in ("people", "teams", *UNCITED_LISTS):
@@ -510,7 +580,7 @@ def _strip(w: dict, rm: Removal, lost: bool, standing: Callable[[set[str]], set[
                     r["summary"] = ""
                     fields.add(path)
         for i, s in enumerate(stages):
-            if not s.get("userEdited"):
+            if not _owners(s.get("userEdited")):
                 if bad(s.get("name")) and s["name"] != f"Step {i + 1}":
                     old, s["name"] = s["name"], f"Step {i + 1}"
                     renamed.append(f"stages[{i}].name")
@@ -521,10 +591,22 @@ def _strip(w: dict, rm: Removal, lost: bool, standing: Callable[[set[str]], set[
                     s["description"] = ""
                     fields.add(f"stages[{i}].description")
             prune(s, "openQuestions", f"stages[{i}].openQuestions", lambda q: q == NOTE_NO_PROCEDURE)
-            prune(s, "procedure", f"stages[{i}].procedure", lambda d: bool(d.get("userEdited")), lambda d: d.get("text"))
+            prune(s, "procedure", f"stages[{i}].procedure", lambda d: _owners(d.get("userEdited")), lambda d: d.get("text"))
+        for v in w.get("variables") or []:  # the owner's name and description stay; an example repeating the detail goes
+            left = [e for e in v.get("examples") or [] if not bad(e.get("value"))]
+            if len(left) != len(v.get("examples") or []):
+                v["examples"] = left
+                fields.add("variables")
+        left = [x for x in w.get("variableSuggestions") or []
+                if not (bad(x.get("name")) or bad(x.get("description")) or any(bad(e.get("value")) for e in x.get("examples") or []))]
+        if len(left) != len(w.get("variableSuggestions") or []):
+            w["variableSuggestions"] = left
+            fields.add("variableSuggestions")
+        if any(bad(x) for x in w.get("dismissedVariables") or []):  # memory only: never shown, so not reported
+            w["dismissedVariables"] = [x for x in w["dismissedVariables"] if not bad(x)]
     if not (fields or renamed):
         return None
-    return {"reason": rm.reason, "fields": sorted(fields), "renamed": renamed, "prose": bool(gone)}
+    return {"reason": rm.reason, "fields": sorted(fields), "renamed": renamed, "prose": bool(gone & prose)}
 
 
 def _scrub_workspace(ws: dict, rm: Removal, standing: Callable[[set[str]], set[str]] | None = None) -> tuple[int, int]:
@@ -730,8 +812,8 @@ class WorkflowCatalog:
                 pass
 
     def live(self, w: dict) -> dict | None:
-        """The moments a record cites that still exist (None without an index)."""
-        return self.sources.moments(cited_refs(w)) if self.sources is not None else None
+        """The moments a record cites (its variables' sources included) that still exist (None without an index)."""
+        return self.sources.moments(cited_refs(w) | vm.refs(w)) if self.sources is not None else None
 
     def owner_record(self, w: dict) -> dict:
         return owner_view(w, self.live(w))
@@ -867,8 +949,11 @@ class WorkflowCatalog:
                 self._write(cat)
                 raise CatalogError(str(e), 422) from e
             wid = nxt.pop("_ids")[0]
+            suggested = nxt.pop("_suggested")[0]
             receipt = {"revision": nxt["revision"], "changes": nxt["changes"], "checkedThrough": nxt["checkedThrough"], "workflowId": wid,
                        "verifiedReferences": resolver.reads}
+            if suggested is not None:  # only a payload with `variables` gets this, so an agent that sends none sees no change
+                receipt["variableSuggestions"] = suggested
             ws = wsm.state(nxt)
             d = ws["drafts"][draft_id]
             d["history"].append({"agent": wsm.REVIEW, "note": note, "revision": wsm.revision(ws) + 1, "to": None, "at": iso(self.clock())})
@@ -892,6 +977,7 @@ class WorkflowCatalog:
             through = ws["cycle"]["end"]
             nxt = reconcile(cat, [], through, by="review", now=self.clock())
             nxt.pop("_ids")
+            nxt.pop("_suggested")
             ws = wsm.state(nxt)
             ws["cycle"].setdefault("notes", {})[wsm.REVIEW] = note
             receipt = {"revision": nxt["revision"], "changes": ws["cycle"].get("changes"), "checkedThrough": through}
@@ -927,8 +1013,8 @@ class WorkflowCatalog:
                 if snap is None:
                     raise CatalogError("That version is no longer kept.", 404)
                 restored = copy.deepcopy(snap["workflow"])
-                for k in ("id", "createdAt", "userCorrection"):
-                    restored[k] = w.get(k)
+                for k in ("id", "createdAt", "userCorrection", "variableSuggestions", "dismissedVariables"):
+                    restored[k] = w.get(k)  # the variables come back with the text that uses them; decisions on suggestions stay
                 w.clear()
                 w.update(restored)
                 w["restoredFrom"] = body["restore_revision"]
@@ -963,6 +1049,10 @@ class WorkflowCatalog:
     @staticmethod
     def _edit_stages(w: dict, stages: list, edits: dict) -> None:
         old = w.get("stages") or []
+        moved: dict[str, str | None] = {}  # old field path -> new one (None: removed), for the variables' examples
+        for i, s in enumerate(old):
+            moved.update({f"stages[{i}].name": None, f"stages[{i}].description": None,
+                          **{f"stages[{i}].procedure[{j}]": None for j, _ in enumerate(s.get("procedure") or [])}})
         if len(stages) > 100:
             raise CatalogError("At most 100 steps.")
         new, structural = [], len(stages) != len(old)
@@ -970,6 +1060,8 @@ class WorkflowCatalog:
             if not isinstance(s, dict) or not str(s.get("name") or "").strip():
                 raise CatalogError(f"Step {i + 1} needs a name.")
             src = s.get("source_index")
+            if isinstance(src, int) and 0 <= src < len(old):
+                moved.update({f"stages[{src}].name": f"stages[{i}].name", f"stages[{src}].description": f"stages[{i}].description"})
             base = copy.deepcopy(old[src]) if isinstance(src, int) and 0 <= src < len(old) else {
                 "timing": None, "procedure": [], "openQuestions": [], "apps": [], "confidence": 0, "observedOccurrences": 0,
                 "observedDays": 0, "evidence": []}
@@ -988,6 +1080,8 @@ class WorkflowCatalog:
                     if not text:
                         continue
                     k = b.get("source_index")
+                    if isinstance(src, int) and 0 <= src < len(old) and isinstance(k, int) and 0 <= k < len(old_proc):
+                        moved[f"stages[{src}].procedure[{k}]"] = f"stages[{i}].procedure[{len(proc)}]"
                     item = copy.deepcopy(old_proc[k]) if isinstance(k, int) and 0 <= k < len(old_proc) else {}
                     structural = structural or k != j
                     if item.get("text") != text or item.get("kind") != b["kind"]:
@@ -995,17 +1089,164 @@ class WorkflowCatalog:
                     item.update(kind=b["kind"], text=text)
                     proc.append(item)
                 base["procedure"] = proc
+            elif isinstance(src, int) and 0 <= src < len(old):
+                moved.update({f"stages[{src}].procedure[{k}]": f"stages[{i}].procedure[{k}]" for k, _ in enumerate(base.get("procedure") or [])})
             base["userEdited"] = True
             new.append(base)
         renamed = {o.get("name"): n["name"] for o, n in zip([old[s["source_index"]] if isinstance(s.get("source_index"), int)
                                                               and 0 <= s["source_index"] < len(old) else {} for s in stages], new)}
         w["bottlenecks"] = [{**b, "stage": renamed[b["stage"]]} for b in w.get("bottlenecks") or [] if b.get("stage") in renamed]
         w["stages"] = new
+        vm.Change(w).remap({k: v for k, v in moved.items() if k != v})
         edits["stages"] = True
         if structural:  # the evidence no longer describes this structure: claims drop back to a candidate
             w["evidenceStatus"] = "candidate"
             w["timing"] = None
             w["captureSequence"] = []
+
+    # ------------------------------------------------------------------ variables (the owner's alone)
+    VARIABLE_ACTIONS = ("create", "update", "add_example", "remove_example", "apply", "delete", "accept", "dismiss")
+
+    def variable(self, wid: str, body: dict) -> dict:
+        """One owner operation on a workflow's variables (see variables.py and docs/control-api.md). Like any owner
+        edit: a stale `expected_revision` is refused, the previous version is kept, the review status never changes,
+        and the fields that gained or lost a reference become the owner's (marked VARIABLES) so agents keep off them."""
+        action = body.get("action")
+        if action not in self.VARIABLE_ACTIONS:
+            raise CatalogError(f"action must be one of {', '.join(self.VARIABLE_ACTIONS)}")
+        with self.lock:
+            cat = self._mutable()
+            w = next((w for w in cat["workflows"] if w["id"] == wid), None)
+            if w is None:
+                raise CatalogError("Workflow not found", 404)
+            if body.get("expected_revision") != w.get("revision"):
+                raise CatalogError("This workflow changed. Reload it before editing.", 409)
+            before = copy.deepcopy(w)
+            ch = vm.Change(w)
+            try:
+                getattr(self, f"_variable_{action}")(w, ch, body)
+                vm.validate(w.get("variables") or [])
+            except vm.VariableError as e:
+                raise CatalogError(str(e)) from e
+            taken = {str(v.get("name")).lower() for v in w.get("variables") or []}
+            if w.get("variableSuggestions"):  # a suggestion the owner already has under that name is not offered again
+                w["variableSuggestions"] = [x for x in w["variableSuggestions"] if str(x.get("name")).lower() not in taken]
+            if w == before:
+                return w
+            now = self.clock()
+            edits = dict(w.get("userEdits") or {})
+            _mark_owner(w, ch.touched, edits)
+            w["userEdits"] = edits
+            w["userEditedAt"] = iso(now)
+            _push_version(cat, before, "owner", now)
+            w["revision"] = int(before.get("revision") or 0) + 1
+            cat["revision"] += 1
+            self._write(cat)
+        return w
+
+    def _example(self, w: dict, ch: vm.Change, v: dict, body: dict) -> None:
+        """A value the owner selected in one field becomes an example of `v`, and its references there (and, with
+        `everywhere`, in every field of the workflow)."""
+        field, value = body.get("field"), str(body.get("value") or "").strip()
+        text = vm.get_text(w, field) if isinstance(field, str) else None
+        if text is None:
+            raise vm.VariableError("That place is no longer in this workflow. Reload it and select the value again.")
+        if not value or len(value) > vm.VALUE_CHARS or "{" in value or "}" in value:
+            raise vm.VariableError(f"Select 1 to {vm.VALUE_CHARS} characters of plain text, not a variable.")
+        if len(v.get("examples") or []) >= vm.MAX_EXAMPLES:
+            raise vm.VariableError(f"A variable keeps at most {vm.MAX_EXAMPLES} examples. Remove one first.")
+        step = vm.step_of(field)
+        cited = stage_refs(w["stages"][step]) if step is not None else cited_refs(w)
+        ex = {"value": value, "field": field, "sources": vm.sources_for(w, field, value, cited), "appliedIn": []}
+        if not ch.apply(v, ex, [field]):
+            raise vm.VariableError("That exact value is not in the plain text there. Links, code and other variables stay unchanged.")
+        if body.get("everywhere"):
+            ch.apply(v, ex, list(vm.paths(w)))
+        v.setdefault("examples", []).append(ex)
+
+    def _variable_create(self, w: dict, ch: vm.Change, body: dict) -> None:
+        v = {"id": vm.new_id(), "kind": vm.clean_kind(body.get("kind")), "name": vm.clean_name(body.get("name")),
+             "description": vm.clean_description(body.get("description")), "examples": [], "createdAt": iso(self.clock())}
+        if v["name"].lower() in {str(x.get("name")).lower() for x in w.get("variables") or []}:
+            raise vm.VariableError(f"There is already a variable named “{v['name']}”. Use a unique name.")
+        if len(w.get("variables") or []) >= vm.MAX_VARIABLES:
+            raise vm.VariableError(f"A workflow has at most {vm.MAX_VARIABLES} variables.")
+        self._example(w, ch, v, body)
+        ch.variables.append(v)
+
+    def _variable_add_example(self, w: dict, ch: vm.Change, body: dict) -> None:
+        self._example(w, ch, ch.find(body.get("variable_id")), body)
+
+    def _variable_update(self, w: dict, ch: vm.Change, body: dict) -> None:
+        v = ch.find(body.get("variable_id"))
+        if "name" in body:
+            name = vm.clean_name(body["name"])
+            if name != v["name"]:
+                if name.lower() != v["name"].lower() and name.lower() in {str(x.get("name")).lower() for x in w.get("variables") or []}:
+                    raise vm.VariableError(f"There is already a variable named “{name}”. Use a unique name.")
+                ch.rename(v["name"], name)
+                v["name"] = name
+        if "kind" in body:
+            v["kind"] = vm.clean_kind(body["kind"])
+        if "description" in body:
+            v["description"] = vm.clean_description(body["description"])
+
+    def _variable_remove_example(self, w: dict, ch: vm.Change, body: dict) -> None:
+        v = ch.find(body.get("variable_id"))
+        i = body.get("example")
+        if not isinstance(i, int) or isinstance(i, bool) or not 0 <= i < len(v.get("examples") or []):
+            raise vm.VariableError("That example is no longer there. Reload the workflow.")
+        del v["examples"][i]  # the text keeps its references: the variable still stands for what changes
+
+    def _variable_apply(self, w: dict, ch: vm.Change, body: dict) -> None:
+        v = ch.find(body.get("variable_id"))
+        if not ch.everywhere(v):
+            raise vm.VariableError("No other place in this workflow's text holds these example values as plain text.")
+
+    def _variable_delete(self, w: dict, ch: vm.Change, body: dict) -> None:
+        v = ch.find(body.get("variable_id"))
+        ch.restore(v)
+        w["variables"] = [x for x in w["variables"] if x is not v]
+
+    def _suggestion(self, w: dict, body: dict) -> dict:
+        s = next((x for x in w.get("variableSuggestions") or [] if x.get("id") == body.get("suggestion_id")), None)
+        if s is None:
+            raise vm.VariableError("That suggestion is no longer offered. Reload the workflow.")
+        w["variableSuggestions"] = [x for x in w["variableSuggestions"] if x is not s]
+        return s
+
+    def _variable_accept(self, w: dict, ch: vm.Change, body: dict) -> None:
+        """The owner takes a suggestion, edited or not: it becomes their variable, with the examples whose moments memory
+        still holds, and references wherever its values are in the text of the steps they came from (or, with
+        `everywhere`, anywhere in the workflow)."""
+        s = self._suggestion(w, body)
+        examples = [{**e, "appliedIn": []} for e in s.get("examples") or []]
+        if self.sources is not None:
+            live = self.sources.moments(vm.refs({"variables": [{"examples": examples}]}))
+            examples = [e for e in examples if all(x.get("ref") in live for x in e.get("sources") or [])]
+        if not examples:
+            raise vm.VariableError("The moments this suggestion came from are no longer in memory, so it cannot be used.")
+        self._variable_create_from(w, ch, {**s, **{k: body[k] for k in ("name", "kind", "description") if k in body}}, examples,
+                                   bool(body.get("everywhere")))
+
+    def _variable_create_from(self, w: dict, ch: vm.Change, s: dict, examples: list[dict], everywhere: bool) -> None:
+        v = {"id": vm.new_id(), "kind": vm.clean_kind(s.get("kind")), "name": vm.clean_name(s.get("name")),
+             "description": vm.clean_description(s.get("description")), "examples": examples[:vm.MAX_EXAMPLES],
+             "createdAt": iso(self.clock()), "suggested": True}
+        if v["name"].lower() in {str(x.get("name")).lower() for x in w.get("variables") or []}:
+            raise vm.VariableError(f"There is already a variable named “{v['name']}”. Rename the suggestion first.")
+        for e in v["examples"]:
+            step = vm.step_of(e.get("field"))
+            if step is not None and step < len(w.get("stages") or []):
+                ch.apply(v, e, [p for p in vm.paths(w) if vm.step_of(p) == step])
+            if everywhere:
+                ch.apply(v, e, list(vm.paths(w)))
+        ch.variables.append(v)
+
+    def _variable_dismiss(self, w: dict, ch: vm.Change, body: dict) -> None:
+        s = self._suggestion(w, body)
+        names = [x for x in w.get("dismissedVariables") or [] if x != str(s.get("name")).lower()]
+        w["dismissedVariables"] = [*names, str(s.get("name")).lower()][-vm.MAX_DISMISSED:]
 
     def correct(self, wid: str, correction: str | None = None, answers: list | None = None) -> dict:
         """Free-text correction and answers to open questions. Maintain investigates them in the next cycle."""
@@ -1079,9 +1320,10 @@ class WorkflowCatalog:
                 if rm.span:  # read before the index deletes them (the workflows store runs first)
                     drafts = ((cat.get("agentWorkspace") or {}).get("drafts") or {}).values()
                     wanted = identifiers(t for r in records for t in _agent_text(r) if isinstance(t, str))
+                    wanted |= identifiers(t for r in records for t in vm.strings(r))
                     wanted |= identifiers(_prose([d.get("payload") for d in drafts]))
                     rm.doomed, rm.tokens = self.sources.doomed(*rm.span, wanted)
-                moments = self.sources.moments(set().union(*(cited_refs(r) for r in records)))
+                moments = self.sources.moments(set().union(*(cited_refs(r) | vm.refs(r) for r in records)))
                 rm.live, rm.sources = set(moments) - rm.doomed, self.sources
             gone = {id(r): _scrub(r, rm) for r in records}
             quoted_words = vocabulary(q for r in records for q in _quotes(r))  # every quote that stays
@@ -1099,10 +1341,11 @@ class WorkflowCatalog:
             stripped = {id(r): _strip(r, rm, bool(gone[id(r)][REMOVED]), standing) for r in records}
 
             def settle(rec: dict) -> tuple[bool, bool]:
-                """(changed, delete): settle one record and say whether it still stands."""
+                """(changed, delete): settle one record and say whether it still stands. Losing only variable examples
+                changes the record but not its standing: they are derived from the evidence, not part of it."""
                 g, st = gone[id(rec)], stripped[id(rec)]
                 if not (g[REMOVED] or g[EXPIRED] or st):
-                    return False, False
+                    return bool(g[VARIABLES]), False
                 _settle(rec, g, now, st)
                 return True, bool(g[REMOVED]) and not cited_refs(rec)  # nothing left to stand on
 
@@ -1179,6 +1422,20 @@ class WorkflowCatalog:
         return p
 
 
+def _mark_owner(w: dict, touched: set[str], edits: dict) -> None:
+    """Fields whose references the owner changed are kept from the agents (reconcile); unless the owner also edited
+    them, they stay agents' text for Forget (VARIABLES, not True)."""
+    for path in touched:
+        step = vm.step_of(path)
+        if step is None:
+            edits[path] = edits.get(path) or VARIABLES
+            continue
+        edits["stages"] = edits.get("stages") or VARIABLES
+        s = w["stages"][step]
+        target = s if not path.endswith("]") else s["procedure"][int(path.rsplit("[", 1)[1][:-1])]
+        target["userEdited"] = target.get("userEdited") or VARIABLES
+
+
 def _overlaps(star: dict, start: datetime, end: datetime) -> bool:
     a, b = parse_ts(star.get("start")), parse_ts(star.get("end"))
     return a is None or b is None or (a <= end and b >= start)
@@ -1208,12 +1465,19 @@ def reconcile(previous: dict, updates: list[dict], through: str, *, by: str, now
     Absence from an update never removes a workflow. The owner's corrections and edited fields are kept.
 
     Review status belongs to the owner: an agent's update that changes what a reviewed workflow says (its prose, steps
-    or procedure) takes "reviewed" away, with a note the console shows; an update that changes nothing keeps it."""
+    or procedure) takes "reviewed" away, with a note the console shows; an update that changes nothing keeps it.
+
+    The owner's variables and dismissed suggestions are carried over untouched. Variables an update proposes become
+    suggestions, re-checked with the earlier ones against the record as saved (variables.merge_suggestions)."""
     cat = copy.deepcopy(previous)
     current = cat["workflows"]
-    seen, created, updated, ids = set(), 0, 0, []
+    seen, created, updated, ids, suggested = set(), 0, 0, [], []
     for w in updates:
         w = copy.deepcopy(w)
+        offered, n_offered = w.pop("variableSuggestions", None) or [], w.pop("_variablesOffered", None)
+        for k in ("variables", "dismissedVariables"):  # the owner's alone: never taken from an agent's update
+            w.pop(k, None)
+        prior_suggestions: list = []
         wid = w.get("id")
         if wid:
             if wid in seen:
@@ -1230,9 +1494,10 @@ def reconcile(previous: dict, updates: list[dict], through: str, *, by: str, now
             if edits.get("stages"):
                 w["stages"] = prior.get("stages")
             for k in ("userCorrection", "userEdits", "userEditedAt", "reviewStatus", "reviewNote", "reviewReset", "archived",
-                      "createdAt", "correctedAt"):
+                      "createdAt", "correctedAt", "variables", "dismissedVariables"):
                 if k in prior:
                     w[k] = prior[k]
+            prior_suggestions = prior.get("variableSuggestions") or []
             w["revision"] = int(prior.get("revision") or 0) + 1
             if prior.get("reviewStatus") in ("reviewed", "needs_edits") and _content(w) != _content(prior):
                 if prior["reviewStatus"] == "reviewed":
@@ -1255,6 +1520,12 @@ def reconcile(previous: dict, updates: list[dict], through: str, *, by: str, now
             w["reviewStatus"] = "unreviewed"
             current.append(w)
             created += 1
+        # suggestions are checked against the record as saved (the owner's steps, when they were kept)
+        merged, kept = vm.merge_suggestions(offered, prior_suggestions, w)
+        w.pop("variableSuggestions", None)
+        if merged:
+            w["variableSuggestions"] = merged
+        suggested.append(None if n_offered is None else {"offered": n_offered, "kept": kept})
         ids.append(w["id"])
     for i, w in enumerate(current):
         w["rank"] = i + 1
@@ -1263,6 +1534,7 @@ def reconcile(previous: dict, updates: list[dict], through: str, *, by: str, now
     cat["analyzedAt"] = iso(now)
     cat["changes"] = {"created": created, "updated": updated}
     cat["_ids"] = ids
+    cat["_suggested"] = suggested  # per update: {offered, kept} when it proposed variables (for the publish receipt)
     return cat
 
 

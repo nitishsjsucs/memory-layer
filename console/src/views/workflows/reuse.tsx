@@ -218,6 +218,19 @@ function GuideView({ g, stale }: { g: GuideDraft; stale: boolean }) {
               </li>
             ))}
           </ol>
+          {g.inputsAndOutputs && g.inputsAndOutputs.length > 0 && (
+            <div>
+              <p className="font-medium">Inputs and outputs</p>
+              <ul className="space-y-0.5 text-muted-foreground">
+                {g.inputsAndOutputs.map((v) => (
+                  <li key={v.name}>
+                    <span className="font-mono text-foreground">{`{${v.name}}`}</span> ({v.kind}){v.description ? `: ${v.description}` : ""}
+                    {v.usedIn.length > 0 && ` · used in ${v.usedIn.join(", ")}`}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {g.exceptions.length > 0 && <p className="text-muted-foreground">Exceptions: {g.exceptions.join(" · ")}</p>}
           {g.questions.length > 0 && <p className="text-warn-fg">Ask the owner: {g.questions.join(" · ")}</p>}
         </div>

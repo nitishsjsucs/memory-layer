@@ -13,6 +13,10 @@ EvidenceError with a message the agent can act on; nothing is saved.
 A record holds references, not memory: each evidence point is {timestamp, app, source, ref}. The moment's text, window
 title and speaker stay in the index, where Forget, retention and exclusions reach them, and are rendered at read time
 under the reader's own access. Only the short quotes that were verified (procedure items, timing boundaries) are kept.
+
+Proposed variables (`variables`, optional) are suggestions for the owner, never part of the verified record: one is
+kept only if every example value is found in a verified quote of the stage it names (variables.py), and a payload with
+none, or with only unsupported ones, is verified and saved exactly as without them.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from ..index import MemoryIndex
 from ..policy import Exclusions, Grant
 from ..redact import redact
 from ..scope import in_scope
+from .variables import suggestions_from
 
 KINDS = ("action", "input", "output", "decision", "check")
 BOTTLENECK_TYPES = ("waiting", "switching", "rework", "handoff", "unclear")
@@ -56,6 +61,8 @@ OUTPUT_CONTRACT = {
                      "control": "direct|influence|external|required", "controlReason": "string", "detail": "string",
                      "confidence": "integer"}],
     "evidence": [{"timestamp": "string", "app": "string"}],
+    "variables": [{"kind": "input|output", "name": "string (what changes between runs, in the user's terms)", "description": "string",
+                   "examples": [{"stage": "string (a stage name)", "value": "string (copied exactly from a quote in that stage's procedure)"}]}],
 }
 OUTPUT_CONTRACT_TEXT = json.dumps(OUTPUT_CONTRACT, separators=(",", ":"))
 
@@ -460,6 +467,11 @@ def normalize_workflow(item: dict, resolver: Resolver) -> dict:
 
     supported = sum(1 for s in stages if s["procedure"])
     confidence = _bounded(item.get("confidence"))
+    proposed = {}
+    if "variables" in item:  # suggestions travel apart from the record; catalog.reconcile files them (see variables.py)
+        kept, _ = suggestions_from(item.get("variables"), stages)
+        offered = item["variables"] if isinstance(item["variables"], list) else []
+        proposed = {"variableSuggestions": kept, "_variablesOffered": len(offered)}
     distinct = distinct_days(evidence)
     apps = _strings(item.get("apps"), 12, 80)
     for e in procedural:
@@ -478,7 +490,7 @@ def normalize_workflow(item: dict, resolver: Resolver) -> dict:
         "people": _strings(item.get("people"), 12, 120), "teams": _strings(item.get("teams"), 8, 120),
         "handoffs": _strings(item.get("handoffs"), 10), "variations": _strings(item.get("variations"), 10),
         "stages": stages, "bottlenecks": bottlenecks, "evidence": evidence,
-        "quality": quality(stages, evidence, confidence),
+        "quality": quality(stages, evidence, confidence), **proposed,
     }
 
 

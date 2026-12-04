@@ -311,7 +311,8 @@ def register_control(mcp, rt, console_token: str) -> None:
                 "lastReviewedAt": w.get("lastReviewedAt"), "createdAt": w.get("createdAt"), "revision": w.get("revision"),
                 "lastChangedBy": w.get("lastChangedBy"), "reviewReset": w.get("reviewReset"),
                 "evidenceDeleted": w.get("evidenceDeleted"), "evidenceExpired": w.get("evidenceExpired"),
-                "textRemoved": w.get("textRemoved"), "userEditedAt": w.get("userEditedAt"), "sharing": views.sharing(w)}
+                "textRemoved": w.get("textRemoved"), "userEditedAt": w.get("userEditedAt"), "sharing": views.sharing(w),
+                "variables": len(w.get("variables") or []), "variableSuggestions": len(w.get("variableSuggestions") or [])}
 
     def found(wid: str) -> dict:
         w = cat.get(wid)
@@ -407,6 +408,12 @@ def register_control(mcp, rt, console_token: str) -> None:
     @route("/v1/workflows/{wid}/edit", ["POST"])
     def workflow_edit(request, body):
         return {"workflow": cat.owner_record(cat.edit(request.path_params["wid"], body))}
+
+    @route("/v1/workflows/{wid}/variables", ["POST"])
+    def workflow_variables(request, body):
+        """The owner's inputs and outputs: one operation per call (create, update, add_example, remove_example, apply,
+        delete, accept, dismiss). Agents never reach this route."""
+        return {"workflow": cat.owner_record(cat.variable(request.path_params["wid"], body))}
 
     @route("/v1/workflows/{wid}/correct", ["POST"])
     def workflow_correct(request, body):

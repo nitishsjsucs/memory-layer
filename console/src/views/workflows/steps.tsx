@@ -5,6 +5,7 @@ import { dayKey, fmtWhen } from "@/lib/format"
 import { href } from "@/lib/hooks"
 import { Pill, SectionLabel } from "@/components/bits"
 import { KIND, plural } from "./labels"
+import { VariableText } from "./variables"
 
 /** Why a step is not shared on its own, when the workflow otherwise is: its evidence is gone. */
 function stepNote(s: Stage): string | null {
@@ -75,7 +76,7 @@ function StageRow({
           {open ? <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden /> : <ChevronRight className="size-3.5 text-muted-foreground" aria-hidden />}
           <span className="text-[13px] font-medium">
             <span className="sr-only">Step {n}: </span>
-            {s.name}
+            <VariableText text={s.name} field={`stages[${n - 1}].name`} />
           </span>
           {s.apps.map((a) => (
             <Pill key={a}>{a}</Pill>
@@ -85,7 +86,9 @@ function StageRow({
           {!s.evidenceDeleted && s.evidenceExpired && <Pill tone="warn">Evidence expired</Pill>}
           {shared === false && !s.evidenceDeleted && !s.evidenceExpired && <Pill>Not shared</Pill>}
         </button>
-        <p className="mt-0.5 pl-5 text-[12.5px] text-muted-foreground">{s.description}</p>
+        <p className="mt-0.5 pl-5 text-[12.5px] text-muted-foreground">
+          <VariableText text={s.description} field={`stages[${n - 1}].description`} />
+        </p>
         {stepNote(s) && <p className="mt-0.5 pl-5 text-xs text-warn-fg">{stepNote(s)}</p>}
         {renamed && (
           <p className="mt-0.5 pl-5 text-xs text-muted-foreground">
@@ -98,7 +101,7 @@ function StageRow({
               <li key={i} className="text-[12.5px]">
                 <div className="flex items-baseline gap-2">
                   <span className="w-[52px] shrink-0 text-xs font-semibold tracking-wide text-sky-700 uppercase dark:text-sky-300">{KIND[p.kind]}</span>
-                  <span>{p.text}</span>
+                  <VariableText text={p.text} field={`stages[${n - 1}].procedure[${i}]`} />
                 </div>
                 <Source p={p} />
               </li>

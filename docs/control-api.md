@@ -277,7 +277,8 @@ catalog written by an older version is converted on load (main file, versions an
                           "reviewedRevision"?},
    "evidenceDeleted": null | {"count": 3, "at"}, "evidenceExpired": null | {"count": 2, "at"},
    "textRemoved": null | {"at", "reason", "fields": […], "renamed": […]}, "userEditedAt": "…Z" | null,
-   "sharing": {"shared": false, "reason": "unreviewed|needs_edits|archived" | null}, …}]}
+   "sharing": {"shared": false, "reason": "unreviewed|needs_edits|archived" | null},
+   "variables": 2, "variableSuggestions": 1, …}]}
 ```
 
 - `sharing` says whether outside agents can be given the workflow at all, by the rule the gate applies (reviewed and
@@ -296,7 +297,8 @@ catalog written by an older version is converted on load (main file, versions an
 that can never be released: one with no cited moment that memory still holds (its evidence was deleted or expired). A record has `stages[]` (`name`, `description`, `procedure[]` of `{kind: action|input|output|decision|check,
 text, quote, timestamp, app, ref}`, `evidence[]`, `openQuestions`, `observedDays`), `timing` (`averageMinutes`, `minMinutes`,
 `maxMinutes`, `runs[]` of verified start and end quotes), `variations`, `handoffs`, `bottlenecks`, `limitations`,
-`captureSequence` and the owner's `userEdits` and `userCorrection`.
+`captureSequence`, the owner's `userEdits` and `userCorrection`, and `variables`, `variableSuggestions` and
+`dismissedVariables` (see [Variables](#variables-inputs-and-outputs)).
 
 - `evidence[]` items get `detail` (the moment's text as stored, so already masked at ingest), `window` and `speaker`
   rendered at read time. A reference memory no longer holds is left out; a quote whose moment is gone is dropped and the
@@ -309,14 +311,17 @@ text, quote, timestamp, app, ref}`, `evidence[]`, `openQuestions`, `observedDays
 - `POST /v1/workflows/{id}/edit` `{"expected_revision", "title"?, "description"?, "trigger"?, "outcome"?, "stages"?,
   "archived"?, "review_status"?, "review_note"?, "restore_revision"?}`. A stale `expected_revision` is a 409. Edited
   fields are the owner's: the agents never overwrite them. Each edit keeps the previous version (10 per workflow).
+- `POST /v1/workflows/{id}/variables` `{"expected_revision", "action", …}` → `{"workflow": <the full record>}`: one
+  change to the workflow's variables (below).
 - `POST /v1/workflows/{id}/correct` `{"correction"?, "answers"?: [{"question", "answer"}]}`: notes and answers the agents
   must respect on their next pass.
 - `GET /v1/workflows/{id}/markdown`: `{"markdown"}`.
 - `POST /v1/workflows/{id}/draft` `{"kind": "skill"|"sop"}`: Claude drafts an agent skill or a step-by-step guide from the
   record alone (its claims and masked quotes, never excerpts). Each draft leaves a receipt (tool `draft_workflow`, client
   `owner`) with `kind`, `workflow_id`, `workflow_revision`, `model`, `sent_to_model`, `released` (every reference the
-  workflow cites, with `chars` = the length of its quotes sent) and `derived_from: {"workflow_id", "references",
-  "quotes", "chars", "profile_chars"}`, never the text. It is written before the model call. When a recorded draft
+  workflow cites, with `chars` = the length of its quotes sent, plus the length of any variable example value that
+  came from it) and `derived_from: {"workflow_id", "references", "quotes", "chars", "profile_chars"}` (and
+  `"variables", "examples"` counts when the workflow has variables), never the text. It is written before the model call. When a recorded draft
   stands in for the model (the sandbox), the receipt has `reason: "recorded_draft"`, `sent_to_model: false`, an empty
   `released` and a `note` saying nothing was sent.
 - `GET /v1/workflows/skill-targets` → `{"targets": ["/Users/…/.claude/skills", …]}`: the folders install-skill writes to on
@@ -328,6 +333,63 @@ text, quote, timestamp, app, ref}`, `evidence[]`, `openQuestions`, `observedDays
 - `GET|POST /v1/workflows/stars`: starred sessions (`{"start", "end", "note"?}`, or `{"delete": id}`), examples the agents
   start from.
 - `GET|POST /v1/workflows/profile`: `{"about"}`, the owner's words about their work; context for the agents, never evidence.
+
+### Variables (inputs and outputs)
+
+What changes from run to run (an order id, an amount, a refund id), so the map can be reused for the next run. The
+workflow's text writes a variable by name in braces, `{Order}`, in place of one run's value, so every reader (the
+console, Markdown, skill and guide drafts, outside agents, team projections) gets the reusable text. Variables are the
+owner's alone; the workflow agents can only suggest them.
+
+```json
+"variables": [{"id": "v-…", "kind": "input|output", "name": "Order", "description": "…", "createdAt": "…Z",
+  "suggested"?: true, "uses": ["trigger", "stages[0].procedure[1]"],
+  "examples": [{"value": "A-1234", "field": "stages[0].procedure[1]", "appliedIn": ["stages[0].procedure[1]"],
+                "sources": [{"ref": "…", "timestamp": "…Z"}]}]}],
+"variableSuggestions": [{"id": "s-…", "kind", "name", "description",
+  "examples": [{"value", "field", "sources": [{"ref", "timestamp"}]}]}],
+"dismissedVariables": ["customer"]
+```
+
+- Field paths: `title`, `description`, `trigger`, `outcome`, `stages[i].name`, `stages[i].description`,
+  `stages[i].procedure[j]` (zero-based). `uses` (computed on read) lists the fields whose text writes `{name}`.
+- An example is captured text: `sources` are the moments it came from (the step's verified quotes that contain it,
+  else the moments the step or workflow cites). When memory no longer holds one, the owner's record shows the example
+  without `value`, marked `sourceUnavailable: true`, and a suggestion with such an example is not shown.
+- Limits: 40 variables per workflow, unique names (case-insensitive, 1 to 100 characters, no braces), descriptions up to
+  1000 characters, 20 examples per variable, values up to 1000 characters, text fields up to 8000 characters.
+
+Actions (each needs `expected_revision`; a stale one is a 409, a refused change a 400 with the reason):
+
+- `create` `{"name", "kind", "description"?, "field", "value", "everywhere"?}`: `value` must be in that field's text as a
+  whole value (not continuing a longer word, not inside a URL, a Markdown link, code or another `{reference}`); each
+  such occurrence there, and with `everywhere` in every field, becomes `{name}`.
+- `add_example` `{"variable_id", "field", "value", "everywhere"?}`: the same, for an existing variable.
+- `update` `{"variable_id", "name"?, "kind"?, "description"?}`: a rename rewrites every `{old}` to `{new}`.
+- `remove_example` `{"variable_id", "example": <index>}`: the text keeps its references.
+- `apply` `{"variable_id"}`: writes `{name}` wherever an example value is in the text.
+- `delete` `{"variable_id"}`: removes it and puts each replaced value back where it was replaced (the plain name where
+  that is no longer known).
+- `accept` `{"suggestion_id", "name"?, "kind"?, "description"?, "everywhere"?}`: the suggestion, edited or not, becomes
+  the owner's variable with the examples whose moments memory still holds, written into the text of the steps those
+  examples came from (or everywhere).
+- `dismiss` `{"suggestion_id"}`: it goes, and its name is not suggested again.
+
+Like an owner edit, each change keeps the previous version, leaves the review status alone and sets `userEditedAt`. A
+field that gained or lost a reference is marked the owner's (`userEdits[field]`, a step's or item's `userEdited`, as
+`"variables"`), so the agents never rewrite it; Forget still treats its words as the agents' (see
+[When evidence goes](#when-evidence-goes)). Editing the steps (reorder, remove) moves the examples' field paths along.
+
+The Deepen agent may propose variables when it publishes (`"variables": [{"kind", "name", "description", "examples":
+[{"stage", "value"}]}]`). memoryd keeps a suggestion only if every example's value is found word for word (spacing aside)
+in a verified quote of the stage it names, and drops it whole otherwise; it re-checks the stored ones on every publish,
+drops names the owner already has or dismissed, and never lets an agent's publish change the owner's variables or
+dismissed names. The publish receipt then carries `variableSuggestions: {"offered", "kept"}`.
+
+Exports use the names: the Markdown export, the skill draft (its instructions) and the guide (`inputsAndOutputs:
+[{"name", "kind", "description", "usedIn"}]`) gain an "Inputs and outputs" section. Only the owner's Markdown lists
+example values; the drafting model is sent them (and the receipt charges them to their moments), but is asked to keep
+the `{name}` references and never copy a value.
 
 ### The workflow agents
 
@@ -355,7 +417,10 @@ The workflow agents themselves still see every workflow. Of the reviewed ones, a
 inside the agent's scope is released in full; one with only some inside releases just those steps, without its title
 or summary; one with none is withheld. Steps whose evidence was deleted or expired are never released, and an expired
 quote is never released. Receipts add `derived_from: {"catalog_revision", "workflows", "released"}` and list each quote
-released as evidence.
+released as evidence. A workflow released in full with detail (`get_workflow`) carries the owner's `variables: [{"name",
+"kind", "description", "used_in", "examples"?}]`; example values are released only with the `text` field and when every
+moment they came from is inside the agent's scope, masked, within the budget and listed on the receipt like quotes. A
+partial workflow carries no variables, and the agents' suggestions are never released.
 
 ### When evidence goes
 
@@ -385,13 +450,20 @@ ingest pass, in the main file, every saved version, the backup and the agents' w
     "stages[1].procedure", …], "renamed": ["title", "stages[3].name"]}` (field paths only), `needsWorkflowReview`, and a
     limitation note when text was blanked or renamed. Its review status is unchanged unless it also lost a cited moment.
   - the owner's own words are never touched: fields the owner edited, `userCorrection`, the review note and the profile.
+    A field marked the owner's only because a variable was made in it (`"variables"`) is still the agents' text and
+    is checked like the rest (its `{name}` references aside).
+  - variables: an example whose moment was removed, or whose value repeats a removed token, is deleted (in the main
+    file, every saved version and the backup), and a removed value's identifiers join the distinctive tokens above; the
+    variable keeps its name and description. A suggestion with such an example, or whose name or description repeats a
+    removed token, is deleted whole, and a dismissed name that does is dropped.
 
   For this, the workflows store runs before the index during Forget: it reads the moments in the range before they are
   deleted. Stores are isolated, so the index still always runs and records the range.
 - **Retention**: quotes and references to expired moments go, but the prose, the step structure and the timing numbers
   stay. A reviewed workflow stays reviewed and released, marked `evidenceExpired`; its quality grade is recomputed. A
   step whose evidence has all expired is kept for the owner but not released, so a workflow whose every step expired
-  has nothing left to release.
+  has nothing left to release. Variable examples and suggestions whose moments expired are deleted; the variables keep
+  their names, descriptions and references.
 
 ## Lens: see as an agent (dry run, no receipt)
 

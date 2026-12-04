@@ -991,3 +991,330 @@ def test_an_older_catalog_is_migrated_on_load_and_no_old_copy_is_left(tmp_path):
     assert cat.read()["schemaVersion"] == 2 and cat.workflows()[0]["stages"][0]["evidence"] == [
         {"timestamp": "2026-12-01T10:00:00Z", "app": "Slack", "source": "screen", "ref": "ax:1"}]
     assert cat.versions("wf-1")[0]["workflow"]["evidence"][0].keys() == {"timestamp", "app", "source", "ref"}
+
+
+# ---------------------------------------------------------------------------------------------- variables
+from memoryd.workflows import variables as vm  # noqa: E402
+
+
+def refund_with_values(a: Agent) -> dict:
+    """The refund job as an agent might leave it: one run's order id still in two steps' text (next to a URL and code
+    holding it too), a second run's request quoted in the first step, and two suggested variables: one every example
+    of which is in a verified quote of its stage, and one with an example that is not."""
+    p = refund_payload(a)
+    second = a.moment(-2, "10:20:00")
+    p["stages"][0]["procedure"].append({"kind": "input", "text": "Another ticket names ORD-20958",
+                                        **cite(second, "asks for a refund of order ORD-20958")})
+    p["stages"][0]["evidence"] += ev(second)
+    p["stages"][2]["procedure"][0]["text"] = "Refund ORD-20911 to the card, not https://pay.example.com/r/ORD-20911 or `ORD-20911`"
+    p["stages"][3]["procedure"][1]["text"] = "Post the refund of ORD-20911 in #support"
+    p["variables"] = [
+        {"kind": "output", "name": "Ticket", "description": "The support ticket's number",
+         "examples": [{"stage": "Tell the customer and log it", "value": "#4801"}]},
+        {"kind": "input", "name": "Order id", "description": "The order to refund",
+         "examples": [{"stage": "Read the refund request", "value": "ORD-20911"}, {"stage": "Issue the refund", "value": "ORD-20958"}]},
+    ]
+    return p
+
+
+@pytest.fixture
+def varied(rt):
+    """A published refund workflow whose owner made "Order" from selected text (applied across the workflow), added a
+    second run's value to it, and accepted the agents' "Ticket" suggestion."""
+    drafts, _ = run_cycle(rt, [refund_with_values], tamper=False)
+    [w] = rt.catalog.workflows()
+    receipt = rt.catalog.workspace()["drafts"][drafts[0]]["receipt"]
+    assert receipt["variableSuggestions"] == {"offered": 2, "kept": 1}  # "Order id" had one unquoted example: dropped whole
+    [s] = w["variableSuggestions"]
+    assert s["name"] == "Ticket" and s["examples"][0]["value"] == "#4801" and s["examples"][0]["field"] == "stages[3].procedure[1]"
+    assert "variables" not in w and "Order id" not in json.dumps(w)
+
+    def op(**body):
+        return rt.catalog.variable(w["id"], {"expected_revision": rt.catalog.get(w["id"])["revision"], **body})
+
+    v = op(action="create", kind="input", name="Order", description="The order the ticket names", field="stages[2].procedure[0]",
+           value="ORD-20911", everywhere=True)
+    order = v["variables"][0]
+    op(action="add_example", variable_id=order["id"], field="stages[0].procedure[1]", value="ORD-20958")
+    op(action="accept", suggestion_id=s["id"])
+    return rt, w["id"]
+
+
+def test_variable_limits_are_checked(published):
+    def bad(variables) -> str:
+        with pytest.raises(vm.VariableError) as e:
+            vm.validate(variables)
+        return str(e.value)
+
+    one = lambda i, **kw: {"id": f"v-{i}", "kind": "input", "name": f"Var {i}", "description": "", "examples": [], **kw}  # noqa: E731
+    vm.validate([one(i) for i in range(40)])
+    assert "at most 40" in bad([one(i) for i in range(41)])
+    assert "own id" in bad([one(1, id="has space")]) and "own id" in bad([one(1), one(1, name="Other")])
+    assert "own id" in bad([one(1, id="x" * 81)])
+    assert "unique" in bad([one(1), one(2, name="var 1")])
+    assert "input or an output" in bad([one(1, kind="both")])
+    assert "at most 20" in bad([one(1, examples=[{"value": "x"}] * 21)])
+    assert "1 to 1000" in bad([one(1, examples=[{"value": " "}])]) and "1 to 1000" in bad([one(1, examples=[{"value": "x" * 1001}])])
+    # the same limits through the catalog, plus what only the catalog can check
+    rt = published
+    w = next(w for w in rt.catalog.workflows() if w["title"] == "Handle a refund request")
+
+    def refused(**body) -> str:
+        from memoryd.workflows.catalog import CatalogError
+
+        with pytest.raises(CatalogError) as e:
+            rt.catalog.variable(w["id"], {"expected_revision": rt.catalog.get(w["id"])["revision"], **body})
+        return str(e.value)
+
+    base = {"action": "create", "kind": "input", "field": "trigger", "value": "Orbit Support"}
+    assert "cannot contain" in refused(**base, name="{desk}")
+    assert "not in the plain text" in refused(**{**base, "value": "Orbit Supp"}, name="Desk")  # not a whole value
+    assert "no longer in this workflow" in refused(**{**base, "field": "stages[9].description"}, name="Desk")
+    rt.catalog.variable(w["id"], {**base, "name": "Desk", "expected_revision": w["revision"]})
+    assert "already a variable" in refused(**{**base, "field": "outcome", "value": "#support"}, name="desk")
+    with pytest.raises(Exception, match="changed"):
+        rt.catalog.variable(w["id"], {**base, "name": "Other", "expected_revision": w["revision"]})
+
+
+def test_a_value_becomes_a_reference_only_as_a_whole_plain_value():
+    p = vm.parameterize
+    assert p("Refund ORD-1 and ORD-12, then ORD-1.", "ORD-1", "Order") == ("Refund {Order} and ORD-12, then {Order}.", 2)
+    assert p("xORD-1 ORD-1x ORD-1_a", "ORD-1", "Order") == ("xORD-1 ORD-1x ORD-1_a", 0)
+    assert p("see https://pay.example.com/r/ORD-1 now", "ORD-1", "Order")[1] == 0
+    assert p("see pay.example.com/r/ORD-1 or www.example.com?o=ORD-1", "ORD-1", "Order")[1] == 0
+    assert p("run `refund ORD-1` or ```\nrefund ORD-1\n```", "ORD-1", "Order")[1] == 0
+    assert p("[ORD-1](https://a.example) and {ORD-1}", "ORD-1", "Order")[1] == 0
+    assert p("ticket #4801.", "#4801", "Ticket") == ("ticket {Ticket}.", 1)
+    assert p("café Lumen", "Lumen", "Shop") == ("café {Shop}", 1) and p("Lumens", "Lumen", "Shop")[1] == 0
+
+
+def test_making_and_deleting_a_variable_round_trips_the_text(varied):
+    rt, wid = varied
+    w = rt.catalog.get(wid)
+    order = next(v for v in w["variables"] if v["name"] == "Order")
+    # the selected field and every other plain occurrence; never the URL or the code
+    assert w["stages"][2]["procedure"][0]["text"] == "Refund {Order} to the card, not https://pay.example.com/r/ORD-20911 or `ORD-20911`"
+    assert w["stages"][3]["procedure"][1]["text"] == "Post the refund of {Order} in #support"
+    assert w["stages"][0]["procedure"][1]["text"] == "Another ticket names {Order}"
+    first, second = order["examples"]
+    assert first["appliedIn"] == ["stages[2].procedure[0]", "stages[3].procedure[1]"] and second["appliedIn"] == ["stages[0].procedure[1]"]
+    # where each value came from: the step's verified quote that holds it (one run each)
+    by_ref = {p["ref"]: p for s in w["stages"] for p in s["procedure"]}
+    assert "ORD-20911" in by_ref[first["sources"][0]["ref"]]["quote"] and first["sources"][0]["timestamp"].startswith(iso(at(-4, "09:40:00"))[:10])
+    assert "ORD-20958" in by_ref[second["sources"][0]["ref"]]["quote"]
+    # an owner edit like any other: versions kept, review untouched, the text kept from the agents but still theirs for Forget
+    assert len(rt.catalog.versions(wid)) == 3 and w["reviewStatus"] == "unreviewed" and "reviewReset" not in w
+    assert w["userEdits"]["stages"] == "variables" and w["stages"][2]["procedure"][0]["userEdited"] == "variables"
+    shown = rt.catalog.owner_record(w)
+    assert next(v for v in shown["variables"] if v["name"] == "Order")["uses"] == ["stages[0].procedure[1]", "stages[2].procedure[0]",
+                                                                                   "stages[3].procedure[1]"]
+    assert shown["variableSuggestions"] == [] and next(v for v in w["variables"] if v["name"] == "Ticket")["suggested"]
+    # rename rewrites every reference; delete puts each value back where it was applied, byte for byte
+    before = {p: vm.get_text(w, p) for p in vm.paths(w)}
+    w = rt.catalog.variable(wid, {"action": "update", "variable_id": order["id"], "name": "Order number", "expected_revision": w["revision"]})
+    assert w["stages"][3]["procedure"][1]["text"] == "Post the refund of {Order number} in #support"
+    w = rt.catalog.variable(wid, {"action": "delete", "variable_id": order["id"], "expected_revision": w["revision"]})
+    restored = {p: vm.get_text(w, p) for p in vm.paths(w)}
+    assert restored == {p: t.replace("{Order}", "ORD-20911") for p, t in before.items()} | {
+        "stages[0].procedure[1]": "Another ticket names ORD-20958"}
+    assert [v["name"] for v in w["variables"]] == ["Ticket"]
+
+
+def test_agents_suggest_but_never_change_the_owners_variables(varied):
+    rt, wid = varied
+    mine = copy.deepcopy(rt.catalog.get(wid)["variables"])
+    texts = [p["text"] for s in rt.catalog.get(wid)["stages"] for p in s["procedure"]]
+    ticket = next(v for v in mine if v["name"] == "Ticket")
+    w = rt.catalog.variable(wid, {"action": "update", "variable_id": ticket["id"], "description": "Mine now",
+                                  "expected_revision": rt.catalog.get(wid)["revision"]})
+    mine = copy.deepcopy(w["variables"])
+
+    def agent_tries(p):  # rewrites the steps, reuses the owner's names, and suggests something new
+        p["stages"][2]["procedure"][0]["text"] = "Refund the card"
+        p["variables"] = [{"kind": "output", "name": "order", "description": "Agent's", "examples": [{"stage": "Read the refund request", "value": "ORD-20911"}]},
+                          {"kind": "input", "name": "ticket", "description": "Agent's", "examples": [{"stage": "Tell the customer and log it", "value": "#4801"}]},
+                          {"kind": "input", "name": "Amount", "description": "What is refunded",
+                           "examples": [{"stage": "Check the order against the charge", "value": "$64.00"}]}]
+
+    w = republish(rt, wid, agent_tries)
+    assert w["variables"] == mine  # untouched: ids, names, kinds, descriptions, examples
+    assert [p["text"] for s in w["stages"] for p in s["procedure"]] == texts  # the owner's references kept their steps
+    assert [s["name"] for s in w["variableSuggestions"]] == ["Amount"]  # names the owner already has are not offered
+    assert next(d for d in rt.catalog.workspace()["drafts"].values() if d["status"] == "published"
+                and (d.get("receipt") or {}).get("variableSuggestions"))["receipt"]["variableSuggestions"] == {"offered": 3, "kept": 1}
+    # dismissed is not offered again, and Maintain sees only the owner's names, never example values
+    amount = w["variableSuggestions"][0]
+    w = rt.catalog.variable(wid, {"action": "dismiss", "suggestion_id": amount["id"], "expected_revision": w["revision"]})
+    w = republish(rt, wid, lambda p: p.update(variables=[{"kind": "input", "name": "AMOUNT", "description": "again",
+                                                          "examples": [{"stage": "Check the order against the charge", "value": "$64.00"}]}]))
+    assert "variableSuggestions" not in w and w["dismissedVariables"] == ["amount"]
+    seen = Agent(rt, "maintain").ctx(workflow_id=wid)["workflow"]["variables"]
+    assert seen == [{k: v[k] for k in ("name", "kind", "description")} for v in mine]
+    # an agent without suggestions publishes exactly as before: no receipt field, nothing filed
+    before = rt.catalog.get(wid)["variables"]
+    w = republish(rt, wid)
+    assert w["variables"] == before and "variableSuggestions" not in w
+    last = max((d for d in rt.catalog.workspace()["drafts"].values() if d["status"] == "published"), key=lambda d: d["receipt"]["revision"])
+    assert "variableSuggestions" not in last["receipt"]
+
+
+def test_outside_agents_get_variables_only_with_the_whole_workflow(published):
+    rt, g, tok = published, published.gate, TOKENS["claude_desktop"]
+    refund = next(w for w in rt.catalog.workflows() if w["title"] == "Handle a refund request")
+    ship = next(w for w in rt.catalog.workflows() if w["title"] == "Ship a hotfix release")
+    w = rt.catalog.edit(refund["id"], {"outcome": "The refund is issued and dana.kim@lumen-coffee.example is told",
+                                       "expected_revision": refund["revision"]})
+    w = rt.catalog.variable(w["id"], {"action": "create", "kind": "input", "name": "Support desk", "field": "trigger",
+                                      "value": "Orbit Support", "expected_revision": w["revision"]})
+    rt.catalog.variable(w["id"], {"action": "create", "kind": "output", "name": "Customer", "field": "outcome", "description": "Who is told",
+                                  "value": "dana.kim@lumen-coffee.example", "expected_revision": w["revision"]})
+    rt.catalog.variable(ship["id"], {"action": "create", "kind": "output", "name": "Build", "field": "description",
+                                     "value": "release build", "expected_revision": ship["revision"]})
+    c = g.request_access(tok, WF, "To map your work")
+    rt.ledger.consent.approve(c["consent_id"], "1h", rt.clock())
+    # not reviewed: nothing, as before
+    assert g.get_workflow(tok, WF, refund["id"])["items"] == [] and "Orbit Support" not in json.dumps(g.receipts.read()[-1])
+    review(rt)
+    full = g.get_workflow(tok, WF, refund["id"])
+    [item] = full["items"]
+    assert item["trigger"] == "A customer opens a refund ticket in {Support desk}"
+    assert item["variables"] == [
+        {"name": "Support desk", "kind": "input", "used_in": ["Starts when"], "examples": ["Orbit Support"]},
+        {"name": "Customer", "kind": "output", "description": "Who is told", "used_in": ["Ends with"], "examples": ["[EMAIL]"]}]
+    assert "dana.kim" not in json.dumps(full) and "lumen-coffee" not in json.dumps(full)
+    # the example values are charged and listed like quotes: the receipt grows by exactly their masked size
+    r = g.receipts.read()[-1]
+    quotes = sum(len(p["quote"]) for s in item["steps"] for p in s["procedure"] if p.get("quote"))
+    assert sum(x["chars"] for x in r["released"]) == quotes + len("Orbit Support") + len("[EMAIL]")
+    assert r["masked"].get("EMAIL", 0) >= 1 and "Orbit Support" not in json.dumps(r)
+    # a workflow only partly inside the agent's access: its visible steps, no variables
+    partial = g.find_workflows(TOKENS["cursor"], "coding_help")["items"][0]
+    assert partial["partial"] and "variables" not in partial and "Build" not in json.dumps(partial)
+    shipped = g.get_workflow(tok, WF, ship["id"])["items"][0]
+    assert shipped["variables"] == [{"name": "Build", "kind": "output", "used_in": ["Summary"], "examples": ["release build"]}]
+    # an agent's grant without the text field gets the names and no example values
+    from dataclasses import replace
+
+    from memoryd.workflows.release import release_variables
+
+    no_text = replace(rt.gate.policy().decide("cursor", "coding_help").grant, fields=("time", "app"))
+    assert all("examples" not in v for v in release_variables(rt.catalog.get(refund["id"]), no_text, {}, lambda t, n=None: t, None))
+
+
+def test_exports_carry_inputs_and_outputs_and_the_names(published):
+    rt = published
+    w = next(w for w in rt.catalog.workflows() if w["title"] == "Handle a refund request")
+    w = rt.catalog.variable(w["id"], {"action": "create", "kind": "input", "name": "Support desk", "field": "trigger", "description": "Where tickets arrive",
+                                      "value": "Orbit Support", "expected_revision": w["revision"]})
+    c = TestClient(build_app(rt, "mlc_t"), base_url="http://127.0.0.1:7341", headers={"Authorization": "Bearer mlc_t"})
+    md = c.get(f"/v1/workflows/{w['id']}/markdown").json()["markdown"]
+    assert "**Starts when:** A customer opens a refund ticket in {Support desk}" in md
+    assert "## Inputs and outputs\n\n### {Support desk} (input)\n\nWhere tickets arrive\n\n- Used in: Starts when\n- Example: Orbit Support (Starts when)" in md
+    sent = []
+    rt.drafts.model_call = lambda system, user, schema, model: sent.append((system, user)) or (
+        {"name": "Refunds", "description": "Refund an order.", "instructions": "1. Read the ticket in {Support desk}."} if "skill" in user
+        else {"title": "Refunds", "summary": "s", "prerequisites": [], "steps": [], "exceptions": [], "completion": [], "questions": []})
+    skill = c.post(f"/v1/workflows/{w['id']}/draft", json={"kind": "skill"}).json()
+    assert "## Inputs and outputs\n\n### {Support desk} (input)" in skill["instructions"] and "Orbit Support" not in skill["instructions"]
+    model_saw = json.loads(sent[0][1].split("\n", 1)[1])["workflow"]
+    assert model_saw["trigger"].endswith("{Support desk}") and model_saw["variables"][0]["examples"] == ["Orbit Support"]
+    assert "{Order}" in sent[0][0]  # the prompt tells the model to keep references and never copy an example
+    r = rt.ledger.receipts.read()[-1]
+    quotes = sum(len(p["quote"]) for s in w["stages"] for p in s["procedure"])
+    assert sum(x["chars"] for x in r["released"]) == quotes + len("Orbit Support") and r["derived_from"]["examples"] == 1
+    assert "Orbit Support" not in json.dumps(r)
+    guide = c.post(f"/v1/workflows/{w['id']}/draft", json={"kind": "sop"}).json()
+    assert guide["inputsAndOutputs"] == [{"name": "Support desk", "kind": "input", "description": "Where tickets arrive", "usedIn": ["Starts when"]}]
+
+
+def test_team_shares_variable_names_and_examples_only_when_asked(published):
+    from memoryd.team.projection import project_workflow
+
+    rt = published
+    w = next(w for w in rt.catalog.workflows() if w["title"] == "Handle a refund request")
+    w = rt.catalog.variable(w["id"], {"action": "create", "kind": "input", "name": "Support desk", "field": "trigger",
+                                      "value": "Orbit Support", "expected_revision": w["revision"]})
+    review(rt)
+    shown = rt.catalog.owner_record(rt.catalog.get(w["id"]))
+    p = project_workflow(shown)
+    assert p.content["workflow"]["variables"] == [{"name": "Support desk"}] and p.quotes == []
+    assert p.content["workflow"]["trigger"] == "A customer opens a refund ticket in {Support desk}"
+    p = project_workflow(shown, {"blocks": {"variable_examples": True}})
+    assert p.content["workflow"]["variables"] == [{"name": "Support desk", "example": "Orbit Support"}]
+    src = shown["variables"][0]["examples"][0]["sources"][0]
+    assert p.quotes == [{"ref": src["ref"], "ts": src["timestamp"], "chars": len("Orbit Support")}]  # on the share's receipt
+
+
+def test_forgetting_the_day_an_example_came_from_leaves_no_byte_of_it(varied):
+    rt, wid = varied
+    cat = rt.catalog._mutable()  # an agent wrote that day's order id into the summary
+    next(x for x in cat["workflows"] if x["id"] == wid)["description"] = "Refund orders such as ORD-20911 from Orbit Support tickets."
+    rt.catalog._write(cat)
+    w = rt.catalog.get(wid)
+    w = rt.catalog.variable(wid, {"action": "create", "kind": "input", "name": "Desk", "field": "description", "value": "Orbit Support",
+                                  "expected_revision": w["revision"]})
+    assert w["description"] == "Refund orders such as ORD-20911 from {Desk} tickets." and w["userEdits"]["description"] == "variables"
+    cat = rt.catalog._mutable()  # a suggestion still waiting for the owner, from the same day, and a dismissed name
+    rec = next(x for x in cat["workflows"] if x["id"] == wid)
+    rec["variableSuggestions"] = [{"id": "s-1", "kind": "input", "name": "Total", "description": "d",
+                                   "examples": [{"value": "ORD-20911", "field": "stages[0].procedure[0]",
+                                                 "sources": [{"ref": rec["stages"][0]["procedure"][0]["ref"], "timestamp": rec["stages"][0]["procedure"][0]["timestamp"]}]}]}]
+    rec["dismissedVariables"] = ["order ord-20911"]
+    rt.catalog._write(cat)
+    assert {"catalog.json", "catalog.backup.json"} <= leaks(rt, "ORD-20911", "#4801").keys()
+    assert "ORD-20911" in json.dumps(rt.catalog.read()["versions"][wid])
+
+    rt.forget(at(-4, "00:00:00"), at(-4, "23:59:59"))
+    assert leaks(rt, "ORD-20911", "#4801") == {}  # current record, every version, the backup, variables and suggestions
+    w = rt.catalog.get(wid)
+    order, ticket, desk = (next(v for v in w["variables"] if v["name"] == n) for n in ("Order", "Ticket", "Desk"))
+    assert [e["value"] for e in order["examples"]] == ["ORD-20958"]  # the other day's example stays
+    assert ticket["examples"] == [] and ticket["description"] == "The support ticket's number"  # name and description stay
+    assert desk["examples"] == []  # it came from text the whole workflow was written from, that day included
+    # placing a reference did not make the agents' summary the owner's words: it still lost what only that day held
+    assert w["description"] == "" and "description" in w["textRemoved"]["fields"]
+    assert not w.get("variableSuggestions") and w["dismissedVariables"] == []
+    assert all(e.get("value") != "ORD-20911" for v in rt.catalog.versions(wid) for x in v["workflow"].get("variables") or [] for e in x["examples"])
+
+
+def test_retention_ends_example_values_and_keeps_the_names(tmp_path, monkeypatch):
+    monkeypatch.delenv("MEMORYLAYER_POLICY", raising=False)
+    rt = local_policy_rt(tmp_path)
+    run_cycle(rt, [refund_with_values], tamper=False)
+    [w] = rt.catalog.workflows()
+    w = rt.catalog.variable(w["id"], {"action": "create", "kind": "input", "name": "Order", "field": "stages[2].procedure[0]",
+                                      "value": "ORD-20911", "expected_revision": w["revision"]})
+    w = rt.catalog.variable(w["id"], {"action": "add_example", "variable_id": w["variables"][0]["id"], "field": "stages[0].procedure[1]",
+                                      "value": "ORD-20958", "expected_revision": w["revision"]})
+    review(rt)
+    edit_policy(rt, "retention_days: 30", "retention_days: 3")
+    rep = rt.ingest_now()
+    assert rep["expired"] > 0 and not rep["errors"]
+    w = rt.catalog.get(w["id"])
+    [order] = w["variables"]
+    assert order["name"] == "Order" and [e["value"] for e in order["examples"]] == ["ORD-20958"]
+    assert w["reviewStatus"] == "reviewed" and not w.get("variableSuggestions")  # the Ticket suggestion's quote expired: it went whole
+    assert all(e["value"] == "ORD-20958" for v in rt.catalog.versions(w["id"]) for x in v["workflow"].get("variables") or [] for e in x["examples"])
+
+
+def test_variables_over_the_control_api(varied):
+    rt, wid = varied
+    c = TestClient(build_app(rt, "mlc_t"), base_url="http://127.0.0.1:7341", headers={"Authorization": "Bearer mlc_t"})
+    one = c.get(f"/v1/workflows/{wid}").json()["workflow"]
+    order = next(v for v in one["variables"] if v["name"] == "Order")
+    assert order["uses"] and all(e["value"] and e["sources"] for e in order["examples"])
+    listed = c.get("/v1/workflows").json()["workflows"][0]
+    assert listed["variables"] == 2 and listed["variableSuggestions"] == 0
+    stale = c.post(f"/v1/workflows/{wid}/variables", json={"action": "delete", "variable_id": order["id"], "expected_revision": 1})
+    assert stale.status_code == 409
+    assert c.post(f"/v1/workflows/{wid}/variables", json={"action": "fly", "expected_revision": one["revision"]}).status_code == 400
+    out = c.post(f"/v1/workflows/{wid}/variables", json={"action": "remove_example", "variable_id": order["id"], "example": 1,
+                                                          "expected_revision": one["revision"]})
+    assert out.status_code == 200 and len(next(v for v in out.json()["workflow"]["variables"] if v["name"] == "Order")["examples"]) == 1
+    assert c.post(f"/v1/workflows/{wid}/variables", json={"action": "apply", "variable_id": order["id"],
+                                                          "expected_revision": out.json()["workflow"]["revision"]}).status_code == 400
+    # an example whose moment the index lost (the catalog has not caught up yet) is not shown to the owner
+    rt.index.delete_range(at(-4, "00:00:00"), at(-4, "23:59:59"))
+    shown = c.get(f"/v1/workflows/{wid}").json()["workflow"]
+    assert "ORD-20911" not in json.dumps(shown["variables"])
+    assert next(v for v in shown["variables"] if v["name"] == "Order")["examples"][0]["sourceUnavailable"] is True
