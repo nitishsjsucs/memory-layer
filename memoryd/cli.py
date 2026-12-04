@@ -3,7 +3,7 @@
 Daemon:   serve, dev, demo, try, fixture-capture
 Agents:   connect, revoke
 Memory:   ingest, search, lens, compact
-User:     consent, pause, resume, forget, workflows
+User:     consent, pause, resume, forget, workflows, team
 Audit:    receipts, doctor, stats, eval
 Install:  service (start at login), bridge (stdio MCP for Claude Desktop), capture-args
 """
@@ -478,6 +478,197 @@ def _record_drafts(base, headers, http) -> None:
     print(f"saved {len(out)} workflows' drafts to {Runtime.WORKFLOW_DRAFTS}")
 
 
+def _team_rt(args):
+    """A runtime on the chosen data folder, without the embedding model (team commands never search memory)."""
+    from dataclasses import replace
+    from pathlib import Path
+
+    s = load_settings()
+    s = replace(s, home=Path(args.home).expanduser() if args.home else s.home, search="keyword", ingest_interval=0)
+    return _rt(s)
+
+
+def _team_options(args) -> dict:
+    from pathlib import Path
+
+    blocks = {b: True for b in (args.with_blocks or "").split(",") if b}
+    blocks.update({b: False for b in (args.without_blocks or "").split(",") if b})
+    opts: dict = {"blocks": blocks} if blocks else {}
+    if args.edits:
+        opts["edits"] = json.loads(Path(args.edits).expanduser().read_text(encoding="utf-8"))
+    if args.project:
+        opts["project"] = args.project
+    return opts
+
+
+def _ask(question: str, yes: bool) -> bool:
+    if yes:
+        return True
+    return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+
+
+def cmd_team(args) -> int:
+    from .team import NOTICE, TeamError
+
+    rt = _team_rt(args)
+    t = rt.team
+    a = args.team_action
+    out = None
+    try:
+        if a == "identity":
+            ident = t.identity()
+            if ident is None and args.name:
+                ident = t.create_identity(args.name)
+            if ident is None:
+                print("No team identity yet. Create one with: memoryd team identity --name \"Your name\"", file=sys.stderr)
+                return 1
+            out = ident
+            if not args.json:
+                print(f"{ident['name']}  member {ident['member_id']}\nfingerprint  {ident['fingerprint']}\n"
+                      "Read the fingerprint to a teammate (in person or on a call) before they pin you.")
+        elif a in ("create", "join"):
+            if t.identity() is None:
+                if not args.as_name:
+                    print("Create your team identity first (memoryd team identity --name ...), or pass --as NAME.", file=sys.stderr)
+                    return 1
+                t.create_identity(args.as_name)
+            out = t.create_space(args.path, args.name) if a == "create" else t.join_space(args.path)
+            if not args.json:
+                print(f"{'Created' if a == 'create' else 'Joined'} space {out['name']} ({out['id']}) in {out['path']}.\n"
+                      "Nobody can read your items, and you read nobody's, until you pin each other: memoryd team members")
+        elif a == "spaces":
+            out = t.spaces()
+            if not args.json:
+                for s in out:
+                    print(f"{s['id'][:8]}  {s['name']:<24} pinned {s['pinned']}  shared {s['shared']}  "
+                          f"{'' if s['reachable'] else '(not reachable) '}{s['path']}")
+                if not out:
+                    print("No spaces yet: memoryd team create PATH --name NAME, or memoryd team join PATH")
+        elif a == "members":
+            out = t.members(args.space)
+            if not args.json:
+                for m in out["members"]:
+                    state = "you" if m["me"] else "card changed: pin again to accept" if m["card_changed"] else \
+                        "pinned (card no longer in the folder)" if m["card_missing"] else "pinned" if m["pinned"] else "not pinned"
+                    print(f"{m['member_id'][:8]}  {m['name']:<24} {m['fingerprint']}  {state}")
+                for r in out["rejected"]:
+                    print(f"  rejected {r['file']}: {r['reason']}")
+        elif a == "pin":
+            ms = {m["member_id"]: m for m in t.members(args.space)["members"]}
+            hit = [m for k, m in ms.items() if k.startswith(args.member.replace(" ", "").lower())]
+            if len(hit) != 1:
+                print("No single member matches that id.", file=sys.stderr)
+                return 1
+            m = hit[0]
+            n = sum(1 for s in t.shared() if not args.space or s["space"].startswith(args.space))
+            print(f"{m['name']}\nfingerprint  {m['fingerprint']}\nCompare it with them before pinning. Once pinned, you read their "
+                  f"items, and your items here ({n}) are sealed for them too.")
+            if not _ask(f"Pin {m['name']}?", args.yes):
+                print("Not pinned.")
+                return 1
+            out = t.pin(args.space, m["member_id"])
+            if not args.json:
+                print(f"Pinned {m['name']}. Re-wrapped {len(out['rewrapped'])} of your items for them"
+                      + (f" (receipt #{out['receipt_id']})." if out["receipt_id"] else "."))
+        elif a == "unpin":
+            out = t.unpin(args.space, args.member)
+            if not args.json:
+                print(f"Unpinned {out['member']['name']}: {out['removed_from_library']} of their items left your library; your "
+                      f"{len(out['rewrapped'])} items here are no longer sealed for them. What they already read stays with them.")
+        elif a == "share":
+            if args.what == "note":
+                source = {"kind": "note", "type": args.type, "project": args.project, "text": args.text}
+                if args.state:
+                    source["state"] = args.state
+                if args.to:
+                    source["to"] = args.to
+                opts = {}
+            else:
+                if not args.id:
+                    print(f"Name the {args.what}'s workflow id.", file=sys.stderr)
+                    return 2
+                source = {"kind": args.what, "id": args.id}
+                opts = _team_options(args)
+            pv = t.preview(args.space, source, opts)
+            if args.json and args.yes:
+                pass
+            else:
+                print(pv["rendering"])
+                print("—" * 60)
+                for b in pv["blocks"]:
+                    if b["available"]:
+                        print(f"  [{'x' if b['included'] else ' '}] {b['id']:<18} {b['label']}{'  (edited)' if b['edited'] else ''}")
+                masks = ", ".join(f"{k} {v}" for k, v in sorted(pv["mask_counts"].items())) or "nothing"
+                names = ", ".join(r["name"] for r in pv["recipients"]) or "nobody yet (pin teammates first)"
+                print(f"{pv['size']} bytes of {pv['limit']} · masked: {masks} · quotes included: {len(pv['quotes'])}\n"
+                      f"{'Updates' if pv['update'] else 'New item'} in {pv['space_name']}, sealed for you and: {names}\n{NOTICE}")
+            if pv["too_large"]:
+                print("Too large to share: turn some blocks off.", file=sys.stderr)
+                return 1
+            if not _ask("Share exactly this?", args.yes):
+                print("Nothing shared.")
+                return 1
+            out = t.share(args.space, source, opts, confirm=pv["confirm"])
+            if not args.json:
+                print(f"Shared {out['kind']} {out['item_id']} (version {out['version']}, {out['size']} bytes). Receipt #{out['receipt_id']}.")
+        elif a == "withdraw":
+            if not _ask("Withdraw this item? Every Memory Layer deletes its copy on its next scan.", args.yes):
+                print("Nothing withdrawn.")
+                return 1
+            out = t.withdraw(args.item)
+            if not args.json:
+                print(f"Withdrew {out['item_id']}. Receipt #{out['receipt_id']}.")
+        elif a == "shared":
+            out = t.shared(args.space)
+            if not args.json:
+                for s in out:
+                    print(f"{s['id'][:8]}  v{s['version']:<3} {s['kind']:<9} {s['size']:>7} B  {s['updated_at']}  {s['title'] or ''}")
+        elif a == "scan":
+            out = t.scan(args.space)
+            if not args.json:
+                for r in out["spaces"]:
+                    print(f"{r['name']}: {r.get('error') or ''}added {r['added']}, updated {r['updated']}, removed {r['removed']}, "
+                          f"unchanged {r['unchanged']}, rejected {len(r['rejected'])}")
+                    for m in r["new_members"]:
+                        print(f"  new member, not pinned: {m['name']}  {m['fingerprint']}")
+                    for mid in r["changed_cards"]:
+                        print(f"  {mid[:8]} signed a new card: check it with them and pin again to accept it")
+                    for x in r["rejected"]:
+                        print(f"  rejected {x['file']}: [{x['code']}] {x['reason']}")
+        elif a == "library":
+            out = t.library_items(kind=args.kind, author=args.author, project=args.project, q=args.q, space_id=args.space, limit=args.limit)
+            if not args.json:
+                for e in out:
+                    who = "you" if e["own"] else e["author_name"]
+                    print(f"{e['id'][:8]}  {e['kind']:<9} v{e['version']:<3} {who:<16} {e['title']}")
+        elif a == "show":
+            out = t.item(args.item)
+            if out is None:
+                print("No item with that id in your team library.", file=sys.stderr)
+                return 1
+            if not args.json:
+                print(out["rendering"])
+        elif a == "compare":
+            out = t.compare(args.left, args.right)
+            if not args.json:
+                L, R = out["labels"]["left"], out["labels"]["right"]
+                print(f"{L[:38]:<40}| {R[:38]}")
+                for row in out["rows"]:
+                    left = f"{row['left']}. {row['left_name']}" if row["left"] else ""
+                    right = f"{row['right']}. {row['right_name']}" if row["right"] else ""
+                    tail = f"  {row['similarity']:.2f}" if row["status"] == "both" else f"  (only {L if row['left'] else R})"
+                    if row.get("timing"):
+                        tail += f"  {row['timing']['difference_minutes']:+} min"
+                    print(f"{left[:38]:<40}| {right[:38]:<40}{tail}")
+                print(out["summary"])
+    except TeamError as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    if args.json and out is not None:
+        print(json.dumps(out, indent=1, ensure_ascii=False))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="memoryd", description="Memory Layer daemon: the purpose-aware privacy gate.")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -581,6 +772,64 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--home", help="memoryd's data folder (default: your real one; the sandbox is ~/.memorylayer-dev)")
     sp.add_argument("--port", type=int)
     sp.set_defaults(fn=cmd_workflows)
+    sp = sub.add_parser("team", help="team spaces: your identity, members and pins, share, withdraw, scan, library, compare")
+    sp.add_argument("--home", help="memoryd's data folder (default: your real one)")
+    sp.add_argument("--json", action="store_true", help="print the result as JSON")
+    common = argparse.ArgumentParser(add_help=False)  # --home and --json also work after the action
+    common.add_argument("--home", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    tsub = sp.add_subparsers(dest="team_action", required=True)
+
+    def tparser(name: str, **kw):
+        return tsub.add_parser(name, parents=[common], **kw)
+
+    tp = tparser("identity", help="show your team identity and fingerprint (create it with --name)")
+    tp.add_argument("--name")
+    for action, text in (("create", "make a folder a new team space"), ("join", "join the team space in a folder")):
+        tp = tparser(action, help=text)
+        tp.add_argument("path")
+        if action == "create":
+            tp.add_argument("--name", required=True, help="the space's name (visible to anyone who can read the folder)")
+        tp.add_argument("--as", dest="as_name", help="create your identity with this name first, if you have none")
+    tparser("spaces", help="list joined spaces")
+    for action, text in (("members", "list the space's members, pinned or not"), ("shared", "list what you shared"),
+                         ("scan", "verify and open new items, apply withdrawals, report what was rejected")):
+        tp = tparser(action, help=text)
+        tp.add_argument("--space")
+    for action, text in (("pin", "accept a member after comparing their fingerprint"), ("unpin", "stop trusting a member")):
+        tp = tparser(action, help=text)
+        tp.add_argument("member", help="member id or a unique prefix of it")
+        tp.add_argument("--space")
+        tp.add_argument("--yes", action="store_true")
+    tp = tparser("share", help="preview, confirm and share a reviewed workflow, a skill draft or a note")
+    tp.add_argument("what", choices=["workflow", "skill", "note"])
+    tp.add_argument("id", nargs="?", help="the workflow's id (or a unique prefix); for a skill, the workflow it was drafted from")
+    tp.add_argument("--space")
+    tp.add_argument("--with", dest="with_blocks", help="blocks to turn on, e.g. quotes,timing,open_questions,variable_examples")
+    tp.add_argument("--without", dest="without_blocks", help="blocks to turn off, e.g. variations,handoffs")
+    tp.add_argument("--edits", help="a JSON file of {block: edited value}, in the shape the preview shows")
+    tp.add_argument("--project", help="the project the item belongs to (required for a note)")
+    tp.add_argument("--type", choices=["decision", "status", "handoff"], default="decision", help="note type")
+    tp.add_argument("--text", help="the note")
+    tp.add_argument("--state", choices=["done", "in_progress", "next", "blocked"], help="a status note's state")
+    tp.add_argument("--to", help="a handoff note's teammate")
+    tp.add_argument("--yes", action="store_true", help="share without asking (the preview is still printed)")
+    tp = tparser("withdraw", help="withdraw one of your items; every Memory Layer deletes its copy")
+    tp.add_argument("item")
+    tp.add_argument("--yes", action="store_true")
+    tp = tparser("library", help="list items in your team library")
+    tp.add_argument("--kind", choices=["workflow", "skill", "note"])
+    tp.add_argument("--author")
+    tp.add_argument("--project")
+    tp.add_argument("-q", help="words that must all appear")
+    tp.add_argument("--space")
+    tp.add_argument("--limit", type=int, default=50)
+    tp = tparser("show", help="show one library item in full")
+    tp.add_argument("item")
+    tp = tparser("compare", help="align two workflows step by step (library item ids or your workflow ids)")
+    tp.add_argument("left")
+    tp.add_argument("right")
+    sp.set_defaults(fn=cmd_team)
     sp = sub.add_parser("receipts", help="show, verify or export the receipt chain")
     sp.add_argument("--verify", action="store_true")
     sp.add_argument("--export", metavar="FILE.jsonl")

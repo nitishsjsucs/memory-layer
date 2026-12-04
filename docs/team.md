@@ -174,3 +174,46 @@ Keys carried in invite links.
   and the project agent; the console's Team screen, share dialog and compare view; `get_context` integration; sample
   teammates in the sandbox and their place in the guided demo.
 - **T2:** team standards, the "adopted" signal, shared automations (arriving switched off).
+
+## Implementation notes (T0)
+
+Code: `memoryd/team/` (`crypto`, `identity`, `space`, `library`, `projection`, `compare`, `service`); `rt.team` is the
+`TeamService`; `memoryd team …` drives it on a data folder (`--home`). Decisions the design left open:
+
+- **Encoding.** Bytes are standard base64 with padding. Space and item ids are random 32-hex ids. A withdrawal signs
+  canonical `{"header"}`. Nonces are 12 random bytes. The key wrap's ChaCha20-Poly1305 has no associated data: its key
+  is already bound to the header (HKDF salt) and to the recipient (the X25519 exchange). Limits: 256 KiB of sealed
+  plaintext per item; the reader reads at most 1 MiB per item file and 16 KiB per card or withdrawal.
+- **Fingerprint.** The member id (which covers the signing key) in eight groups of four hex characters. The card's
+  signature binds the seal key and name to it.
+- **Pins hold the card.** Items are verified and sealed with the pinned card's keys. A member who signs a new card is
+  reported as `card_changed` and stays on the old card until the owner pins again (which re-wraps existing items).
+- **Wraps always equal the author plus their current pins.** Pinning adds wraps to existing items; unpinning also
+  removes the unpinned member's wraps from existing items (copies already taken stay readable). Before passing a
+  content key on, the author checks that it opens the signed body (anyone can plant a wrap for a public seal key).
+- **Reader order.** Place and shape, pinned author, signature, version, this member's wrap, body under its header,
+  body `id`/`author`/`version`/`kind` equal to the header's (type-strict), content shape. `seen` is the highest version
+  with a valid signature; anything lower is a rollback. A different copy of an accepted version is a conflict.
+  A withdrawal only removes, so it is honoured from any valid card for that id and remembered for good, pinned or
+  not. Unpinning a member deletes their items from the library.
+- **Updates.** Sharing the same workflow (or skill) to the same space again publishes the next version of the same
+  item; so does a status note for the same project. Decisions and handoffs are new items each time.
+- **Projection.** Blocks follow the design's table; edits are given per block in the shape the preview shows. A quote
+  stays only next to the unedited detail it was verified for; quotes and timing cannot be edited, only turned off.
+  Timing is minutes per run computed from the runs' boundaries (never the timestamps or run summaries). The catalog
+  has no variables yet; the projection reads a `variables` list when it appears. A skill draft is shared only if its
+  workflow is reviewed, without the local "Memory Layer source" section. Archived workflows are not shared.
+- **Forget and exclusions.** `shared.json` keeps each item's cited timestamps and moment references. Forget withdraws
+  items citing the range; a new exclusion withdraws items citing a purged moment; expiry keeps the item and stops
+  tracking the expired references. A withdrawal that cannot reach the folder leaves a pending entry (space and item id
+  only) that the next scan or share writes.
+- **Receipts and events.** `team_share`, `team_withdraw` (reason `owner_withdraw`, `owner_forget` or `excluded`) and
+  `team_pin` (when a pin lets a new member open existing items). Event kind `team` with `change` = `library`,
+  `roster` or `shared`.
+- **Space folder modes.** Files 0644 and new folders 0755 (an existing folder keeps its mode), so teammates can read
+  them on a network share; everything under `<home>/team/` is 0600/0700.
+- **Limits.** ChaCha20-Poly1305 is not key-committing: someone who can only write to the folder cannot change what a
+  reader opens (the ciphertext is signed), but a malicious pinned author could craft one item that opens differently
+  for different readers. A git-backed space keeps withdrawn ciphertext in its history. The private keys in
+  `identity.json` are protected by its file mode, like the rest of the data folder. Two processes driving the same
+  data folder at once (a running memoryd and the command) are not locked against each other.
