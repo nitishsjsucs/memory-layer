@@ -140,9 +140,10 @@ Forget is a promise about every store, so it is not left to each feature. `memor
 paths, `forget(start, end)` and `reconcile(reason)` for moments that went for another reason (`excluded` or
 `expired`). Forget runs every store in registration order, each isolated: a failing store is reported on the receipt
 and the others still run. `tests/test_stores.py` plants a marker in memory, lets the workflow agents cite it and a skill
-draft repeat it, forgets it and reads every file under the data folder byte by byte; each later feature's own tests do
-the same for its store (`test_skills.py`, `test_automate.py`, `test_assistant.py`, `test_team.py`,
-`test_team_learning.py`).
+draft repeat it, forgets it and reads every file under the data folder byte by byte. `tests/test_forget_everywhere.py`
+fills every store at once the way the guided demo does (workflows, a learned skill, an automation's result, an
+assistant turn, a share, suggestions and a project status), forgets everything and reads every file; each feature's own
+tests do the same for its store.
 
 | Store | Holds | What it keeps | On Forget |
 |---|---|---|---|
