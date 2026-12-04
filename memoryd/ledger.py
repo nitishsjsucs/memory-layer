@@ -24,6 +24,14 @@ class PauseState:
 
     def __init__(self, db: Database):
         self.db = db
+        self.on_change = None  # told when the owner pauses or resumes (memoryd's runtime: a `pause` event)
+
+    def _tell(self, paused: bool) -> None:
+        if self.on_change is not None:
+            try:
+                self.on_change(paused)
+            except Exception:  # a listener never changes the switch
+                pass
 
     def _get(self) -> int:
         r = self.db.conn().execute("SELECT value FROM state WHERE key = 'paused_until'").fetchone()
@@ -34,10 +42,12 @@ class PauseState:
 
     def pause(self, now: datetime, minutes: int | None = None) -> dict:
         self._set(FOREVER if minutes is None else to_us(now + timedelta(minutes=minutes)))
+        self._tell(True)
         return self.status(now)
 
     def resume(self) -> dict:
         self._set(0)
+        self._tell(False)
         return {"paused": False, "paused_until": None}
 
     def is_paused(self, now: datetime) -> bool:

@@ -97,10 +97,14 @@ Settings, all optional:
    look-back) and the global exclusions into the SQL WHERE clause of the FTS5 search. A Python oracle with the
    same rules checks it on random grants in the tests.
 4. **Minimise.** The grant caps snippets (`max_items`) and characters (`max_chars`). Each snippet is one chunk of
-   at most 600 characters. Only the grant's `fields` leave the gate. Release-time masking follows the grant's
-   `redact` list.
+   at most 600 characters. Only the grant's `fields` leave the gate. Every string that leaves (text, app, window
+   title, URL, speaker, anything a summary or a workflow quotes) goes through one function, `Release.entry` in
+   `gate.py`: it drops a field the grant does not release, masks with the grant's `redact` list (URLs also lose
+   credentials, query values and fragment), and charges the character budget one whole entry at a time, so a small
+   budget gives fewer entries, never hollow ones.
 5. **Receipt.** One hash-chained row per call in `ledger.sqlite`, written before the answer leaves. It stores
-   references, counts, the grant used and a hash of the query, never the query or the released text.
+   references with the number of characters released from each, mask counts, the grant used and a hash of the query,
+   never the query or the released text. A read cut short by its window limit says so on the answer and the receipt.
 6. **Answer.** Snippets, `consent_pending`, or a reasoned denial. When matches were withheld, the agent gets one
    fixed line, never how many or where.
 
@@ -126,20 +130,27 @@ Forget deletes every moment whose span overlaps the range. App and window names 
 (for example U+200E before "WhatsApp"), so rules that name an app match. On a first real day this halved the index:
 634 moments became 332, and 11,133 chunks became 5,627.
 
-MCP tools:
+MCP tools (declared once, in `memoryd/tools/`; the server, the stdio bridge, replay and the sandbox all derive from it):
 - `search_memory(query, purpose, time_range?, limit?, start?, end?, app?)`: answer a question.
-- `recent_activity(purpose, time_range?, limit?, start?, end?, app?)`: "what was I just doing", oldest first; with
-  `start`, read forward from that time (a session in full).
+- `recent_activity(purpose, time_range?, limit?, start?, end?, app?)`: "what was I just doing" (the last hour by
+  default), oldest first; with `start`, read forward from that time (a session in full).
+- `activity_summary(purpose, start?, end?, app?, q?, max_snippets?, max_snippet_chars?)`: where an interval's time went
+  (apps, windows, sessions, key texts, starred sessions).
+- `reconstruct_day(purpose, day?, limit?)`: one day as work sessions, each named by its workflow.
 - `find_workflows(purpose, q?, limit?)`: the catalog of work the user repeats, shaped by the agent's access.
 - `get_workflow(purpose, workflow_id)`: one workflow in full: procedure with verified quotes, timing, variations,
   bottlenecks, open questions and the owner's notes.
-- `activity_summary(purpose, start?, end?, app?, q?)`: where an interval's time went (apps, windows, sessions, key
-  texts, starred sessions).
-- `reconstruct_day(purpose, day?)`: one day as work sessions, each named by its workflow.
-- `workflow_workspace(action, …)`: only for Memory Layer's own workflow agents (drafts, handoffs, publish, finish).
+- `my_access()`: what the agent holds and can request.
 - `request_access(purpose, reason?)`: ask the user up front; the reason appears on the consent card as the agent's words.
-- `my_access()`: what the agent holds and can request. The console's Control API is
-specified in [docs/control-api.md](docs/control-api.md); it uses a per-start token in `run/console.token`.
+- `workflow_workspace(action, …)`: only for Memory Layer's own workflow agents (drafts, handoffs, publish, finish).
+  Other agents never see it: `/mcp` serves each caller the tool list for its token (a call to an unlisted tool is
+  refused and receipted as `unknown_tool`). Which ids are Memory Layer's own is one rule, `memoryd/own_agents.py`;
+  a tool can be restricted only to ids that rule accepts.
+
+To add a tool, write a module in `memoryd/tools/` that declares it in a `TOOLS` tuple (name, description, one-line
+summary, arguments, handler, both activity-label forms; see `memoryd/tools/registry.py`) and add the module's name to
+`REGISTRY` in `memoryd/tools/__init__.py`. The console's Control API is specified in
+[docs/control-api.md](docs/control-api.md); it uses a per-start token in `run/console.token`.
 
 ## Layout
 
@@ -150,7 +161,9 @@ memoryd/
   index.py        memory.sqlite: moments, chunks, FTS5; scoped and owner search; lens overlay; scrub and upgrade
   scope.py        grant → SQL WHERE (and the Python oracle)
   retrieval.py    IndexRetriever (Phase 1) and CapturePostFilter (Phase 0 baseline)
-  gate.py         decisions, minimisation, receipts, my_access, lens, the workflow tools
+  gate.py         decisions, one admission path per call (Call), what leaves (Release), receipts
+  tools/          the MCP tools, one registry: memory reads, workflow reads, access, the agents' workspace; MCP servers
+  lens.py         the owner's lens: what an agent would get, as a dry run
   workflows/      the workflow agents and their catalog:
     workspace.py    shared drafts, handoffs, checkpoints and the discovery cycle (who may change what, and when)
     evidence.py     the server-side checks: citations resolved exactly, quotes matched, timing computed, quality graded
@@ -164,7 +177,8 @@ memoryd/
   receipts.py     hash-chained receipts table
   ledger.py       ledger.sqlite (receipts, consent, pause)
   control.py      Control API v1 for the console
-  server.py       MCP + Control API app (loopback, CORS for the console only)
+  server.py       MCP (one tool list per caller) + Control API app (loopback, CORS for the console only)
+  bridge.py       `memoryd bridge`: stdio MCP for agents that launch a command, forwarding to memoryd
   runtime.py      wiring, background ingest, notifications
   sampler.py      CPU and memory sampler
   cli.py, demo.py, doctor.py, policy.py, redact.py, clients.py, connect.py, config.py, db.py

@@ -70,9 +70,17 @@ def clean_reason(reason: str | None) -> str | None:
 class ConsentQueue:
     def __init__(self, db: Database):
         self.db = db
+        self.on_change = None  # told of a request created or a status changed (memoryd's runtime: a `consent` event)
         cols = {r[1] for r in db.conn().execute("PRAGMA table_info(consents)")}
         if "reason" not in cols:  # ledgers created before agents could give a reason
             db.conn().execute("ALTER TABLE consents ADD COLUMN reason TEXT")
+
+    def _tell(self, c: dict | None) -> None:
+        if c is not None and self.on_change is not None:
+            try:
+                self.on_change(c)
+            except Exception:  # a listener never changes a decision
+                pass
 
     @staticmethod
     def _out(r) -> dict | None:
@@ -116,7 +124,10 @@ class ConsentQueue:
             if r[0] <= 0:
                 return False
             c.execute("UPDATE consents SET uses_left = uses_left - 1, status = CASE WHEN uses_left - 1 <= 0 THEN 'used' ELSE status END WHERE id = ?", (consent_id,))
-            return True
+            used = r[0] - 1 <= 0
+        if used:
+            self._tell({"id": consent_id, "status": "used"})
+        return True
 
     def recently_denied(self, client_id: str, purpose: str, now: datetime) -> dict | None:
         r = self.db.conn().execute(
@@ -142,6 +153,8 @@ class ConsentQueue:
                 )
                 created = True
             out = self._out(c.execute("SELECT * FROM consents WHERE id = ?", (cid,)).fetchone())
+        if created:
+            self._tell(out)
         return out, created
 
     # ---------------------------------------------------------------- user side (console, CLI)
@@ -177,7 +190,9 @@ class ConsentQueue:
             if r[0] not in frm:
                 raise ConsentError(f"consent {consent_id} is {r[0]}")
             c.execute(f"UPDATE consents SET {sets} WHERE id = ?", (*params, consent_id))
-            return self._out(c.execute("SELECT * FROM consents WHERE id = ?", (consent_id,)).fetchone())
+            out = self._out(c.execute("SELECT * FROM consents WHERE id = ?", (consent_id,)).fetchone())
+        self._tell(out)
+        return out
 
     def approve(self, consent_id: str, duration: str, now: datetime) -> dict:
         exp = approval_expiry(duration, now)

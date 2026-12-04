@@ -58,6 +58,7 @@ class Verification:
 class ReceiptStore:
     def __init__(self, db: Database):
         self.db = db
+        self.on_append = None  # told of each receipt once it is written (memoryd's runtime: a `receipt` event)
 
     def append(self, body: dict) -> dict:
         """Append a receipt and return it with seq, prev_hash and record_hash filled in."""
@@ -71,7 +72,13 @@ class ReceiptStore:
                 "INSERT INTO receipts(seq, ts, client_id, tool, purpose, decision, reason, body, prev_hash, record_hash) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (seq + 1, *(record.get(k) for k in INDEXED), text, prev, h),
             )
-        return {**record, "prev_hash": prev, "record_hash": h}
+        out = {**record, "prev_hash": prev, "record_hash": h}
+        if self.on_append is not None:
+            try:
+                self.on_append(out)
+            except Exception:  # a listener never changes what was written
+                pass
+        return out
 
     @staticmethod
     def _row(r) -> dict:

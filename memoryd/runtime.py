@@ -202,26 +202,16 @@ class Runtime:
         return _json.loads(path.read_text()) if path.exists() else {}
 
     def demo_agent(self, agent: str, tool: str, args: dict) -> dict:
-        """Make a sandbox agent call memoryd, through exactly the code the MCP tools run (decision, scope, receipt)."""
+        """Make a sandbox agent call memoryd, through exactly the code the MCP tools run: any tool the agent's MCP server
+        lists, every argument validated as the server validates it (ValueError otherwise), then decision, scope, receipt."""
+        from .tools import dispatch, listed_for
+
         token = self._demo_tokens().get(agent, "ml_not-a-real-token")
-        g = self.gate
         a = {k: v for k, v in (args or {}).items() if v is not None}
-        if tool == "search_memory":
-            out = g.search_memory(token, a["purpose"], a["query"], a.get("time_range"), a.get("limit"))
-        elif tool == "recent_activity":
-            out = g.recent_activity(token, a["purpose"], a.get("time_range", "last_hour"), a.get("limit"))
-        elif tool == "request_access":
-            out = g.request_access(token, a["purpose"], a.get("reason"))
-        elif tool == "my_access":
-            out = g.my_access(token)
-        elif tool == "find_workflows":
-            out = g.find_workflows(token, a["purpose"], a.get("q"), a.get("limit"))
-        elif tool == "get_workflow":
-            out = g.get_workflow(token, a["purpose"], a.get("workflow_id", ""))
-        elif tool == "reconstruct_day":
-            out = g.reconstruct_day(token, a["purpose"], a.get("day", "today"), a.get("limit"))
-        else:
-            raise ValueError("tool must be search_memory, recent_activity, find_workflows, get_workflow, reconstruct_day, request_access or my_access")
+        try:
+            out = dispatch(self.gate, token, tool, a, strict=True, listed=True)
+        except KeyError:
+            raise ValueError(f"tool must be one of: {', '.join(t.name for t in listed_for(self.gate, token))}") from None
         rid = out.get("receipt_id") if isinstance(out, dict) else None
         receipt = self.ledger.receipts.get(rid) if rid else self.ledger.receipts.read(1)[-1] if self.ledger.receipts.count() else None
         return {"agent": agent, "tool": tool, "args": a, "result": out, "receipt": receipt}
@@ -461,6 +451,12 @@ def build_runtime(settings, *, clock: Callable[[], datetime] | None = None, capt
         print(f"memoryd: upgraded the index ({upgraded['moments_masked']} moments masked, {done}) in {upgraded['seconds']} s",
               file=sys.stderr, flush=True)
     rt = Runtime(settings, policy, clients, index, ledger, capture, ingestor, gate, Sampler.for_settings(settings.capture_url), clock)
+    # Change signals for the console, from the ledger itself, so every writer is covered (the gate, Forget, drafts, the
+    # Control API, the CLI) and the gate holds no runtime. Ids and decisions only, never content.
+    ledger.receipts.on_append = lambda r: rt.events.publish("receipt", receipt_seq=r["seq"], client_id=r.get("client_id"),
+                                                            tool=r.get("tool"), decision=r.get("decision"))
+    ledger.consent.on_change = lambda c: rt.events.publish("consent", id=c["id"], status=c["status"])
+    ledger.pause.on_change = lambda paused: rt.events.publish("pause", paused=paused)
     from .workflows.agents import WorkflowAgents
     from .workflows.catalog import WorkflowCatalog
     from .workflows.drafting import Drafts

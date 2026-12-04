@@ -52,78 +52,95 @@ def matches(w: dict, q: str | None) -> bool:
     return all(t in hay for t in q.lower().split())
 
 
-def release_workflow(w: dict, g: Grant, visible: dict, put, cite, *, detail: bool) -> dict | None:
-    """One workflow for one agent, or None when none of it is inside the agent's scope."""
+def shown(w: dict, visible: dict) -> bool:
+    """Whether any of the workflow is inside the agent's scope: release_workflow releases it, budget allowing."""
+    refs = cited_refs(w)
+    vis = refs & visible.keys()
+    if not vis:
+        return False
+    return vis == refs or any((sr := stage_refs(s)) and sr <= visible.keys() for s in w.get("stages") or [])
+
+
+def release_workflow(w: dict, g: Grant, visible: dict, rel, *, detail: bool) -> dict | None:
+    """One workflow for one agent, or None when none of it is inside the agent's scope (see `shown`) or the budget
+    has no room for it. Everything goes out through `rel` (gate.Release): each entry (the summary, a step, a procedure
+    item, a bottleneck, a timed run) whole, with only the fields the grant releases, or not at all."""
     refs = cited_refs(w)
     vis = refs & visible.keys()
     if not vis:
         return None
     full = vis == refs
     f = set(g.fields)
+    timing = w.get("timing") or {}
+    item: dict = {"id": w["id"]}
+    if full:  # the summary first: a workflow is never released without its title
+        head = rel.entry({"workflow": (w.get("title"), 160, None), "trigger": (w.get("trigger"), 300, None),
+                          "outcome": (w.get("outcome"), 300, None), "description": (w.get("description"), 600, None)})
+        if head is None:
+            return None
+        item.update(head, frequency=w.get("frequency"), evidence=w.get("evidenceStatus"), quality=(w.get("quality") or {}).get("grade"))
+        if timing.get("sampleCount"):
+            item["typical_minutes"] = timing.get("averageMinutes")
+            item["timed_runs"] = timing.get("sampleCount")
     steps, withheld = [], 0
     for i, s in enumerate(w.get("stages") or [], start=1):
         srefs = stage_refs(s)
         if not srefs or not srefs <= visible.keys():
             withheld += 1
             continue
+        e = rel.entry({"name": (s.get("name"), 120, None), "does": (s.get("description"), 400, "text"), "apps": (s.get("apps") or [], 80, "app")})
+        if e is None:
+            continue
         if not full:  # a partial workflow's visible steps are derived from these moments
             for ref in srefs:
-                cite(visible[ref], None)
-        st: dict = {"n": i, "name": put(s.get("name"), 120)}
-        if "text" in f:
-            st["does"] = put(s.get("description"), 400)
-        if "app" in f and s.get("apps"):
-            st["apps"] = s["apps"]
+                rel.cite(visible[ref])
+        st: dict = {"n": i, **e}
         if detail:
             proc = []
             for p in s.get("procedure") or []:
-                item: dict = {"kind": p["kind"], "detail": put(p.get("text"), 300)}
-                if "text" in f:
-                    item["quote"] = put(p.get("quote"), 300) if p.get("ref") in visible else None
-                    if item["quote"]:
-                        cite(visible[p["ref"]], item["quote"])
+                quote = p.get("quote") if p.get("ref") in visible else None
+                pe = rel.entry({"detail": (p.get("text"), 300, None), "quote": (quote, 300, "text"), "app": (p.get("app"), 80, "app")})
+                if not pe or not pe.get("detail"):
+                    continue
+                if pe.get("quote"):
+                    rel.cite(visible[p["ref"]], pe["quote"])
+                pi: dict = {"kind": p["kind"], "detail": pe["detail"]}
+                if "quote" in pe:
+                    pi["quote"] = pe["quote"]
                 if p.get("expired"):
-                    item["quote_expired"] = True
-                if "time" in f:
-                    item["time"] = p.get("timestamp")
-                if "app" in f:
-                    item["app"] = p.get("app")
-                if item.get("detail"):
-                    proc.append({k: v for k, v in item.items() if v})
+                    pi["quote_expired"] = True
+                if "time" in f and p.get("timestamp"):
+                    pi["time"] = p.get("timestamp")
+                if "app" in pe:
+                    pi["app"] = pe["app"]
+                proc.append(pi)
             st["procedure"] = proc
             if s.get("openQuestions"):
-                st["open_questions"] = [x for x in (put(q, 200) for q in s["openQuestions"]) if x]
+                st["open_questions"] = [x for x in (rel.put(q, 200) for q in s["openQuestions"]) if x]
         steps.append({k: v for k, v in st.items() if v not in (None, [])})
     if not steps and not full:
         return None
-    timing = w.get("timing") or {}
-    item: dict = {"id": w["id"]}
+    if full and detail:
+        for key, src in (("variations", "variations"), ("handoffs", "handoffs"), ("open_questions", "openQuestions"), ("limitations", "limitations")):
+            item[key] = [x for x in (rel.put(v, 300) for v in w.get(src) or []) if x]
+        item["bottlenecks"] = [{k: v for k, v in (("label", e.get("label")), ("type", b.get("type")), ("step", e.get("step")),
+                                                  ("detail", e.get("detail"))) if v is not None}
+                               for b in w.get("bottlenecks") or []
+                               if (e := rel.entry({"label": (b.get("label"), 120, None), "step": (b.get("stage"), 120, None),
+                                                   "detail": (b.get("detail"), 300, None)}))]
+        if timing.get("runs") and "time" in f:
+            item["timing"] = {"basis": "elapsed time between two verified moments, including pauses",
+                              "average_minutes": timing.get("averageMinutes"), "min_minutes": timing.get("minMinutes"),
+                              "max_minutes": timing.get("maxMinutes"),
+                              "runs": [{"from": r["start"]["timestamp"], "to": r["end"]["timestamp"], **e} for r in timing["runs"]
+                                       if (e := rel.entry({"what": (r.get("summary"), 200, None)})) is not None]}
+        if w.get("userCorrection") and "text" in f:
+            item["owner_notes"] = rel.put(w["userCorrection"], 800)
     if full:
-        item.update(workflow=put(w.get("title"), 160), trigger=put(w.get("trigger"), 300), outcome=put(w.get("outcome"), 300),
-                    description=put(w.get("description"), 600), frequency=w.get("frequency"),
-                    evidence=w.get("evidenceStatus"), quality=(w.get("quality") or {}).get("grade"))
-        if timing.get("sampleCount"):
-            item["typical_minutes"] = timing.get("averageMinutes")
-            item["timed_runs"] = timing.get("sampleCount")
-        if detail:
-            item["variations"] = [x for x in (put(v, 300) for v in w.get("variations") or []) if x]
-            item["handoffs"] = [x for x in (put(v, 300) for v in w.get("handoffs") or []) if x]
-            item["open_questions"] = [x for x in (put(v, 300) for v in w.get("openQuestions") or []) if x]
-            item["limitations"] = [x for x in (put(v, 300) for v in w.get("limitations") or []) if x]
-            item["bottlenecks"] = [{"label": put(b.get("label"), 120), "type": b.get("type"), "step": b.get("stage"),
-                                    "detail": put(b.get("detail"), 300)} for b in w.get("bottlenecks") or []]
-            if timing.get("runs") and "time" in f:
-                item["timing"] = {"basis": "elapsed time between two verified moments, including pauses",
-                                  "average_minutes": timing.get("averageMinutes"), "min_minutes": timing.get("minMinutes"),
-                                  "max_minutes": timing.get("maxMinutes"),
-                                  "runs": [{"from": r["start"]["timestamp"], "to": r["end"]["timestamp"], "what": put(r.get("summary"), 200)}
-                                           for r in timing["runs"]]}
-            if w.get("userCorrection") and "text" in f:
-                item["owner_notes"] = put(w["userCorrection"], 800)
         if w.get("evidenceExpired"):  # retention ended some quotes; the steps and timings they supported are kept
             item["evidence_expired"] = True
         for ref in vis:  # the summary is derived from these moments
-            cite(visible[ref], None)
+            rel.cite(visible[ref])
     else:
         item["partial"] = True
         item["note"] = PARTIAL_NOTE
